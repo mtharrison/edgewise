@@ -10,6 +10,7 @@ use crate::devices::{self, sigrok};
 use crate::diff::{
     self, CaptureDiffReport, DiffAnchor, ReferenceCapture, ReferenceDecoder, ReferenceSummary,
 };
+use crate::pipeline::{self, PipelineSpec, PipelineTraceReport};
 use crate::trigger::{pretrigger_samples, Feeder, PulseTrigger, TriggerTerm};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -563,6 +564,37 @@ impl Engine {
     ) -> Vec<TimingContractResult> {
         let snap = self.snapshot();
         contracts::evaluate_timing_contracts(&snap, &rules, start_sample, end_sample)
+    }
+
+    // ---- bus pipeline tracer (Cross-Protocol Causality & End-to-End Latency) ----
+
+    fn snapshot_decoder_configs_and_rows(&self) -> Vec<(u32, DecoderConfig, Vec<Vec<Annotation>>)> {
+        let decs = self.decoders.lock();
+        let mut list: Vec<(u32, DecoderConfig, Arc<RwLock<Vec<Vec<Annotation>>>>)> = decs
+            .iter()
+            .map(|(&id, d)| (id, d.config.clone(), d.rows.clone()))
+            .collect();
+        drop(decs);
+        list.sort_by_key(|x| x.0);
+        list.into_iter()
+            .map(|(id, cfg, rows)| (id, cfg, rows.read().clone()))
+            .collect()
+    }
+
+    pub fn suggest_pipelines(&self, channel_names: Vec<String>) -> Vec<PipelineSpec> {
+        let decs: Vec<(u32, DecoderConfig)> = self
+            .decoders
+            .lock()
+            .iter()
+            .map(|(&id, d)| (id, d.config.clone()))
+            .collect();
+        pipeline::suggest_pipelines(&self.snapshot(), &decs, &channel_names)
+    }
+
+    pub fn trace_pipeline(&self, spec: PipelineSpec) -> PipelineTraceReport {
+        let decoders = self.snapshot_decoder_configs_and_rows();
+        let snap = self.snapshot();
+        pipeline::trace_pipeline(&snap, &decoders, &spec)
     }
 
     pub fn find_anomalies(&self, channel_names: &[String], glitch_max_samples: u64, limit: usize) -> Vec<Anomaly> {

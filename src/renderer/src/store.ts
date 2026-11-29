@@ -3,12 +3,15 @@ import type {
   AutoDetectResult,
   Bookmark,
   CaptureDiffReport,
+  CausalTraceStatus,
   Channel,
   ClassFilter,
   DecoderInst,
   DeviceInfo,
   DiffAnchor,
   Measurement,
+  PipelineSpec,
+  PipelineTraceReport,
   PulseTrigger,
   ReferenceSummary,
   Status,
@@ -49,7 +52,20 @@ export interface Hover {
 
 export const DURATIONS = [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 0]
 
-export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'bookmarks' | 'diff' | 'contracts'
+export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'bookmarks' | 'diff' | 'contracts' | 'pipeline'
+
+export type PipelineStatusFilter = 'all' | CausalTraceStatus
+
+export interface PipelineState {
+  specs: PipelineSpec[]
+  activeSpecId: string | null
+  report: PipelineTraceReport | null
+  selectedTraceId: number | null
+  statusFilter: PipelineStatusFilter
+  running: boolean
+  error: string | null
+  reportKey: string | null
+}
 
 export type ContractScope = 'full' | 'markers'
 
@@ -129,6 +145,7 @@ export interface State {
   toast: string | null
   diff: DiffState
   contracts: ContractsState
+  pipeline: PipelineState
 }
 
 export const useStore = create<State>(() => ({
@@ -191,6 +208,16 @@ export const useStore = create<State>(() => ({
     running: false,
     error: null,
     resultKey: null
+  },
+  pipeline: {
+    specs: [],
+    activeSpecId: null,
+    report: null,
+    selectedTraceId: null,
+    statusFilter: 'all',
+    running: false,
+    error: null,
+    reportKey: null
   }
 }))
 

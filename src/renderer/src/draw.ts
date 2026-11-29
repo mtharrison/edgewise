@@ -1,7 +1,7 @@
-import { fmtTick, niceStep } from './format'
+import { fmtTick, fmtTime, niceStep } from './format'
 import { RULER_H, type Row } from './layout'
 import type { ContractBracket, View } from './store'
-import { ANN, type Annotation, type Bookmark, type Measurement } from './types'
+import { ANN, type Annotation, type Bookmark, type CausalRowKey, type CausalTrace, type Measurement } from './types'
 
 export const THEME = {
   bg: '#0a0b0f',
@@ -74,6 +74,8 @@ export interface Frame {
   diffSpans?: DiffSpanOverlay[] | null
   diffT0CurS?: number
   contractBracket?: ContractBracket | null
+  causalTrace?: CausalTrace | null
+  causalBottleneckHop?: number | null
 }
 
 export function annKey(id: number, row: number) {
@@ -183,6 +185,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     }
   }
   if (f.contractBracket) drawContractBracket(ctx, w, h, f.contractBracket, f, x)
+  if (f.causalTrace) drawCausalTrace(ctx, w, h, f.causalTrace, f.causalBottleneckHop ?? null, f, x)
   ctx.restore()
 
   // Trigger, bookmarks, markers, cursor span the plot.
@@ -671,5 +674,169 @@ function drawContractBracket(
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillText(b.label, centerX, py + pillH / 2 + 0.5)
+  ctx.restore()
+}
+
+function resolveCausalRow(rows: Row[], key: CausalRowKey): Row | null {
+  if (key.kind === 'channel') {
+    return rows.find((r) => r.kind === 'channel' && r.ch.index === key.channel) ?? null
+  }
+  return (
+    rows.find((r) => r.kind === 'decoder' && r.dec.id === key.decoderId && r.row === key.row) ??
+    rows.find((r) => r.kind === 'decoder' && r.dec.id === key.decoderId) ??
+    null
+  )
+}
+
+function drawCausalTrace(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  trace: CausalTrace,
+  bottleneckHop: number | null,
+  f: Frame,
+  x: (s: number) => number
+) {
+  if (!trace.events.length) return
+  const visTop = f.scrollY
+  const visBot = f.scrollY + Math.max(h - RULER_H, 1)
+
+  ctx.save()
+  ctx.font = THEME.mono
+
+  // 1. Highlight each resolved event span and draw endpoint nodes.
+  for (let i = 0; i < trace.events.length; i++) {
+    const ev = trace.events[i]
+    const r = resolveCausalRow(f.rows, ev.rowKey)
+    if (!r) continue
+    if (r.y + r.h < visTop || r.y > visBot) continue
+    const sx0 = x(ev.startSample)
+    const sx1 = x(ev.endSample)
+    if (!Number.isFinite(sx0) || !Number.isFinite(sx1)) continue
+    const isTerminalStall = trace.status === 'stalled' && i === trace.events.length - 1
+    const isTerminalClip = trace.status === 'clipped' && i === trace.events.length - 1
+    const nodeColor = isTerminalStall ? '#ff5577' : isTerminalClip ? '#ffb020' : '#22d3ee'
+    if (sx1 >= -12 && sx0 <= w + 12) {
+      const rx = Math.max(sx0, -4)
+      const rw = Math.max(Math.min(sx1, w + 4) - rx, 3)
+      ctx.fillStyle = isTerminalStall
+        ? 'rgba(255,85,119,0.22)'
+        : isTerminalClip
+          ? 'rgba(255,176,32,0.18)'
+          : 'rgba(34,211,238,0.16)'
+      ctx.fillRect(rx, r.y + 3, rw, r.h - 6)
+    }
+    const midY = r.y + r.h / 2
+    if (sx1 >= -8 && sx1 <= w + 8) {
+      ctx.fillStyle = nodeColor
+      ctx.beginPath()
+      ctx.arc(sx1, midY, 3.2, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+
+  // 2. Draw cross-track Bezier arcs and inline +Δt pills between consecutive resolved events.
+  for (let i = 1; i < trace.events.length; i++) {
+    const prev = trace.events[i - 1]
+    const curr = trace.events[i]
+    const prevRow = resolveCausalRow(f.rows, prev.rowKey)
+    const currRow = resolveCausalRow(f.rows, curr.rowKey)
+    if (!prevRow || !currRow) continue
+
+    const x0 = x(prev.endSample)
+    const x1 = x(curr.startSample)
+    if (!Number.isFinite(x0) || !Number.isFinite(x1)) continue
+    if (Math.max(x0, x1) < -12 || Math.min(x0, x1) > w + 12) continue
+
+    const y0 = prevRow.y + prevRow.h / 2
+    const y1 = currRow.y + currRow.h / 2
+    if (Math.max(y0, y1) < visTop - 20 || Math.min(y0, y1) > visBot + 20) continue
+
+    const hopIdx = i - 1
+    const isBottleneck = bottleneckHop !== null && hopIdx === bottleneckHop
+    const color = isBottleneck ? '#ffb020' : '#22d3ee'
+    const dx = Math.max(Math.abs(x1 - x0) * 0.45, 24)
+
+    ctx.strokeStyle = color
+    ctx.lineWidth = isBottleneck ? 2 : 1.5
+    ctx.beginPath()
+    ctx.moveTo(x0, y0)
+    ctx.bezierCurveTo(x0 + dx, y0, x1 - dx, y1, x1, y1)
+    ctx.stroke()
+
+    if (x1 >= -6 && x1 <= w + 6) {
+      ctx.fillStyle = color
+      ctx.beginPath()
+      ctx.moveTo(x1, y1)
+      ctx.lineTo(x1 - 5.5, y1 - 3.2)
+      ctx.lineTo(x1 - 5.5, y1 + 3.2)
+      ctx.closePath()
+      ctx.fill()
+    }
+
+    if (curr.deltaFromPrevUs !== null && Number.isFinite(curr.deltaFromPrevUs)) {
+      const dtLabel = `+${fmtTime(curr.deltaFromPrevUs * 1e-6, 3)}${isBottleneck ? ' ★' : ''}`
+      const tw = ctx.measureText(dtLabel).width
+      const pillW = tw + 10
+      const pillH = 15
+      const midX = (x0 + x1) / 2
+      const midY = (y0 + y1) / 2
+      const cx = Math.min(Math.max(midX, pillW / 2 + 6), Math.max(pillW / 2 + 6, w - pillW / 2 - 6))
+      const px = cx - pillW / 2
+      const py = Math.min(Math.max(midY - pillH / 2, visTop + 2), Math.max(visTop + 2, visBot - pillH - 2))
+      ctx.fillStyle = 'rgba(15,17,22,0.92)'
+      ctx.strokeStyle = color
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.roundRect(px, py, pillW, pillH, 4)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = color
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(dtLabel, cx, py + pillH / 2 + 0.5)
+    }
+  }
+
+  // 3. Draw terminal stalled/clipped stub if trace ended prematurely.
+  if (trace.status === 'stalled' || trace.status === 'clipped') {
+    const lastEv = trace.events[trace.events.length - 1]
+    const lastRow = resolveCausalRow(f.rows, lastEv.rowKey)
+    if (lastRow && lastRow.y + lastRow.h >= visTop && lastRow.y <= visBot) {
+      const lx = x(lastEv.endSample)
+      if (Number.isFinite(lx) && lx >= -24 && lx <= w - 12) {
+        const ly = lastRow.y + lastRow.h / 2
+        const color = trace.status === 'stalled' ? '#ff5577' : '#ffb020'
+        const stubEnd = Math.min(w - 8, lx + 28)
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1.5
+        ctx.setLineDash([3, 2])
+        ctx.beginPath()
+        ctx.moveTo(lx, ly)
+        ctx.lineTo(stubEnd, ly)
+        ctx.stroke()
+        ctx.setLineDash([])
+
+        const tag = trace.status === 'stalled' ? 'STALL' : 'CLIP'
+        const tw = ctx.measureText(tag).width
+        const pillW = tw + 10
+        const pillH = 15
+        const px = Math.min(Math.max(stubEnd + 4, 6), Math.max(6, w - pillW - 6))
+        const py = Math.min(Math.max(ly - pillH / 2, visTop + 2), Math.max(visTop + 2, visBot - pillH - 2))
+        ctx.fillStyle = 'rgba(15,17,22,0.92)'
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.roundRect(px, py, pillW, pillH, 4)
+        ctx.fill()
+        ctx.stroke()
+        ctx.fillStyle = color
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(tag, px + pillW / 2, py + pillH / 2 + 0.5)
+      }
+    }
+  }
+
   ctx.restore()
 }

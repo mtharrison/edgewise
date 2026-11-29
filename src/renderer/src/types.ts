@@ -348,3 +348,99 @@ export interface TimingContractResult {
   violations: TimingViolation[]
   truncated: boolean
 }
+
+// ---- F3: Bus Pipeline Tracer ----
+
+export type PipelineStageKind =
+  | {
+      kind: 'decoder'
+      decoderId: number
+      row?: number | null
+      classFilter?: number | null
+      textContains?: string | null
+      groupGapUs?: number | null
+    }
+  | {
+      kind: 'gpioEdge'
+      channel: number
+      edge: EdgeKind
+    }
+  | {
+      kind: 'pwmDutyShift'
+      decoderId: number
+      minDeltaPct: number
+    }
+
+export interface PipelineStage {
+  id: string
+  label: string
+  kind: PipelineStageKind
+  minDelayUs: number
+  maxDelayUs: number
+}
+
+export type MatchPolicy = 'strictFifo' | 'nearestPreceding'
+
+export interface PipelineSpec {
+  id: string
+  name: string
+  stages: PipelineStage[]
+  matchPolicy: MatchPolicy
+  startSample?: number | null
+  endSample?: number | null
+}
+
+export type CausalTraceStatus = 'complete' | 'stalled' | 'clipped'
+
+export type CausalRowKey =
+  | { kind: 'channel'; channel: number }
+  | { kind: 'decoder'; decoderId: number; row: number }
+
+export interface CausalEvent {
+  stageIndex: number
+  rowKey: CausalRowKey
+  startSample: number
+  endSample: number
+  summary: string
+  deltaFromPrevUs: number | null
+}
+
+export interface CausalTrace {
+  id: number
+  status: CausalTraceStatus
+  stalledAtHop: number | null
+  totalUs: number
+  events: CausalEvent[]
+}
+
+export interface HopLatencyStats {
+  hopIndex: number
+  fromStageId: string
+  toStageId: string
+  fromLabel: string
+  toLabel: string
+  count: number
+  minUs: number | null
+  p50Us: number | null
+  p95Us: number | null
+  p99Us: number | null
+  maxUs: number | null
+  meanUs: number | null
+  sharePct: number
+  stalledHere: number
+  clippedHere: number
+}
+
+export interface PipelineTraceReport {
+  specId: string
+  specName: string
+  completeCount: number
+  stalledCount: number
+  clippedCount: number
+  totalTriggers: number
+  bottleneckHopIndex: number | null
+  hopStats: HopLatencyStats[]
+  traces: CausalTrace[]
+  truncated: boolean
+  warning: string | null
+}

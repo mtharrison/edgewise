@@ -22,6 +22,7 @@ const ENGINE_METHODS = new Set([
   'annotations', 'annotationPage', 'annotationPageFiltered', 'annotationTerminal', 'annotationIndex', 'exportAnnotations',
   'pinReference', 'loadReferenceFile', 'clearReference', 'referenceStatus', 'referenceRender', 'computeDiff',
   'suggestTimingContracts', 'evaluateTimingContracts',
+  'suggestPipelines', 'tracePipeline',
   'load', 'save', 'exportVcd'
 ])
 

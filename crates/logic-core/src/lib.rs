@@ -6,4 +6,5 @@ pub mod devices;
 pub mod diff;
 pub mod engine;
 pub mod formats;
+pub mod pipeline;
 pub mod trigger;

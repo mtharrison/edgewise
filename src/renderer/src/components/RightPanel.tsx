@@ -34,17 +34,20 @@ import {
   glideToSample,
   hardwareChannelNames,
   isBusy,
+  pipelineInputKey,
   removeBookmark,
   removeDecoder,
   renameBookmark,
   runAutoDetect,
   runCaptureDiff,
+  runPipelineTrace,
   runTimingContracts,
   toggleDecoderVisible,
   updateDecoder
 } from '../actions'
 import { ContractsPanel } from './ContractsPanel'
 import { DiffPanel } from './DiffPanel'
+import { PipelinePanel } from './PipelinePanel'
 import { fmtCount, fmtFreq, fmtTime } from '../format'
 import { get, set, useStore, type InspectorTab } from '../store'
 import type {
@@ -434,6 +437,7 @@ function Inspector() {
   const channels = useStore((s) => s.channels)
   const diff = useStore((s) => s.diff)
   const contracts = useStore((s) => s.contracts)
+  const pipeline = useStore((s) => s.pipeline)
   const [anomalies, setAnomalies] = useState<Anomaly[]>([])
   const [stats, setStats] = useState<ChannelStats[]>([])
 
@@ -522,12 +526,51 @@ function Inspector() {
     markers.b
   ])
 
+  // Debounced Bus Pipeline Tracer refresh when active pipeline, decoders, or capture change.
+  useEffect(() => {
+    const spec = pipeline.specs.find((p) => p.id === pipeline.activeSpecId) ?? null
+    if (!spec || status.samples === 0) {
+      if (pipeline.report || pipeline.reportKey !== null) {
+        set({
+          pipeline: {
+            ...get().pipeline,
+            report: null,
+            selectedTraceId: null,
+            reportKey: null,
+            running: false,
+            error: null
+          }
+        })
+      }
+      return
+    }
+    if (isBusy(status) || status.decoding) return
+    if (pipelineInputKey() === pipeline.reportKey) return
+    const timer = setTimeout(() => {
+      void runPipelineTrace()
+    }, 80)
+    return () => clearTimeout(timer)
+  }, [
+    pipeline.specs,
+    pipeline.activeSpecId,
+    pipeline.reportKey,
+    status.captureId,
+    status.samples,
+    status.samplerate,
+    status.decodeGen,
+    status.glitchFilter,
+    status.state,
+    status.decoding
+  ])
+
   const setTab = (t: InspectorTab) => set({ inspectorTab: t })
   const diffChanges = (diff.report?.totalDivergences ?? 0) + (diff.report?.totalHunkChanges ?? 0)
   const diffRegressions = diff.report?.totalRegressions ?? 0
   const contractFailCount = contracts.results.reduce((acc, r) => acc + r.failed + r.unpaired, 0)
   const contractMargCount = contracts.results.reduce((acc, r) => acc + r.marginal, 0)
   const contractPassCount = contracts.results.reduce((acc, r) => acc + r.passed, 0)
+  const pipelineStalledCount = pipeline.report?.stalledCount ?? 0
+  const pipelineCompleteCount = pipeline.report?.completeCount ?? 0
 
   return (
     <Section
@@ -613,6 +656,21 @@ function Inspector() {
             <span className="badge ok">✓</span>
           ) : null}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'pipeline'}
+          data-testid="tab-pipeline"
+          className={`tab ${tab === 'pipeline' ? 'on' : ''}`}
+          onClick={() => setTab('pipeline')}
+        >
+          Pipeline
+          {pipelineStalledCount > 0 ? (
+            <span className="badge danger">{pipelineStalledCount}</span>
+          ) : pipelineCompleteCount > 0 ? (
+            <span className="badge ok">{pipelineCompleteCount}</span>
+          ) : null}
+        </button>
       </div>
       {tab === 'timing' && <TimingView />}
       {tab === 'stats' && <StatsView stats={stats} channels={channels} hasRange={markers.a !== null && markers.b !== null} />}
@@ -620,6 +678,7 @@ function Inspector() {
       {tab === 'bookmarks' && <BookmarksView rate={status.samplerate} trigger={status.trigger} />}
       {tab === 'diff' && <DiffPanel />}
       {tab === 'contracts' && <ContractsPanel />}
+      {tab === 'pipeline' && <PipelinePanel />}
     </Section>
   )
 }

@@ -10,6 +10,7 @@ import {
   normEnum,
   openFileViaUi,
   openInspectorTab,
+  removeDecoders,
   resetSettings,
   runAutoDetectAndAddAll,
   runCommandPalette,
@@ -230,40 +231,47 @@ export async function runTier4Workflows({ page, app, shot, fixtures }) {
   // ---------------------------------------------------------------------------
   await resetSettings(page, app)
   await openFileViaUi(page, app, fixtures.f3PipelineVcd)
-  const uartId = await callEngine(page, 'addDecoder', { kind: 'uart', channel: 0, baud: 115200, format: 'ascii' })
-  const spiId = await callEngine(page, 'addDecoder', { kind: 'spi', clk: 3, mosi: 4, miso: 5, cs: 6, format: 'hex' })
-  const pwmId = await callEngine(page, 'addDecoder', { kind: 'pwm', channel: 7, activeHigh: true })
-  await callEngine(page, 'decode', uartId)
-  await callEngine(page, 'decode', spiId)
-  await callEngine(page, 'decode', pwmId)
-  await waitForDecodeDone(page)
+  const w6DecoderIds = []
+  try {
+    const uartId = await callEngine(page, 'addDecoder', { kind: 'uart', channel: 0, baud: 115200, format: 'ascii' })
+    w6DecoderIds.push(uartId)
+    const spiId = await callEngine(page, 'addDecoder', { kind: 'spi', clk: 3, mosi: 4, miso: 5, cs: 6, format: 'hex' })
+    w6DecoderIds.push(spiId)
+    const pwmId = await callEngine(page, 'addDecoder', { kind: 'pwm', channel: 7, activeHigh: true })
+    w6DecoderIds.push(pwmId)
+    await callEngine(page, 'decode', uartId)
+    await callEngine(page, 'decode', spiId)
+    await callEngine(page, 'decode', pwmId)
+    await waitForDecodeDone(page)
 
-  // F1: Pin baseline capture
-  const f3Names = await getChannelNames(page)
-  await callEngine(page, 'pinReference', null, f3Names)
-  assert((await callEngine(page, 'referenceStatus')) !== null, 'T4-W6a: F1 Reference pinned for full-stack RCA')
+    // F1: Pin baseline capture
+    const f3Names = await getChannelNames(page)
+    await callEngine(page, 'pinReference', null, f3Names)
+    assert((await callEngine(page, 'referenceStatus')) !== null, 'T4-W6a: F1 Reference pinned for full-stack RCA')
 
-  // F2: Verify SPI setup timing contract on same capture
-  const f2OnF3 = await callEngine(page, 'suggestTimingContracts')
-  const f2Results = await callEngine(page, 'evaluateTimingContracts', f2OnF3, null, null)
-  assert(Array.isArray(f2Results) && f2Results.length >= 1, 'T4-W6b: F2 SPI timing contracts evaluated alongside F3 capture')
+    // F2: Verify SPI setup timing contract on same capture
+    const f2OnF3 = await callEngine(page, 'suggestTimingContracts')
+    const f2Results = await callEngine(page, 'evaluateTimingContracts', f2OnF3, null, null)
+    assert(Array.isArray(f2Results) && f2Results.length >= 1, 'T4-W6b: F2 SPI timing contracts evaluated alongside F3 capture')
 
-  // F3: Trace 4-stage UART -> GPIO -> SPI -> PWM pipeline using shared F3 serde probe/builder
-  const w6Shapes = await resolvePipelineShapes(page, f3Names)
-  const { report: w6Trace } = await buildF3CustomSpec(page, uartId, spiId, pwmId, w6Shapes, {
-    id: 'w6_rca',
-    name: 'Full-Stack RCA Pipeline'
-  })
-  const expectedBottleneck = w6Trace.hopStats?.length === 3 ? 1 : 2
-  assert(
-    w6Trace.completeCount === 3 &&
-      w6Trace.stalledCount === 1 &&
-      w6Trace.clippedCount === 1 &&
-      w6Trace.bottleneckHopIndex === expectedBottleneck,
-    `T4-W6c: Full-stack RCA pinpointed Complete=3, Stalled=1, Clipped=1, Bottleneck=Hop${expectedBottleneck}`
-  )
-  await shot('t4-6-fullstack-rca')
-
-  await callEngine(page, 'clearReference')
+    // F3: Trace 4-stage UART -> GPIO -> SPI -> PWM pipeline using shared F3 serde probe/builder
+    const w6Shapes = await resolvePipelineShapes(page, f3Names)
+    const { report: w6Trace } = await buildF3CustomSpec(page, uartId, spiId, pwmId, w6Shapes, {
+      id: 'w6_rca',
+      name: 'Full-Stack RCA Pipeline'
+    })
+    const expectedBottleneck = w6Trace.hopStats?.length === 3 ? 1 : 2
+    assert(
+      w6Trace.completeCount === 3 &&
+        w6Trace.stalledCount === 1 &&
+        w6Trace.clippedCount === 1 &&
+        w6Trace.bottleneckHopIndex === expectedBottleneck,
+      `T4-W6c: Full-stack RCA pinpointed Complete=3, Stalled=1, Clipped=1, Bottleneck=Hop${expectedBottleneck}`
+    )
+    await shot('t4-6-fullstack-rca')
+  } finally {
+    await removeDecoders(page, w6DecoderIds)
+    await callEngine(page, 'clearReference').catch(() => {})
+  }
   console.log('TIER 4 ALL 6 WORKFLOWS PASSED!')
 }

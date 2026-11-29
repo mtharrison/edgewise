@@ -18,8 +18,26 @@ export function normEnum(v) {
     .toLowerCase()
 }
 
+const trackedEngineDecoderIds = new Set()
+
 export async function callEngine(page, method, ...args) {
-  return page.evaluate(({ method, args }) => window.edgewise.call(method, ...args), { method, args })
+  const res = await page.evaluate(({ method, args }) => window.edgewise.call(method, ...args), { method, args })
+  if (method === 'addDecoder' && typeof res === 'number') {
+    trackedEngineDecoderIds.add(res)
+  } else if (method === 'removeDecoder' && typeof args[0] === 'number') {
+    trackedEngineDecoderIds.delete(args[0])
+  }
+  return res
+}
+
+export async function removeDecoders(page, ids = null) {
+  const list = ids != null ? [...ids] : [...trackedEngineDecoderIds]
+  for (const id of list) {
+    if (id == null) continue
+    await callEngine(page, 'removeDecoder', id).catch(() => {})
+    trackedEngineDecoderIds.delete(id)
+  }
+  if (Array.isArray(ids)) ids.length = 0
 }
 
 export async function waitForAppReady(page) {

@@ -1,14 +1,29 @@
 import { bridge, engine } from './api'
 import { fmtTime } from './format'
 import { fitToDevice, overlayChannels, type Saved, type SavedDecoder } from './settings'
-import { BOOKMARK_COLORS, DECODER_COLORS, get, makeChannels, set, useStore, type ContractScope, type ContractsState } from './store'
+import {
+  BOOKMARK_COLORS,
+  DECODER_COLORS,
+  get,
+  makeChannels,
+  set,
+  useStore,
+  type ContractScope,
+  type ContractsState,
+  type PipelineState,
+  type PipelineStatusFilter
+} from './store'
 import type {
   CaptureDiffReport,
+  CausalTrace,
   DecoderConfig,
   DecoderInst,
   DecoderKind,
   DetectedProtocol,
   DeviceInfo,
+  PipelineSpec,
+  PipelineStage,
+  PipelineTraceReport,
   PulseTrigger,
   ReferenceSummary,
   Status,
@@ -116,8 +131,8 @@ export function resetSettings() {
   if (isBusy(status)) return
   pendingRestore = null
   for (const d of decoders) engine.removeDecoder(d.id)
-  const { duration, pretrigger, pretriggerTime, samplerate, table, contracts } = useStore.getInitialState()
-  set({ decoders: [], table, contracts, duration, pretrigger, pretriggerTime, samplerate, pulseTrigger: null })
+  const { duration, pretrigger, pretriggerTime, samplerate, table, contracts, pipeline } = useStore.getInitialState()
+  set({ decoders: [], table, contracts, pipeline, duration, pretrigger, pretriggerTime, samplerate, pulseTrigger: null })
   if (devices.length) selectDevice(devices[0].id)
   set({ channels: makeChannels(get().channels.length) })
 }
@@ -143,7 +158,8 @@ export async function startCapture() {
       markers: { a: null, b: null },
       bookmarks: [],
       autoDetect: null,
-      contracts: resetContractEvaluationState(get().contracts)
+      contracts: resetContractEvaluationState(get().contracts),
+      pipeline: resetPipelineReportState(get().pipeline)
     })
     await engine.start({
       deviceId,
@@ -181,7 +197,8 @@ export async function clearCapture() {
     bookmarks: [],
     measurement: null,
     autoDetect: null,
-    contracts: resetContractEvaluationState(get().contracts)
+    contracts: resetContractEvaluationState(get().contracts),
+    pipeline: resetPipelineReportState(get().pipeline)
   })
   await pollStatus()
 }
@@ -487,7 +504,17 @@ export function removeDecoder(id: number) {
   const decoders = get().decoders.filter((d) => d.id !== id)
   const curTable = get().table
   const table = curTable.decoder === id ? { ...curTable, decoder: decoders[0]?.id ?? null, row: 0, focus: null } : curTable
-  set({ decoders, table })
+  const curPipe = get().pipeline
+  const spec = activePipelineSpec(get())
+  const refsDeleted =
+    spec?.stages.some(
+      (st) => (st.kind.kind === 'decoder' || st.kind.kind === 'pwmDutyShift') && st.kind.decoderId === id
+    ) ?? false
+  set({
+    decoders,
+    table,
+    ...(refsDeleted ? { pipeline: resetPipelineReportState(curPipe) } : {})
+  })
 }
 
 export function toggleDecoderVisible(id: number) {
@@ -580,7 +607,8 @@ export async function openFile() {
       markers: { a: null, b: null },
       bookmarks: [],
       autoDetect: null,
-      contracts: resetContractEvaluationState(get().contracts)
+      contracts: resetContractEvaluationState(get().contracts),
+      pipeline: resetPipelineReportState(get().pipeline)
     })
     await pollStatus()
     fit()
@@ -1078,6 +1106,316 @@ export function clearContractBracket(): void {
       selectedViolationIndex: null,
       selectedWorstPairRuleId: null,
       bracket: null
+    }
+  })
+}
+
+// ---- bus pipeline tracer (F3) ----
+
+function resetPipelineReportState(pipeline: PipelineState): PipelineState {
+  return {
+    ...pipeline,
+    report: null,
+    selectedTraceId: null,
+    running: false,
+    error: null,
+    reportKey: null
+  }
+}
+
+export function activePipelineSpec(s = get()): PipelineSpec | null {
+  const { specs, activeSpecId } = s.pipeline
+  return specs.find((p) => p.id === activeSpecId) ?? null
+}
+
+export function pipelineInputKey(s = get()): string {
+  const spec = activePipelineSpec(s)
+  if (!spec) return 'no-spec'
+  return [
+    s.status.captureId,
+    s.status.samples,
+    s.status.samplerate,
+    s.status.decodeGen,
+    s.status.glitchFilter,
+    JSON.stringify(spec)
+  ].join('|')
+}
+
+export function selectPipelineSpec(id: string): void {
+  const cur = get().pipeline
+  if (cur.activeSpecId === id) return
+  set({
+    pipeline: {
+      ...cur,
+      activeSpecId: id,
+      report: null,
+      selectedTraceId: null,
+      error: null,
+      reportKey: null
+    }
+  })
+}
+
+export function setPipelineStatusFilter(statusFilter: PipelineStatusFilter): void {
+  set({
+    pipeline: {
+      ...get().pipeline,
+      statusFilter
+    }
+  })
+}
+
+function defaultPipelineStages(): PipelineStage[] {
+  const decs = get().decoders
+  if (decs.length >= 2) {
+    return [
+      {
+        id: 'stage-0',
+        label: decs[0].name,
+        kind: { kind: 'decoder', decoderId: decs[0].id, row: 0, classFilter: null, textContains: null, groupGapUs: 200 },
+        minDelayUs: 0,
+        maxDelayUs: 0
+      },
+      {
+        id: 'stage-1',
+        label: decs[1].name,
+        kind: { kind: 'decoder', decoderId: decs[1].id, row: 0, classFilter: null, textContains: null, groupGapUs: 200 },
+        minDelayUs: 0,
+        maxDelayUs: 5000
+      }
+    ]
+  }
+  const chs = get().channels
+  const ch0 = chs[0]?.index ?? 0
+  const ch1 = chs[1]?.index ?? 0
+  return [
+    {
+      id: 'stage-0',
+      label: chs[0]?.name ?? `D${ch0}`,
+      kind: { kind: 'gpioEdge', channel: ch0, edge: 'rising' },
+      minDelayUs: 0,
+      maxDelayUs: 0
+    },
+    {
+      id: 'stage-1',
+      label: chs[1]?.name ?? `D${ch1}`,
+      kind: { kind: 'gpioEdge', channel: ch1, edge: 'rising' },
+      minDelayUs: 0,
+      maxDelayUs: 5000
+    }
+  ]
+}
+
+export function addPipelineSpec(spec?: Partial<PipelineSpec>): PipelineSpec {
+  const cur = get().pipeline
+  const id = spec?.id?.trim() || `pipe-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const created: PipelineSpec = {
+    id,
+    name: spec?.name?.trim() || `Pipeline ${cur.specs.length + 1}`,
+    matchPolicy: spec?.matchPolicy ?? 'strictFifo',
+    stages: spec?.stages && spec.stages.length >= 2 ? spec.stages : defaultPipelineStages(),
+    ...(spec?.startSample !== undefined ? { startSample: spec.startSample } : {}),
+    ...(spec?.endSample !== undefined ? { endSample: spec.endSample } : {})
+  }
+  set({
+    pipeline: {
+      ...cur,
+      specs: [...cur.specs, created],
+      activeSpecId: created.id,
+      report: null,
+      selectedTraceId: null,
+      error: null,
+      reportKey: null
+    }
+  })
+  return created
+}
+
+export function updatePipelineSpec(id: string, patch: Partial<PipelineSpec>): void {
+  const cur = get().pipeline
+  const isActive = cur.activeSpecId === id
+  set({
+    pipeline: {
+      ...cur,
+      specs: cur.specs.map((p) => (p.id === id ? { ...p, ...patch, id } : p)),
+      ...(isActive ? { selectedTraceId: null, reportKey: null, error: null } : {})
+    }
+  })
+}
+
+export function deletePipelineSpec(id: string): void {
+  const cur = get().pipeline
+  const nextSpecs = cur.specs.filter((p) => p.id !== id)
+  const deletedActive = cur.activeSpecId === id
+  set({
+    pipeline: {
+      ...cur,
+      specs: nextSpecs,
+      ...(deletedActive
+        ? {
+            activeSpecId: nextSpecs[0]?.id ?? null,
+            report: null,
+            selectedTraceId: null,
+            error: null,
+            reportKey: null
+          }
+        : {})
+    }
+  })
+}
+
+function pipelineSignature(p: PipelineSpec): string {
+  return JSON.stringify({
+    name: p.name,
+    stages: p.stages.map((s) => s.kind)
+  })
+}
+
+export async function suggestPipelinesFromContext(): Promise<PipelineSpec[]> {
+  try {
+    const suggested = await engine.suggestPipelines(hardwareChannelNames())
+    if (!suggested.length) {
+      toast('Add decoders or capture bus traffic first to auto-template a pipeline')
+      return []
+    }
+    const cur = get().pipeline
+    const existingSigs = new Set(cur.specs.map(pipelineSignature))
+    const existingIds = new Set(cur.specs.map((p) => p.id))
+    const added: PipelineSpec[] = []
+    let firstMatchId: string | null = null
+
+    for (const s of suggested) {
+      const sig = pipelineSignature(s)
+      if (existingSigs.has(sig)) {
+        if (!firstMatchId) {
+          firstMatchId = cur.specs.find((p) => pipelineSignature(p) === sig)?.id ?? null
+        }
+        continue
+      }
+      existingSigs.add(sig)
+      let id = s.id
+      let n = 2
+      while (existingIds.has(id)) {
+        id = `${s.id}-${n++}`
+      }
+      existingIds.add(id)
+      added.push({ ...s, id })
+    }
+
+    if (!added.length) {
+      if (firstMatchId && cur.activeSpecId !== firstMatchId) {
+        selectPipelineSpec(firstMatchId)
+      }
+      toast('Suggested pipelines are already added')
+      return []
+    }
+
+    set({
+      pipeline: {
+        ...get().pipeline,
+        specs: [...get().pipeline.specs, ...added],
+        activeSpecId: added[0].id,
+        report: null,
+        selectedTraceId: null,
+        error: null,
+        reportKey: null
+      }
+    })
+    toast(`Added ${added.length} bus pipeline${added.length === 1 ? '' : 's'}`)
+
+    const st = get().status
+    if (st.samples > 0 && !isBusy(st) && !st.decoding) {
+      await runPipelineTrace()
+    }
+    return added
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return []
+  }
+}
+
+export async function runPipelineTrace(): Promise<PipelineTraceReport | null> {
+  const st = get()
+  const spec = activePipelineSpec(st)
+  if (!spec || st.status.samples === 0 || isBusy(st.status) || st.status.decoding) {
+    if ((!spec || st.status.samples === 0) && (st.pipeline.report || st.pipeline.reportKey !== null || st.pipeline.running)) {
+      set({
+        pipeline: {
+          ...st.pipeline,
+          report: null,
+          selectedTraceId: null,
+          reportKey: null,
+          running: false
+        }
+      })
+    }
+    return null
+  }
+
+  const reqKey = pipelineInputKey(st)
+  set({ pipeline: { ...st.pipeline, running: true, error: null } })
+  try {
+    const report = await engine.tracePipeline(spec)
+    if (pipelineInputKey() !== reqKey) {
+      if (get().pipeline.running) {
+        set({ pipeline: { ...get().pipeline, running: false } })
+      }
+      return null
+    }
+    const cur = get().pipeline
+    const keepSelected =
+      cur.selectedTraceId !== null && report.traces.some((t) => t.id === cur.selectedTraceId)
+        ? cur.selectedTraceId
+        : null
+    set({
+      pipeline: {
+        ...cur,
+        report,
+        selectedTraceId: keepSelected,
+        reportKey: reqKey,
+        running: false,
+        error: null
+      }
+    })
+    return report
+  } catch (e) {
+    if (pipelineInputKey() === reqKey) {
+      set({
+        pipeline: {
+          ...get().pipeline,
+          running: false,
+          error: String((e as Error).message ?? e)
+        }
+      })
+    }
+    return null
+  }
+}
+
+export function selectCausalTrace(trace: CausalTrace): void {
+  const cur = get().pipeline
+  if (cur.selectedTraceId === trace.id) {
+    clearCausalTraceSelection()
+    return
+  }
+  if (trace.events.length > 0) {
+    const lo = Math.min(...trace.events.map((e) => e.startSample))
+    const hi = Math.max(...trace.events.map((e) => e.endSample))
+    frameSpan(lo, Math.max(hi, lo + 4))
+  }
+  set({
+    pipeline: {
+      ...get().pipeline,
+      selectedTraceId: trace.id
+    }
+  })
+}
+
+export function clearCausalTraceSelection(): void {
+  set({
+    pipeline: {
+      ...get().pipeline,
+      selectedTraceId: null
     }
   })
 }

@@ -199,6 +199,11 @@ export function Waveform() {
             }
           : null
 
+      const activeCausalTrace =
+        st.pipeline.selectedTraceId !== null && st.pipeline.report
+          ? st.pipeline.report.traces.find((t) => t.id === st.pipeline.selectedTraceId) ?? null
+          : null
+
       const ctx = canvas.getContext('2d')!
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       drawFrame(ctx, w, h, dpr, {
@@ -221,7 +226,9 @@ export function Waveform() {
         ghostBounds,
         diffSpans: refActive && diff.report ? diff.report.divergenceSpans : null,
         diffT0CurS: diff.report?.t0CurS ?? 0,
-        contractBracket: st.contracts.bracket
+        contractBracket: st.contracts.bracket,
+        causalTrace: activeCausalTrace,
+        causalBottleneckHop: st.pipeline.report?.bottleneckHopIndex ?? null
       })
     } finally {
       d.busy = false

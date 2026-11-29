@@ -5,6 +5,7 @@ use logic_core::contracts::{TimingContractResult, TimingContractRule};
 use logic_core::decoders::DecoderConfig;
 use logic_core::diff::{CaptureDiffReport, DiffAnchor, ReferenceSummary};
 use logic_core::engine;
+use logic_core::pipeline::{PipelineSpec, PipelineTraceReport};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use serde_json::{json, Value};
@@ -52,6 +53,24 @@ impl Task for EvaluateTimingContractsTask {
             self.start_sample,
             self.end_sample,
         ))
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        env.to_js_value(&output)
+    }
+}
+
+pub struct TracePipelineTask {
+    engine: Arc<engine::Engine>,
+    spec: PipelineSpec,
+}
+
+impl Task for TracePipelineTask {
+    type Output = PipelineTraceReport;
+    type JsValue = napi::JsUnknown;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(self.engine.trace_pipeline(self.spec.clone()))
     }
 
     fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -453,6 +472,22 @@ impl Engine {
             rules: parsed,
             start_sample: opt_sample_clamped(start_sample),
             end_sample: opt_sample_clamped(end_sample),
+        }))
+    }
+
+    // ---- bus pipeline tracer (Cross-Protocol Causality & End-to-End Latency) ----
+
+    #[napi]
+    pub fn suggest_pipelines(&self, channel_names: Vec<String>) -> Result<Value> {
+        to_json(self.inner.suggest_pipelines(channel_names))
+    }
+
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn trace_pipeline(&self, spec: Value) -> Result<AsyncTask<TracePipelineTask>> {
+        let parsed: PipelineSpec = from_json(spec)?;
+        Ok(AsyncTask::new(TracePipelineTask {
+            engine: self.inner.clone(),
+            spec: parsed,
         }))
     }
 }

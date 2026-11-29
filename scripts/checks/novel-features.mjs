@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateAllFixtures } from './novel_features/fixtures.mjs'
-import { callEngine, resetSettings, waitForAppReady } from './novel_features/helpers.mjs'
+import { callEngine, removeDecoders, resetSettings, waitForAppReady } from './novel_features/helpers.mjs'
 import { runF1DiffTests } from './novel_features/f1_diff.mjs'
 import { runF2ContractsTests } from './novel_features/f2_contracts.mjs'
 import { runF3PipelineTests } from './novel_features/f3_pipeline.mjs'
@@ -33,6 +33,7 @@ export default async function ({ page, app, shot, rec }) {
 
     console.log('\nALL EDGEWISE v0.5.0 NOVEL FEATURES E2E CHECKS (TIERS 1-4) PASSED!')
   } finally {
+    await removeDecoders(page).catch(() => {})
     await callEngine(page, 'clearReference').catch(() => {})
     await resetSettings(page, app).catch(() => {})
     rmSync(fixtureDir, { recursive: true, force: true })

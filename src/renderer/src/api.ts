@@ -9,6 +9,8 @@ import type {
   DiffAnchor,
   FilteredPage,
   Measurement,
+  PipelineSpec,
+  PipelineTraceReport,
   PulseTrigger,
   ReferenceSummary,
   SigrokStatus,
@@ -120,6 +122,8 @@ export const engine = {
     startSample: number | null,
     endSample: number | null
   ): Promise<TimingContractResult[]> => call('evaluateTimingContracts', rules, startSample, endSample),
+  suggestPipelines: (channelNames: string[]): Promise<PipelineSpec[]> => call('suggestPipelines', channelNames),
+  tracePipeline: (spec: PipelineSpec): Promise<PipelineTraceReport> => call('tracePipeline', spec),
   load: (path: string): Promise<string[]> => call('load', path),
   save: (path: string, names: string[]): Promise<void> => call('save', path, names),
   exportVcd: (path: string, names: string[]): Promise<void> => call('exportVcd', path, names)

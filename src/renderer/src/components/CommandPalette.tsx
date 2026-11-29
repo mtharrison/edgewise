@@ -16,11 +16,13 @@ import {
   resetSettings,
   runAutoDetect,
   runCaptureDiff,
+  runPipelineTrace,
   runTimingContracts,
   saveFile,
   setGlitchFilter,
   showAllChannels,
   suggestContractsFromDecoders,
+  suggestPipelinesFromContext,
   toggleCapture
 } from '../actions'
 import { get, set, useStore } from '../store'
@@ -105,6 +107,30 @@ export function CommandPalette() {
         run: () => {
           set({ inspectorTab: 'contracts' })
           void runTimingContracts()
+        }
+      },
+      {
+        id: 'pipeline-open',
+        category: 'Bus Pipeline Tracer',
+        title: 'Bus Pipeline Tracer: Open Pipeline Tab',
+        run: () => set({ inspectorTab: 'pipeline' })
+      },
+      {
+        id: 'pipeline-suggest',
+        category: 'Bus Pipeline Tracer',
+        title: 'Bus Pipeline Tracer: Auto-Template from Active Buses',
+        run: () => {
+          set({ inspectorTab: 'pipeline' })
+          void suggestPipelinesFromContext()
+        }
+      },
+      {
+        id: 'pipeline-run',
+        category: 'Bus Pipeline Tracer',
+        title: 'Bus Pipeline Tracer: Trace Active Pipeline',
+        run: () => {
+          set({ inspectorTab: 'pipeline' })
+          void runPipelineTrace()
         }
       },
       {

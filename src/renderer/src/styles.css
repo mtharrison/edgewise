@@ -2356,3 +2356,248 @@ input[type='checkbox'] {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
+
+/* ---------- bus pipeline tracer (F3) ---------- */
+
+.pipeline-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pipeline-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.pipeline-config-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pipeline-spec-select {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  font-size: 11px;
+}
+
+.pipeline-policy-select {
+  width: 116px;
+  height: 24px;
+  font-size: 10.5px;
+}
+
+.pipeline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-2);
+  background: var(--panel-2);
+  max-height: 255px;
+  overflow: auto;
+}
+
+.pipeline-stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pipeline-stage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel-3);
+}
+
+.pipeline-stage-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pipeline-stage-head input {
+  flex: 1;
+  min-width: 0;
+  height: 23px;
+  font-size: 11px;
+}
+
+.pipeline-stage-head select {
+  width: 96px;
+  height: 23px;
+  font-size: 10.5px;
+}
+
+.pipeline-stage-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pipeline-scroll {
+  max-height: 245px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pipeline-hops {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pipeline-hop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.pipeline-hop-card.bottleneck {
+  border-color: rgba(255, 176, 32, 0.5);
+  background: rgba(255, 176, 32, 0.08);
+}
+
+.pipeline-hop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pipeline-hop-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pipeline-hop-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pipeline-hop-bar-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.pipeline-hop-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-2);
+}
+
+.pipeline-hop-bar-fill.warn {
+  background: var(--warn);
+}
+
+.pipeline-hop-share {
+  font-size: 10px;
+  color: var(--text-2);
+  min-width: 28px;
+  text-align: right;
+}
+
+.pipeline-hop-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 10px;
+  color: var(--text-2);
+}
+
+.pipeline-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pipeline-traces {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pipeline-trace-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  cursor: pointer;
+}
+
+.pipeline-trace-item:hover {
+  border-color: var(--border-2);
+  background: var(--panel-3);
+}
+
+.pipeline-trace-item.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.pipeline-trace-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+}
+
+.pipeline-trace-total {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pipeline-trace-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--text-2);
+}
+
+.pipeline-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pipeline-chip-dt {
+  color: var(--accent-2);
+  margin-right: 3px;
+}
