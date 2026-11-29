@@ -1,6 +1,6 @@
 import { fmtTick, niceStep } from './format'
 import { RULER_H, type Row } from './layout'
-import type { View } from './store'
+import type { ContractBracket, View } from './store'
 import { ANN, type Annotation, type Bookmark, type Measurement } from './types'
 
 export const THEME = {
@@ -44,6 +44,14 @@ export interface Burst {
   end: number
 }
 
+export interface DiffSpanOverlay {
+  channel: number
+  startS: number
+  endS: number
+  kind: 'skew' | 'missingEdge' | 'extraEdge' | 'levelMismatch'
+  skewNs: number | null
+}
+
 export interface Frame {
   view: View
   samplerate: number
@@ -61,6 +69,11 @@ export interface Frame {
   hoverChannel: number | null
   highlight: Highlight | null
   burst: Burst | null
+  ghostWave?: Uint16Array | null
+  ghostBounds?: { startSample: number; endSample: number } | null
+  diffSpans?: DiffSpanOverlay[] | null
+  diffT0CurS?: number
+  contractBracket?: ContractBracket | null
 }
 
 export function annKey(id: number, row: number) {
@@ -139,14 +152,37 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     ctx.strokeRect(x0 + 0.75, burstRow.y + 2.75, Math.max(bw - 1.5, 0), burstRow.h - 5.5)
   }
 
+  // Divergence highlight ribbons (Golden vs. Suspect).
+  if (f.diffSpans && f.diffSpans.length > 0 && f.samplerate > 0) {
+    const t0CurS = f.diffT0CurS ?? 0
+    for (const span of f.diffSpans) {
+      const r = f.rows.find((row) => row.kind === 'channel' && row.ch.index === span.channel)
+      if (!r || r.y + r.h < f.scrollY || r.y > f.scrollY + h) continue
+      const x0 = x((t0CurS + span.startS) * f.samplerate)
+      const x1 = x((t0CurS + span.endS) * f.samplerate)
+      if (x1 < -4 || x0 > w + 4) continue
+      const rx = Math.max(x0, -4)
+      const rw = Math.max(Math.min(x1, w + 4) - rx, 3)
+      const isCrit = span.kind === 'missingEdge' || span.kind === 'levelMismatch'
+      ctx.fillStyle = isCrit ? 'rgba(255,85,119,0.16)' : 'rgba(255,176,32,0.14)'
+      ctx.fillRect(rx, r.y + 2, rw, r.h - 4)
+      ctx.fillStyle = isCrit ? 'rgba(255,85,119,0.75)' : 'rgba(255,176,32,0.70)'
+      ctx.fillRect(rx, r.y + 2, rw, 2)
+      ctx.fillRect(rx, r.y + r.h - 4, rw, 2)
+    }
+  }
+
   for (const r of f.rows) {
     if (r.y + r.h < f.scrollY || r.y > f.scrollY + h) continue
-    if (r.kind === 'channel') drawChannel(ctx, w, dpr, r.ch.index, r.ch.color, r.y, r.h, f)
-    else {
+    if (r.kind === 'channel') {
+      if (f.ghostWave && f.ghostWave.length >= 2) drawGhostChannel(ctx, dpr, r.ch.index, r.ch.color, r.y, r.h, f)
+      drawChannel(ctx, w, dpr, r.ch.index, r.ch.color, r.y, r.h, f)
+    } else {
       const hl = f.highlight?.decoder === r.dec.id && f.highlight.row === r.row ? f.highlight : null
       drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl)
     }
   }
+  if (f.contractBracket) drawContractBracket(ctx, w, h, f.contractBracket, f, x)
   ctx.restore()
 
   // Trigger, bookmarks, markers, cursor span the plot.
@@ -329,6 +365,71 @@ function drawChannel(
   }
 }
 
+function drawGhostChannel(
+  ctx: CanvasRenderingContext2D,
+  dpr: number,
+  ch: number,
+  color: string,
+  y: number,
+  h: number,
+  f: Frame
+) {
+  const data = f.ghostWave
+  if (!data || data.length < 2) return
+  const cols = data.length / 2
+  const colW = 1 / dpr
+  const hi = y + 9
+  const lo = y + h - 9
+  const bit = 1 << ch
+
+  const firstCol = f.ghostBounds
+    ? Math.max(0, Math.floor(((f.ghostBounds.startSample - f.view.start) / f.view.spp) * dpr))
+    : 0
+  const lastCol = f.ghostBounds
+    ? Math.min(cols, Math.ceil(((f.ghostBounds.endSample - f.view.start) / f.view.spp) * dpr))
+    : cols
+  if (lastCol <= firstCol) return
+
+  ctx.fillStyle = hexA(color, 0.035)
+  let runStart = -1
+  for (let c = firstCol; c <= lastCol; c++) {
+    const high = c < lastCol && (data[2 * c] & bit) !== 0
+    if (high && runStart < 0) runStart = c
+    if (!high && runStart >= 0) {
+      ctx.fillRect(runStart * colW, hi, (c - runStart) * colW, lo - hi)
+      runStart = -1
+    }
+  }
+
+  ctx.save()
+  ctx.setLineDash([4, 3])
+  ctx.lineWidth = 1.25
+  ctx.strokeStyle = hexA(color, 0.42)
+  ctx.lineJoin = 'miter'
+  ctx.beginPath()
+  let prevY = data[2 * firstCol] & bit ? hi : lo
+  ctx.moveTo(firstCol * colW, prevY)
+  const busy: number[] = []
+  for (let c = firstCol; c < lastCol; c++) {
+    const yy = data[2 * c] & bit ? hi : lo
+    if (yy !== prevY) {
+      ctx.lineTo(c * colW, prevY)
+      ctx.lineTo(c * colW, yy)
+      prevY = yy
+    }
+    if (data[2 * c + 1] & bit) busy.push(c)
+  }
+  ctx.lineTo(lastCol * colW, prevY)
+  ctx.stroke()
+  ctx.setLineDash([])
+
+  if (busy.length) {
+    ctx.fillStyle = hexA(color, 0.25)
+    for (const c of busy) ctx.fillRect(c * colW, hi, Math.max(colW, 1 / dpr), lo - hi)
+  }
+  ctx.restore()
+}
+
 function drawAnnotations(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -404,4 +505,171 @@ function fitText(ctx: CanvasRenderingContext2D, s: string, max: number): string 
 function hexA(hex: string, a: number) {
   const n = parseInt(hex.slice(1), 16)
   return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`
+}
+
+function drawContractBracket(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  b: ContractBracket,
+  f: Frame,
+  x: (s: number) => number
+) {
+  const srcRow = f.rows.find((r): r is Extract<Row, { kind: 'channel' }> => r.kind === 'channel' && r.ch.index === b.srcCh)
+  const dstRow = f.rows.find((r): r is Extract<Row, { kind: 'channel' }> => r.kind === 'channel' && r.ch.index === b.dstCh)
+  if (!srcRow && !dstRow) return
+
+  const srcMid = srcRow ? srcRow.y + srcRow.h / 2 : dstRow!.y + dstRow!.h / 2
+  const dstMid = dstRow ? dstRow.y + dstRow.h / 2 : srcRow!.y + srcRow!.h / 2
+  const topY = Math.min(srcRow?.y ?? dstRow!.y, dstRow?.y ?? srcRow!.y)
+  const botY = Math.max(srcRow ? srcRow.y + srcRow.h : dstRow!.y + dstRow!.h, dstRow ? dstRow.y + dstRow.h : srcRow!.y + srcRow!.h)
+  const visTop = f.scrollY
+  const visBot = f.scrollY + Math.max(h - RULER_H, 1)
+  if (botY < visTop || topY > visBot) return
+
+  const dimY =
+    srcRow && dstRow && srcRow.ch.index === dstRow.ch.index
+      ? srcRow.y + 10
+      : Math.min(Math.max((srcMid + dstMid) / 2, visTop + 16), visBot - 16)
+
+  const color = b.status === 'fail' ? '#ff5577' : b.status === 'marginal' ? '#ffb020' : '#37d67a'
+  const xSrc = x(b.srcSample)
+  const xDst = b.dstSample !== null ? x(b.dstSample) : null
+  if (!Number.isFinite(xSrc) || (xDst !== null && !Number.isFinite(xDst))) return
+
+  ctx.save()
+  ctx.font = THEME.mono
+  const tw = ctx.measureText(b.label).width
+  const pillW = tw + 12
+  const pillH = 16
+
+  if (xDst === null) {
+    if (xSrc < -24 || xSrc > w + 24) {
+      ctx.restore()
+      return
+    }
+    const anchorRow = srcRow ?? dstRow!
+    ctx.strokeStyle = color
+    ctx.lineWidth = 1.5
+    ctx.setLineDash([3, 2])
+    ctx.beginPath()
+    ctx.moveTo(xSrc, anchorRow.y + 6)
+    ctx.lineTo(xSrc, anchorRow.y + anchorRow.h - 6)
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.arc(xSrc, anchorRow.y + anchorRow.h / 2, 3, 0, Math.PI * 2)
+    ctx.fill()
+
+    const px = Math.min(Math.max(xSrc - pillW / 2, 6), Math.max(6, w - pillW - 6))
+    const py = Math.min(Math.max(anchorRow.y + 2, visTop + 2), Math.max(visTop + 2, visBot - pillH - 2))
+    ctx.fillStyle = 'rgba(15,17,22,0.92)'
+    ctx.strokeStyle = color
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.roundRect(px, py, pillW, pillH, 5)
+    ctx.fill()
+    ctx.stroke()
+    ctx.fillStyle = color
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(b.label, px + pillW / 2, py + pillH / 2 + 0.5)
+    ctx.restore()
+    return
+  }
+
+  const xMin = Math.min(xSrc, xDst)
+  const xMax = Math.max(xSrc, xDst)
+  if (xMax < -12 || xMin > w + 12) {
+    ctx.restore()
+    return
+  }
+
+  ctx.strokeStyle = color
+  ctx.lineWidth = 1.25
+  ctx.setLineDash([3, 2])
+  if (srcRow && xSrc >= -4 && xSrc <= w + 4) {
+    ctx.beginPath()
+    ctx.moveTo(xSrc, srcMid)
+    ctx.lineTo(xSrc, dimY)
+    ctx.stroke()
+  }
+  if (dstRow && xDst >= -4 && xDst <= w + 4) {
+    ctx.beginPath()
+    ctx.moveTo(xDst, dstMid)
+    ctx.lineTo(xDst, dimY)
+    ctx.stroke()
+  }
+  ctx.setLineDash([])
+
+  ctx.fillStyle = color
+  if (srcRow && xSrc >= -4 && xSrc <= w + 4) {
+    ctx.beginPath()
+    ctx.arc(xSrc, srcMid, 2.5, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  if (dstRow && xDst >= -4 && xDst <= w + 4) {
+    ctx.beginPath()
+    ctx.arc(xDst, dstMid, 2.5, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  const cx0 = Math.max(xMin, 0)
+  const cx1 = Math.min(xMax, w)
+  if (cx1 >= cx0) {
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.moveTo(cx0, dimY)
+    ctx.lineTo(cx1, dimY)
+    ctx.stroke()
+  }
+
+  const span = xMax - xMin
+  if (span >= 10) {
+    if (xMin >= 0 && xMin <= w) {
+      ctx.beginPath()
+      ctx.moveTo(xMin + 4.5, dimY - 3)
+      ctx.lineTo(xMin, dimY)
+      ctx.lineTo(xMin + 4.5, dimY + 3)
+      ctx.stroke()
+    }
+    if (xMax >= 0 && xMax <= w) {
+      ctx.beginPath()
+      ctx.moveTo(xMax - 4.5, dimY - 3)
+      ctx.lineTo(xMax, dimY)
+      ctx.lineTo(xMax - 4.5, dimY + 3)
+      ctx.stroke()
+    }
+  } else {
+    if (xMin >= 0 && xMin <= w) {
+      ctx.beginPath()
+      ctx.moveTo(xMin, dimY - 4)
+      ctx.lineTo(xMin, dimY + 4)
+      ctx.stroke()
+    }
+    if (xMax >= 0 && xMax <= w && span > 0.5) {
+      ctx.beginPath()
+      ctx.moveTo(xMax, dimY - 4)
+      ctx.lineTo(xMax, dimY + 4)
+      ctx.stroke()
+    }
+  }
+
+  const centerX = Math.min(Math.max((xMin + xMax) / 2, pillW / 2 + 6), Math.max(pillW / 2 + 6, w - pillW / 2 - 6))
+  const px = centerX - pillW / 2
+  const py = Math.min(Math.max(dimY - pillH - 5, visTop + 2), Math.max(visTop + 2, visBot - pillH - 2))
+  ctx.fillStyle = 'rgba(15,17,22,0.92)'
+  ctx.strokeStyle = color
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.roundRect(px, py, pillW, pillH, 5)
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = color
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(b.label, centerX, py + pillH / 2 + 0.5)
+  ctx.restore()
 }

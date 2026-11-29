@@ -2,13 +2,18 @@ import { create } from 'zustand'
 import type {
   AutoDetectResult,
   Bookmark,
+  CaptureDiffReport,
   Channel,
   ClassFilter,
   DecoderInst,
   DeviceInfo,
+  DiffAnchor,
   Measurement,
   PulseTrigger,
-  Status
+  ReferenceSummary,
+  Status,
+  TimingContractResult,
+  TimingContractRule
 } from './types'
 
 export const PALETTE = [
@@ -44,7 +49,44 @@ export interface Hover {
 
 export const DURATIONS = [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 0]
 
-export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'bookmarks'
+export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'bookmarks' | 'diff' | 'contracts'
+
+export type ContractScope = 'full' | 'markers'
+
+export interface ContractBracket {
+  ruleId: string
+  srcCh: number
+  dstCh: number
+  srcSample: number
+  dstSample: number | null
+  label: string
+  status: 'pass' | 'marginal' | 'fail'
+}
+
+export interface ContractsState {
+  rules: TimingContractRule[]
+  results: TimingContractResult[]
+  scope: ContractScope
+  selectedContractId: string | null
+  selectedViolationIndex: number | null
+  selectedWorstPairRuleId: string | null
+  bracket: ContractBracket | null
+  running: boolean
+  error: string | null
+  resultKey: string | null
+}
+
+export interface DiffState {
+  reference: ReferenceSummary | null
+  anchor: DiffAnchor
+  tolNs: number
+  perBurstResync: boolean
+  ghostOverlay: boolean
+  report: CaptureDiffReport | null
+  computing: boolean
+  error: string | null
+  reportKey: string | null
+}
 
 export interface TableState {
   decoder: number | null
@@ -85,6 +127,8 @@ export interface State {
   paletteOpen: boolean
   table: TableState
   toast: string | null
+  diff: DiffState
+  contracts: ContractsState
 }
 
 export const useStore = create<State>(() => ({
@@ -124,7 +168,30 @@ export const useStore = create<State>(() => ({
   detecting: false,
   paletteOpen: false,
   table: { decoder: null, row: 0, focus: null, mode: 'table', query: '', classFilter: 'all' },
-  toast: null
+  toast: null,
+  diff: {
+    reference: null,
+    anchor: 'trigger',
+    tolNs: 50,
+    perBurstResync: false,
+    ghostOverlay: true,
+    report: null,
+    computing: false,
+    error: null,
+    reportKey: null
+  },
+  contracts: {
+    rules: [],
+    results: [],
+    scope: 'full',
+    selectedContractId: null,
+    selectedViolationIndex: null,
+    selectedWorstPairRuleId: null,
+    bracket: null,
+    running: false,
+    error: null,
+    resultKey: null
+  }
 }))
 
 export const set = useStore.setState

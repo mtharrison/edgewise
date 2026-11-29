@@ -162,3 +162,189 @@ export interface DecoderInst {
 export type ClassFilter = 'all' | 'errors' | 'data' | 'address' | 'control'
 
 export const ANN = { DATA: 0, ADDRESS: 1, CONTROL: 2, ACK: 3, WARN: 4, ERROR: 5, DENSE: 255 } as const
+
+// ---- F1: Capture Diff (Golden vs. Suspect) ----
+
+export type DiffAnchor = 'trigger' | 'firstEdge' | 'markerA'
+
+export interface ReferenceDecoderSummary {
+  id: number
+  kind: DecoderKind | string
+  label: string
+  rows: string[]
+  annotationCount: number
+}
+
+export interface ReferenceSummary {
+  sourceLabel: string
+  samplerate: number
+  samples: number
+  durationS: number
+  channels: string[]
+  trigger: number | null
+  markerA: number | null
+  firstEdgeSample: number | null
+  fromFile: boolean
+  decoders: ReferenceDecoderSummary[]
+}
+
+export interface ChannelMapping {
+  refIndex: number
+  curIndex: number
+  refName: string
+  curName: string
+  matchKind: 'name' | 'index'
+}
+
+export interface ChannelDiffSummary {
+  curChannel: number
+  refChannel: number
+  curName: string
+  refName: string
+  refEdges: number
+  curEdges: number
+  matchedEdges: number
+  skewCount: number
+  missingCount: number
+  extraCount: number
+  maxAbsSkewNs: number
+  truncated: boolean
+}
+
+export type DivergenceKind = 'skew' | 'missingEdge' | 'extraEdge' | 'levelMismatch'
+
+export interface DivergenceSpan {
+  channel: number
+  refChannel: number
+  channelName: string
+  startS: number
+  endS: number
+  kind: DivergenceKind
+  skewNs: number | null
+  count: number
+  summary: string
+}
+
+export type DiffHunkKind = 'unchanged' | 'changed' | 'removed' | 'added'
+
+export interface ProtocolDiffHunk {
+  kind: DiffHunkKind
+  count: number
+  refText: string | null
+  curText: string | null
+  refClass: number | null
+  curClass: number | null
+  refStartS: number | null
+  curStartS: number | null
+  deltaUs: number | null
+  statusRegression: boolean
+}
+
+export interface DecoderDiffGroup {
+  decoderKind: DecoderKind | string
+  label: string
+  rowName: string
+  rowIndex: number
+  pairedBy: string
+  refDecoderId: number | null
+  curDecoderId: number
+  refCount: number
+  curCount: number
+  matchedCount: number
+  changedCount: number
+  removedCount: number
+  addedCount: number
+  regressionCount: number
+  truncated: boolean
+  hunks: ProtocolDiffHunk[]
+}
+
+export interface CaptureDiffReport {
+  anchor: DiffAnchor
+  tolNs: number
+  perBurstResync: boolean
+  t0RefS: number
+  t0CurS: number
+  offsetS: number
+  refSamplerate: number
+  curSamplerate: number
+  overlapStartS: number
+  overlapEndS: number
+  matchedChannels: ChannelMapping[]
+  unmatchedRefChannels: string[]
+  unmatchedCurChannels: string[]
+  channelSummaries: ChannelDiffSummary[]
+  divergenceSpans: DivergenceSpan[]
+  decoderDiffs: DecoderDiffGroup[]
+  totalDivergences: number
+  totalHunkChanges: number
+  totalRegressions: number
+  truncated: boolean
+}
+
+// ---- F2: Timing Contracts ----
+
+export type EdgeKind = 'rising' | 'falling' | 'any'
+export type TargetSearch = 'next' | 'prev'
+
+export interface TimingContractRule {
+  id: string
+  name: string
+  sourceCh: number
+  sourceEdge: EdgeKind
+  targetCh: number
+  targetEdge: EdgeKind
+  search: TargetSearch
+  qualifierCh: number | null
+  qualifierHigh: boolean
+  minNs: number | null
+  maxNs: number | null
+  timeoutNs: number | null
+}
+
+export type TimingViolationKind = 'tooShort' | 'tooLong' | 'marginal' | 'unpaired'
+
+export interface TimingViolation {
+  srcSample: number
+  dstSample: number | null
+  deltaNs: number | null
+  marginNs: number | null
+  kind: TimingViolationKind
+}
+
+export interface TimingSamplePair {
+  srcSample: number
+  dstSample: number
+  deltaNs: number
+  marginNs: number
+}
+
+export interface HistogramBin {
+  startNs: number
+  endNs: number
+  count: number
+}
+
+export interface TimingContractResult {
+  ruleId: string
+  ruleName: string
+  sourceCh: number
+  targetCh: number
+  totalPairs: number
+  passed: number
+  failed: number
+  marginal: number
+  unpaired: number
+  quantumNs: number
+  quantizationWarning: string | null
+  minNs: number | null
+  p5Ns: number | null
+  medianNs: number | null
+  p95Ns: number | null
+  maxNs: number | null
+  worstMarginNs: number | null
+  worstPair: TimingSamplePair | null
+  histogramBins: HistogramBin[]
+  violations: TimingViolation[]
+  truncated: boolean
+}

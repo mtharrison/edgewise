@@ -2,15 +2,20 @@ import type {
   Annotation,
   Anomaly,
   AutoDetectResult,
+  CaptureDiffReport,
   ChannelStats,
   DecoderConfig,
   DeviceInfo,
+  DiffAnchor,
   FilteredPage,
   Measurement,
   PulseTrigger,
+  ReferenceSummary,
   SigrokStatus,
   Status,
-  TerminalLine
+  TerminalLine,
+  TimingContractResult,
+  TimingContractRule
 } from './types'
 
 interface Bridge {
@@ -89,6 +94,32 @@ export const engine = {
   annotationIndex: (id: number, row: number, sample: number): Promise<number> => call('annotationIndex', id, row, sample),
   exportAnnotations: (decoderId: number | null, format: 'csv' | 'json', path: string): Promise<number> =>
     call('exportAnnotations', decoderId, format, path),
+  pinReference: (markerA: number | null, channelNames: string[]): Promise<ReferenceSummary> =>
+    call('pinReference', markerA, channelNames),
+  loadReferenceFile: (path: string): Promise<ReferenceSummary> => call('loadReferenceFile', path),
+  clearReference: (): Promise<void> => call('clearReference'),
+  referenceStatus: (): Promise<ReferenceSummary | null> => call('referenceStatus'),
+  referenceRender: (
+    startS: number,
+    sppS: number,
+    width: number,
+    anchor: DiffAnchor,
+    curMarkerA: number | null,
+    curChannels: string[]
+  ): Promise<Uint16Array | null> => call('referenceRender', startS, sppS, width, anchor, curMarkerA, curChannels),
+  computeDiff: (
+    anchor: DiffAnchor,
+    curMarkerA: number | null,
+    tolNs: number,
+    curChannels: string[],
+    perBurstResync: boolean
+  ): Promise<CaptureDiffReport> => call('computeDiff', anchor, curMarkerA, tolNs, curChannels, perBurstResync),
+  suggestTimingContracts: (): Promise<TimingContractRule[]> => call('suggestTimingContracts'),
+  evaluateTimingContracts: (
+    rules: TimingContractRule[],
+    startSample: number | null,
+    endSample: number | null
+  ): Promise<TimingContractResult[]> => call('evaluateTimingContracts', rules, startSample, endSample),
   load: (path: string): Promise<string[]> => call('load', path),
   save: (path: string, names: string[]): Promise<void> => call('save', path, names),
   exportVcd: (path: string, names: string[]): Promise<void> => call('exportVcd', path, names)

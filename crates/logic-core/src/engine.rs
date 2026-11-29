@@ -4,8 +4,12 @@
 
 use crate::analyze::{self, Anomaly, AutoDetectResult, ChannelStats};
 use crate::capture::{Capture, Snapshot};
+use crate::contracts::{self, TimingContractResult, TimingContractRule};
 use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, TerminalLine};
 use crate::devices::{self, sigrok};
+use crate::diff::{
+    self, CaptureDiffReport, DiffAnchor, ReferenceCapture, ReferenceDecoder, ReferenceSummary,
+};
 use crate::trigger::{pretrigger_samples, Feeder, PulseTrigger, TriggerTerm};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -105,6 +109,7 @@ pub struct Engine {
     decoders: Mutex<HashMap<u32, Decoder>>,
     next_decoder: AtomicU64,
     decode_gen: Arc<AtomicU64>,
+    reference: Mutex<Option<ReferenceCapture>>,
 }
 
 impl Default for Engine {
@@ -130,6 +135,7 @@ impl Engine {
             decoders: Mutex::new(HashMap::new()),
             next_decoder: AtomicU64::new(1),
             decode_gen: Arc::new(AtomicU64::new(0)),
+            reference: Mutex::new(None),
         }
     }
 
@@ -381,6 +387,182 @@ impl Engine {
         drop(decs);
         list.sort_by_key(|x| x.0);
         list.into_iter().map(|(id, name, rnames, rows)| (id, name, rnames, rows.read().clone())).collect()
+    }
+
+    fn snapshot_reference_decoders(&self, channel_names: &[String]) -> Vec<ReferenceDecoder> {
+        let decs = self.decoders.lock();
+        let mut list: Vec<(u32, DecoderConfig, Arc<RwLock<Vec<Vec<Annotation>>>>)> = decs
+            .iter()
+            .map(|(&id, d)| (id, d.config.clone(), d.rows.clone()))
+            .collect();
+        drop(decs);
+        list.sort_by_key(|x| x.0);
+        list.into_iter()
+            .map(|(id, config, rows)| ReferenceDecoder {
+                id,
+                kind: config.kind_name().to_string(),
+                label: diff::decoder_label(&config, channel_names),
+                row_names: config.rows().into_iter().map(String::from).collect(),
+                config,
+                rows: rows.read().clone(),
+            })
+            .collect()
+    }
+
+    // ---- capture diff (Golden vs. Suspect) ----
+
+    pub fn pin_reference(&self, marker_a: Option<u64>, channel_names: Vec<String>) -> Result<ReferenceSummary, String> {
+        if matches!(
+            self.status.lock().state,
+            AcqState::Starting | AcqState::Waiting | AcqState::Running
+        ) {
+            return Err("Stop capture before pinning Golden Reference".into());
+        }
+        let snap = self.snapshot();
+        if snap.len == 0 {
+            return Err("No capture samples to pin as Golden Reference".into());
+        }
+        let ch_count = snap.meta.channels.min(16);
+        let channels: Vec<String> = (0..ch_count)
+            .map(|i| {
+                channel_names
+                    .get(i)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("D{i}"))
+            })
+            .collect();
+        let decoders = self.snapshot_reference_decoders(&channels);
+        let frozen = Arc::new(diff::freeze_snapshot(&snap));
+        let cap_id = self.capture_id.load(Ordering::Relaxed);
+        let ref_cap = ReferenceCapture {
+            capture: frozen,
+            samplerate: snap.meta.samplerate,
+            trigger: snap.meta.trigger,
+            marker_a: marker_a.filter(|&m| m < snap.len),
+            channels,
+            decoders,
+            source_label: format!("Capture #{cap_id}"),
+            from_file: false,
+        };
+        let summary = diff::build_summary(&ref_cap);
+        *self.reference.lock() = Some(ref_cap);
+        Ok(summary)
+    }
+
+    pub fn load_reference_file(&self, path: &std::path::Path) -> Result<ReferenceSummary, String> {
+        let is_vcd = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map_or(false, |e| e.eq_ignore_ascii_case("vcd"));
+        let (cap, channels) = if is_vcd {
+            crate::formats::load_vcd(path)?
+        } else {
+            crate::formats::load_sr(path)?
+        };
+        let snap = cap.snapshot();
+        if snap.len == 0 {
+            return Err("Reference file contains 0 samples".into());
+        }
+        let source_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(String::from)
+            .unwrap_or_else(|| path.display().to_string());
+        let ref_cap = ReferenceCapture {
+            capture: Arc::new(cap),
+            samplerate: snap.meta.samplerate,
+            trigger: snap.meta.trigger,
+            marker_a: None,
+            channels,
+            decoders: Vec::new(),
+            source_label,
+            from_file: true,
+        };
+        let summary = diff::build_summary(&ref_cap);
+        *self.reference.lock() = Some(ref_cap);
+        Ok(summary)
+    }
+
+    pub fn clear_reference(&self) {
+        *self.reference.lock() = None;
+    }
+
+    pub fn reference_status(&self) -> Option<ReferenceSummary> {
+        self.reference.lock().as_ref().map(diff::build_summary)
+    }
+
+    pub fn reference_render(
+        &self,
+        start_s: f64,
+        spp_s: f64,
+        width: u32,
+        anchor: DiffAnchor,
+        cur_marker_a: Option<u64>,
+        cur_channels: Vec<String>,
+    ) -> Option<Vec<u16>> {
+        let ref_cap = self.reference.lock().clone()?;
+        let cur_snap = self.snapshot();
+        diff::render_reference(
+            &ref_cap,
+            &cur_snap,
+            start_s,
+            spp_s,
+            width as usize,
+            anchor,
+            cur_marker_a,
+            &cur_channels,
+        )
+    }
+
+    pub fn compute_diff(
+        &self,
+        anchor: DiffAnchor,
+        cur_marker_a: Option<u64>,
+        tol_ns: f64,
+        cur_channels: Vec<String>,
+        per_burst_resync: bool,
+    ) -> Result<CaptureDiffReport, String> {
+        let ref_cap = self
+            .reference
+            .lock()
+            .clone()
+            .ok_or_else(|| "No Golden Reference set".to_string())?;
+        let cur_snap = self.snapshot();
+        let cur_decoders = self.snapshot_reference_decoders(&cur_channels);
+        diff::compute_diff(
+            &ref_cap,
+            &cur_snap,
+            &cur_decoders,
+            anchor,
+            cur_marker_a,
+            tol_ns,
+            &cur_channels,
+            per_burst_resync,
+        )
+    }
+
+    // ---- timing contracts (Setup/Hold & Handshake Verifier) ----
+
+    pub fn suggest_timing_contracts(&self) -> Vec<TimingContractRule> {
+        let decs: Vec<(u32, DecoderConfig)> = self
+            .decoders
+            .lock()
+            .iter()
+            .map(|(&id, d)| (id, d.config.clone()))
+            .collect();
+        contracts::suggest_timing_contracts(&self.snapshot(), &decs)
+    }
+
+    pub fn evaluate_timing_contracts(
+        &self,
+        rules: Vec<TimingContractRule>,
+        start_sample: Option<u64>,
+        end_sample: Option<u64>,
+    ) -> Vec<TimingContractResult> {
+        let snap = self.snapshot();
+        contracts::evaluate_timing_contracts(&snap, &rules, start_sample, end_sample)
     }
 
     pub fn find_anomalies(&self, channel_names: &[String], glitch_max_samples: u64, limit: usize) -> Vec<Anomaly> {

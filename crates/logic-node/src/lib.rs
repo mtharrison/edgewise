@@ -1,7 +1,9 @@
 //! Thin N-API wrapper over `logic_core::engine::Engine`.
 
 use logic_core::analyze::AutoDetectResult;
+use logic_core::contracts::{TimingContractResult, TimingContractRule};
 use logic_core::decoders::DecoderConfig;
+use logic_core::diff::{CaptureDiffReport, DiffAnchor, ReferenceSummary};
 use logic_core::engine;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -19,6 +21,90 @@ fn to_json<T: serde::Serialize>(v: T) -> Result<Value> {
 
 fn from_json<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(err)
+}
+
+fn parse_anchor(s: &str) -> Result<DiffAnchor> {
+    serde_json::from_value(Value::String(s.to_string())).map_err(err)
+}
+
+fn opt_sample(v: Option<f64>) -> Option<u64> {
+    v.filter(|x| x.is_finite() && *x >= 0.0).map(|x| x.round() as u64)
+}
+
+fn opt_sample_clamped(v: Option<f64>) -> Option<u64> {
+    v.filter(|x| x.is_finite()).map(|x| x.max(0.0).round() as u64)
+}
+
+pub struct EvaluateTimingContractsTask {
+    engine: Arc<engine::Engine>,
+    rules: Vec<TimingContractRule>,
+    start_sample: Option<u64>,
+    end_sample: Option<u64>,
+}
+
+impl Task for EvaluateTimingContractsTask {
+    type Output = Vec<TimingContractResult>;
+    type JsValue = napi::JsUnknown;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(self.engine.evaluate_timing_contracts(
+            self.rules.clone(),
+            self.start_sample,
+            self.end_sample,
+        ))
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        env.to_js_value(&output)
+    }
+}
+
+pub struct LoadReferenceTask {
+    engine: Arc<engine::Engine>,
+    path: PathBuf,
+}
+
+impl Task for LoadReferenceTask {
+    type Output = ReferenceSummary;
+    type JsValue = napi::JsUnknown;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.engine.load_reference_file(&self.path).map_err(err)
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        env.to_js_value(&output)
+    }
+}
+
+pub struct ComputeDiffTask {
+    engine: Arc<engine::Engine>,
+    anchor: DiffAnchor,
+    cur_marker_a: Option<u64>,
+    tol_ns: f64,
+    cur_channels: Vec<String>,
+    per_burst_resync: bool,
+}
+
+impl Task for ComputeDiffTask {
+    type Output = CaptureDiffReport;
+    type JsValue = napi::JsUnknown;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.engine
+            .compute_diff(
+                self.anchor,
+                self.cur_marker_a,
+                self.tol_ns,
+                self.cur_channels.clone(),
+                self.per_burst_resync,
+            )
+            .map_err(err)
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        env.to_js_value(&output)
+    }
 }
 
 pub struct Rescan {
@@ -283,5 +369,90 @@ impl Engine {
     #[napi]
     pub fn export_vcd(&self, path: String, names: Vec<String>) -> Result<()> {
         logic_core::formats::export_vcd(&self.inner.snapshot(), &names, Path::new(&path)).map_err(err)
+    }
+
+    // ---- capture diff (Golden vs. Suspect) ----
+
+    #[napi]
+    pub fn pin_reference(&self, marker_a: Option<f64>, channel_names: Vec<String>) -> Result<Value> {
+        to_json(self.inner.pin_reference(opt_sample(marker_a), channel_names).map_err(err)?)
+    }
+
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn load_reference_file(&self, path: String) -> AsyncTask<LoadReferenceTask> {
+        AsyncTask::new(LoadReferenceTask {
+            engine: self.inner.clone(),
+            path: PathBuf::from(path),
+        })
+    }
+
+    #[napi]
+    pub fn clear_reference(&self) {
+        self.inner.clear_reference();
+    }
+
+    #[napi]
+    pub fn reference_status(&self) -> Result<Value> {
+        to_json(self.inner.reference_status())
+    }
+
+    #[napi]
+    pub fn reference_render(
+        &self,
+        start_s: f64,
+        spp_s: f64,
+        width: u32,
+        anchor: String,
+        cur_marker_a: Option<f64>,
+        cur_channels: Vec<String>,
+    ) -> Result<Option<Uint16Array>> {
+        let anc = parse_anchor(&anchor)?;
+        Ok(self
+            .inner
+            .reference_render(start_s, spp_s, width, anc, opt_sample(cur_marker_a), cur_channels)
+            .map(Uint16Array::new))
+    }
+
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn compute_diff(
+        &self,
+        anchor: String,
+        cur_marker_a: Option<f64>,
+        tol_ns: f64,
+        cur_channels: Vec<String>,
+        per_burst_resync: Option<bool>,
+    ) -> Result<AsyncTask<ComputeDiffTask>> {
+        let anc = parse_anchor(&anchor)?;
+        Ok(AsyncTask::new(ComputeDiffTask {
+            engine: self.inner.clone(),
+            anchor: anc,
+            cur_marker_a: opt_sample(cur_marker_a),
+            tol_ns,
+            cur_channels,
+            per_burst_resync: per_burst_resync.unwrap_or(false),
+        }))
+    }
+
+    // ---- timing contracts (Setup/Hold & Handshake Verifier) ----
+
+    #[napi]
+    pub fn suggest_timing_contracts(&self) -> Result<Value> {
+        to_json(self.inner.suggest_timing_contracts())
+    }
+
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn evaluate_timing_contracts(
+        &self,
+        rules: Value,
+        start_sample: Option<f64>,
+        end_sample: Option<f64>,
+    ) -> Result<AsyncTask<EvaluateTimingContractsTask>> {
+        let parsed: Vec<TimingContractRule> = from_json(rules)?;
+        Ok(AsyncTask::new(EvaluateTimingContractsTask {
+            engine: self.inner.clone(),
+            rules: parsed,
+            start_sample: opt_sample_clamped(start_sample),
+            end_sample: opt_sample_clamped(end_sample),
+        }))
     }
 }

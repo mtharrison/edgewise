@@ -1,7 +1,9 @@
 pub mod analyze;
 pub mod capture;
+pub mod contracts;
 pub mod decoders;
 pub mod devices;
+pub mod diff;
 pub mod engine;
 pub mod formats;
 pub mod trigger;

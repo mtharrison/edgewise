@@ -20,6 +20,8 @@ const ENGINE_METHODS = new Set([
   'channelStats', 'autoDetect', 'detectUartBaud', 'findAnomalies', 'diagnosticReport',
   'addDecoder', 'updateDecoder', 'removeDecoder', 'decode', 'decoderRows',
   'annotations', 'annotationPage', 'annotationPageFiltered', 'annotationTerminal', 'annotationIndex', 'exportAnnotations',
+  'pinReference', 'loadReferenceFile', 'clearReference', 'referenceStatus', 'referenceRender', 'computeDiff',
+  'suggestTimingContracts', 'evaluateTimingContracts',
   'load', 'save', 'exportVcd'
 ])
 
