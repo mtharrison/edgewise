@@ -1,7 +1,10 @@
 import { useEffect } from 'react'
 import { bridge, engine } from './api'
 import {
+  addBookmark,
   centerOn,
+  copyDiagnosticReport,
+  exportDecoded,
   fit,
   isBusy,
   openFile,
@@ -10,10 +13,12 @@ import {
   refreshDevices,
   resetSettings,
   restoreSettings,
+  runAutoDetect,
   saveFile,
   toggleCapture,
   zoomAt
 } from './actions'
+import { CommandPalette } from './components/CommandPalette'
 import { Overview } from './components/Overview'
 import { RightPanel } from './components/RightPanel'
 import { StatusBar } from './components/StatusBar'
@@ -35,9 +40,26 @@ async function jumpEdge(forward: boolean) {
 }
 
 function onKey(e: KeyboardEvent) {
+  const mod = bridge.platform === 'darwin' ? e.metaKey : e.ctrlKey
+  if (mod && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    set({ paletteOpen: !get().paletteOpen })
+    return
+  }
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'a') {
+    e.preventDefault()
+    runAutoDetect()
+    return
+  }
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'c') {
+    e.preventDefault()
+    copyDiagnosticReport()
+    return
+  }
   const t = e.target as HTMLElement
   if (t.closest('input, select, textarea') || e.metaKey || e.ctrlKey) return
-  const { plotWidth, hover, markers } = get()
+  if (get().paletteOpen) return
+  const { plotWidth, hover, markers, view, status } = get()
   const mid = hover?.x ?? plotWidth / 2
   switch (e.key) {
     case ' ':
@@ -64,6 +86,9 @@ function onKey(e: KeyboardEvent) {
     case 'a':
     case 'b':
       if (hover) set({ markers: { ...markers, [e.key]: hover.sample } })
+      break
+    case 'm':
+      if (status.samples > 0) addBookmark(hover?.sample ?? view.start + (view.spp * plotWidth) / 2)
       break
     case 'Escape':
       set({ markers: { a: null, b: null } })
@@ -114,6 +139,11 @@ export function App() {
       if (cmd === 'open') openFile()
       else if (cmd === 'save') saveFile('sr')
       else if (cmd === 'export') saveFile('vcd')
+      else if (cmd === 'exportCsv') exportDecoded('csv', null)
+      else if (cmd === 'exportJson') exportDecoded('json', null)
+      else if (cmd === 'copyReport') copyDiagnosticReport()
+      else if (cmd === 'autoDetect') runAutoDetect()
+      else if (cmd === 'palette') set({ paletteOpen: !get().paletteOpen })
       else if (cmd === 'toggle') toggleCapture()
       else if (cmd === 'fit') fit()
       else if (cmd === 'reset') resetSettings()
@@ -135,6 +165,7 @@ export function App() {
         <RightPanel />
       </main>
       <StatusBar />
+      <CommandPalette />
     </div>
   )
 }

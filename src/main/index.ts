@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'electron'
 import { createRequire } from 'module'
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'fs'
 import { homedir } from 'os'
@@ -15,9 +15,12 @@ const engine = new Engine()
 
 // Methods the renderer may call. Everything else stays in the main process.
 const ENGINE_METHODS = new Set([
-  'listDevices', 'rescanDevices', 'sigrokStatus', 'start', 'stop', 'clear', 'status', 'render', 'samples', 'measure', 'findEdge', 'burstAt',
+  'listDevices', 'rescanDevices', 'sigrokStatus', 'start', 'stop', 'clear', 'setGlitchFilter', 'status',
+  'render', 'samples', 'measure', 'findEdge', 'burstAt',
+  'channelStats', 'autoDetect', 'detectUartBaud', 'findAnomalies', 'diagnosticReport',
   'addDecoder', 'updateDecoder', 'removeDecoder', 'decode', 'decoderRows',
-  'annotations', 'annotationPage', 'annotationIndex', 'load', 'save', 'exportVcd'
+  'annotations', 'annotationPage', 'annotationPageFiltered', 'annotationTerminal', 'annotationIndex', 'exportAnnotations',
+  'load', 'save', 'exportVcd'
 ])
 
 const userFirmwareDir = join(app.getPath('userData'), 'firmware')
@@ -88,6 +91,10 @@ function buildMenu() {
         { label: 'Save As…', accelerator: 'CmdOrCtrl+S', click: () => send('save') },
         { label: 'Export VCD…', accelerator: 'CmdOrCtrl+E', click: () => send('export') },
         { type: 'separator' },
+        { label: 'Export Decoded CSV…', click: () => send('exportCsv') },
+        { label: 'Export Decoded JSON…', click: () => send('exportJson') },
+        { label: 'Copy Diagnostic Report', accelerator: 'CmdOrCtrl+Shift+C', click: () => send('copyReport') },
+        { type: 'separator' },
         { label: 'Open Firmware Folder', click: () => shell.openPath(userFirmwareDir) },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' }
@@ -98,6 +105,8 @@ function buildMenu() {
       label: 'Capture',
       submenu: [
         { label: 'Start / Stop', accelerator: 'CmdOrCtrl+R', click: () => send('toggle') },
+        { label: 'Auto-Detect Protocols', accelerator: 'CmdOrCtrl+Shift+A', click: () => send('autoDetect') },
+        { label: 'Command Palette…', accelerator: 'CmdOrCtrl+K', click: () => send('palette') },
         { label: 'Zoom to Fit', accelerator: 'CmdOrCtrl+0', click: () => send('fit') },
         { type: 'separator' },
         { label: 'Reset Capture Settings', click: () => send('reset') }
@@ -127,6 +136,13 @@ function createWindow() {
   else win.loadFile(join(__dirname, '../renderer/index.html'))
 }
 
+const SAVE_FILTERS: Record<'sr' | 'vcd' | 'csv' | 'json', { defaultPath: string; name: string; ext: string }> = {
+  sr: { defaultPath: 'capture.sr', name: 'sigrok session', ext: 'sr' },
+  vcd: { defaultPath: 'capture.vcd', name: 'Value Change Dump', ext: 'vcd' },
+  csv: { defaultPath: 'decoded.csv', name: 'CSV (Decoded Protocol Data)', ext: 'csv' },
+  json: { defaultPath: 'decoded.json', name: 'JSON (Decoded Protocol Data)', ext: 'json' }
+}
+
 app.whenReady().then(() => {
   mkdirSync(userFirmwareDir, { recursive: true })
   engine.setFirmwareDirs(firmwareDirs())
@@ -139,18 +155,24 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('dialog:open', async () => {
     const r = await dialog.showOpenDialog(win!, {
-      filters: [{ name: 'sigrok session', extensions: ['sr'] }],
+      filters: [
+        { name: 'Capture files', extensions: ['sr', 'vcd'] },
+        { name: 'sigrok session', extensions: ['sr'] },
+        { name: 'Value Change Dump', extensions: ['vcd'] }
+      ],
       properties: ['openFile']
     })
     return r.canceled ? null : r.filePaths[0]
   })
-  ipcMain.handle('dialog:save', async (_e, kind: 'sr' | 'vcd') => {
+  ipcMain.handle('dialog:save', async (_e, kind: 'sr' | 'vcd' | 'csv' | 'json') => {
+    const f = SAVE_FILTERS[kind] ?? SAVE_FILTERS.sr
     const r = await dialog.showSaveDialog(win!, {
-      defaultPath: `capture.${kind}`,
-      filters: [kind === 'sr' ? { name: 'sigrok session', extensions: ['sr'] } : { name: 'Value Change Dump', extensions: ['vcd'] }]
+      defaultPath: f.defaultPath,
+      filters: [{ name: f.name, extensions: [f.ext] }]
     })
     return r.canceled ? null : r.filePath
   })
+  ipcMain.handle('clipboard:write', (_e, text: string) => clipboard.writeText(text))
   ipcMain.handle('firmware:open', () => shell.openPath(userFirmwareDir))
   ipcMain.handle('firmware:missing', (_e, file: string) => chooseFirmware(file))
   ipcMain.handle('clear:confirm', async () => {

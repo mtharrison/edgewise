@@ -32,6 +32,8 @@ export interface Status {
   decodeGen: number
   /** Seconds kept before the trigger when the memory cap cut the pre-trigger time short. */
   pretriggerKept: number | null
+  /** Active non-destructive glitch filter min pulse width in samples (0 = off). */
+  glitchFilter: number
 }
 
 export interface Annotation {
@@ -42,6 +44,25 @@ export interface Annotation {
   text: string
 }
 
+export interface IndexedAnnotation extends Annotation {
+  index: number
+}
+
+export interface FilteredPage {
+  total: number
+  totalAll: number
+  items: IndexedAnnotation[]
+}
+
+export interface TerminalLine {
+  start: number
+  end: number
+  text: string
+  hex: string
+  count: number
+  hasError: boolean
+}
+
 export interface Measurement {
   high: boolean
   start: number
@@ -50,7 +71,72 @@ export interface Measurement {
   highTime: number | null
 }
 
+export interface ChannelStats {
+  channel: number
+  initialHigh: boolean
+  edges: number
+  rising: number
+  falling: number
+  minHighS: number | null
+  meanHighS: number | null
+  maxHighS: number | null
+  minLowS: number | null
+  meanLowS: number | null
+  maxLowS: number | null
+  minPeriodS: number | null
+  meanPeriodS: number | null
+  maxPeriodS: number | null
+  freqHz: number | null
+  dutyPct: number | null
+  activityKind: string
+  truncated: boolean
+}
+
+export interface SuggestedName {
+  channel: number
+  name: string
+}
+
+export interface DetectedProtocol {
+  kind: DecoderKind
+  label: string
+  detail: string
+  confidence: number
+  channels: number[]
+  suggestedNames: SuggestedName[]
+  config: DecoderConfig
+}
+
+export interface AutoDetectResult {
+  channels: ChannelStats[]
+  protocols: DetectedProtocol[]
+}
+
+export interface Anomaly {
+  kind: 'error' | 'warning' | 'glitch' | 'jitter'
+  source: string
+  channel: number | null
+  decoderId: number | null
+  start: number
+  end: number
+  message: string
+}
+
+export interface Bookmark {
+  id: string
+  sample: number
+  label: string
+  color: string
+}
+
 export type TriggerCondition = 'rising' | 'falling' | 'edge' | 'high' | 'low'
+
+export interface PulseTrigger {
+  channel: number
+  high: boolean
+  mode: 'less' | 'greater'
+  durationS: number
+}
 
 export interface Channel {
   index: number
@@ -60,9 +146,9 @@ export interface Channel {
   trigger: TriggerCondition | null
 }
 
-export type DecoderKind = 'uart' | 'i2c' | 'spi'
+export type DecoderKind = 'uart' | 'i2c' | 'spi' | 'can' | 'onewire' | 'i2s' | 'parallel' | 'ws2812' | 'pwm'
 
-export type DecoderConfig = { kind: DecoderKind } & Record<string, string | number | boolean | null>
+export type DecoderConfig = { kind: DecoderKind } & Record<string, string | number | boolean | number[] | null>
 
 export interface DecoderInst {
   id: number
@@ -72,5 +158,7 @@ export interface DecoderInst {
   rows: string[]
   visible: boolean
 }
+
+export type ClassFilter = 'all' | 'errors' | 'data' | 'address' | 'control'
 
 export const ANN = { DATA: 0, ADDRESS: 1, CONTROL: 2, ACK: 3, WARN: 4, ERROR: 5, DENSE: 255 } as const

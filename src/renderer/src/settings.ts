@@ -23,6 +23,8 @@ export interface Saved {
   pretrigger: number
   pretriggerTime: number
   channels: (SavedChannel | null)[]
+  /** Optional display ordering of hardware channel indices (omitted when default 0..n-1). */
+  channelOrder?: number[]
   decoders: SavedDecoder[]
 }
 
@@ -35,6 +37,13 @@ const TRIGGERS: (TriggerCondition | null)[] = [null, 'rising', 'falling', 'edge'
 export function toSaved(
   s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'>
 ): Saved {
+  // Store channels indexed by hardware index for backward compatibility with v1 settings.
+  const byIndex: (SavedChannel | null)[] = Array.from({ length: s.channels.length }, () => null)
+  for (const c of s.channels) {
+    byIndex[c.index] = { name: c.name, color: c.color, visible: c.visible, trigger: c.trigger }
+  }
+  const order = s.channels.map((c) => c.index)
+  const isDefaultOrder = order.every((idx, pos) => idx === pos)
   return {
     version: 1,
     deviceId: s.deviceId,
@@ -42,7 +51,8 @@ export function toSaved(
     duration: s.duration,
     pretrigger: s.pretrigger,
     pretriggerTime: s.pretriggerTime,
-    channels: s.channels.map(({ name, color, visible, trigger }) => ({ name, color, visible, trigger })),
+    channels: byIndex,
+    ...(isDefaultOrder ? {} : { channelOrder: order }),
     decoders: s.decoders.map(({ config, visible }) => ({ config, visible }))
   }
 }
@@ -59,15 +69,22 @@ function parseChannel(v: unknown): SavedChannel | null {
 
 function parseDecoder(v: unknown): SavedDecoder | null {
   if (!isObj(v) || !isObj(v.config)) return null
-  const defaults = DECODER_DEFAULTS[v.config.kind as string]
-  if (!defaults) return null
-  const config = { ...defaults }
+  const kind = v.config.kind
+  if (typeof kind !== 'string' || !(kind in DECODER_DEFAULTS)) return null
+  const defaults = DECODER_DEFAULTS[kind as keyof typeof DECODER_DEFAULTS]
+  const config: Record<string, string | number | boolean | number[] | null> = { ...defaults }
   for (const [k, val] of Object.entries(v.config)) {
-    // Numeric fields may be null (e.g. an unused SPI line).
-    const ok = typeof val === typeof defaults[k] || (val === null && typeof defaults[k] === 'number')
-    if (k in defaults && ok) config[k] = val as string | number | boolean | null
+    if (!(k in defaults)) continue
+    const def = defaults[k]
+    if (Array.isArray(def)) {
+      if (Array.isArray(val) && val.every((n) => typeof n === 'number')) config[k] = val as number[]
+      continue
+    }
+    // Numeric fields may be null (e.g. an unused SPI or Parallel clock/enable line).
+    const ok = typeof val === typeof def || (val === null && typeof def === 'number') || (def === null && typeof val === 'number')
+    if (ok) config[k] = val as string | number | boolean | null
   }
-  return { config, visible: typeof v.visible === 'boolean' ? v.visible : true }
+  return { config: config as DecoderConfig, visible: typeof v.visible === 'boolean' ? v.visible : true }
 }
 
 /** Reads saved settings; `null` if missing, unreadable or from an unknown version. */
@@ -80,7 +97,11 @@ export function parseSaved(text: string | null): Saved | null {
     return null
   }
   if (!isObj(v) || v.version !== 1) return null
-  const { deviceId, samplerate, duration, pretrigger, pretriggerTime, channels, decoders } = v
+  const { deviceId, samplerate, duration, pretrigger, pretriggerTime, channels, channelOrder, decoders } = v
+  const parsedOrder =
+    Array.isArray(channelOrder) && channelOrder.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0)
+      ? (channelOrder as number[])
+      : undefined
   return {
     version: 1,
     deviceId: typeof deviceId === 'string' ? deviceId : null,
@@ -90,6 +111,7 @@ export function parseSaved(text: string | null): Saved | null {
     pretriggerTime:
       typeof pretriggerTime === 'number' && pretriggerTime >= 0 && pretriggerTime <= 1 ? pretriggerTime : DEFAULT_PRETRIGGER_TIME,
     channels: Array.isArray(channels) ? channels.map(parseChannel) : [],
+    ...(parsedOrder ? { channelOrder: parsedOrder } : {}),
     decoders: Array.isArray(decoders) ? decoders.map(parseDecoder).filter((d): d is SavedDecoder => d !== null) : []
   }
 }
@@ -109,8 +131,21 @@ export function save(saved: Saved) {
 }
 
 /** `n` default channels with the given per-index settings laid over them. */
-export function overlayChannels(n: number, over: (SavedChannel | null)[]): Channel[] {
-  return makeChannels(n).map((c, i) => (over[i] ? { ...c, ...over[i], index: i } : c))
+export function overlayChannels(n: number, over: (SavedChannel | null)[], order?: number[]): Channel[] {
+  const list = makeChannels(n).map((c, i) => (over[i] ? { ...c, ...over[i], index: i } : c))
+  if (!order?.length) return list
+  const seen = new Set<number>()
+  const ordered: Channel[] = []
+  for (const idx of order) {
+    if (idx >= 0 && idx < n && !seen.has(idx)) {
+      seen.add(idx)
+      ordered.push(list[idx])
+    }
+  }
+  for (const c of list) {
+    if (!seen.has(c.index)) ordered.push(c)
+  }
+  return ordered
 }
 
 export interface Fitted {
@@ -129,7 +164,7 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
   return {
     deviceId: dev.id,
     samplerate: dev.samplerates.includes(saved.samplerate) ? saved.samplerate : dev.defaultSamplerate,
-    channels: overlayChannels(dev.channels, saved.channels),
+    channels: overlayChannels(dev.channels, saved.channels, saved.channelOrder),
     decoders: saved.decoders.filter((d) => decoderChannels(d.config).every((ch) => ch < dev.channels))
   }
 }

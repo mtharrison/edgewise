@@ -2,9 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceInfo, Status } from './types'
 
 vi.mock('./api', () => ({
-  bridge: { chooseFirmware: vi.fn(), confirmClear: vi.fn() },
+  bridge: { chooseFirmware: vi.fn(), confirmClear: vi.fn(), copyText: vi.fn(), saveDialog: vi.fn() },
   engine: {
     clear: vi.fn(),
+    setGlitchFilter: vi.fn(),
     listDevices: vi.fn(),
     rescanDevices: vi.fn(),
     start: vi.fn(),
@@ -12,22 +13,34 @@ vi.mock('./api', () => ({
     decoderRows: vi.fn(),
     decode: vi.fn(),
     removeDecoder: vi.fn(),
-    status: vi.fn()
+    status: vi.fn(),
+    autoDetect: vi.fn(),
+    diagnosticReport: vi.fn(),
+    exportAnnotations: vi.fn()
   }
 }))
 
 import { bridge, engine } from './api'
 import {
+  addBookmark,
   addDecoder,
+  applyAllDetected,
   clearCapture,
+  copyDiagnosticReport,
   cycleTrigger,
   DECODER_DEFAULTS,
+  exportDecoded,
   pollStatus,
   refreshDevices,
+  removeBookmark,
+  reorderChannels,
   resetSettings,
   restoreSettings,
+  runAutoDetect,
   sameFx2Model,
   selectDevice,
+  setGlitchFilter,
+  setPulseTrigger,
   setTrigger,
   startCapture,
   updateChannel
@@ -478,5 +491,77 @@ describe('pre-trigger settings', () => {
     vi.mocked(engine.status).mockResolvedValueOnce(status({ state: 'running', captureId: 42 }))
     await pollStatus()
     expect(useStore.getState().toast).toBeNull()
+  })
+})
+
+describe('v0.4.0 signal intelligence, bookmarks, glitch filter and exports', () => {
+  it('auto-detects protocols and applies all with suggested names on default channels', async () => {
+    useStore.setState({ status: status({ state: 'done', samples: 1000 }) })
+    vi.mocked(engine.autoDetect).mockResolvedValueOnce({
+      channels: [],
+      protocols: [
+        {
+          kind: 'uart',
+          label: 'UART · 115200 baud',
+          detail: 'D0 · 34 frames',
+          confidence: 99,
+          channels: [0],
+          suggestedNames: [{ channel: 0, name: 'TX' }],
+          config: { ...DECODER_DEFAULTS.uart }
+        }
+      ]
+    })
+    await runAutoDetect()
+    expect(useStore.getState().autoDetect?.protocols).toHaveLength(1)
+    await applyAllDetected(true)
+    expect(useStore.getState().channels[0].name).toBe('TX')
+    expect(useStore.getState().decoders).toHaveLength(1)
+  })
+
+  it('reorders channels and manages bookmarks', () => {
+    reorderChannels(3, 0)
+    expect(useStore.getState().channels.slice(0, 4).map((c) => c.index)).toEqual([3, 0, 1, 2])
+    addBookmark(500, 'Start')
+    addBookmark(100, 'Early')
+    expect(useStore.getState().bookmarks.map((b) => [b.label, b.sample])).toEqual([
+      ['Early', 100],
+      ['Start', 500]
+    ])
+    removeBookmark(useStore.getState().bookmarks[0].id)
+    expect(useStore.getState().bookmarks).toHaveLength(1)
+  })
+
+  it('applies non-destructive glitch filter and pulse-width trigger', async () => {
+    useStore.setState({ status: status({ state: 'done', samples: 5000 }) })
+    vi.mocked(engine.status).mockResolvedValueOnce(status({ state: 'done', samples: 5000, glitchFilter: 3, captureId: 9 }))
+    await setGlitchFilter(3)
+    expect(engine.setGlitchFilter).toHaveBeenCalledWith(3)
+    expect(useStore.getState().status.glitchFilter).toBe(3)
+
+    vi.mocked(engine.start).mockReset()
+    vi.mocked(engine.status).mockResolvedValueOnce(status())
+    vi.mocked(engine.listDevices).mockResolvedValueOnce([demo])
+    await refreshDevices()
+    setPulseTrigger({ channel: 0, high: true, mode: 'less', durationS: 1e-6 })
+    await startCapture()
+    expect(vi.mocked(engine.start).mock.calls[0][0].pulseTrigger).toEqual({
+      channel: 0,
+      high: true,
+      mode: 'less',
+      durationS: 1e-6
+    })
+  })
+
+  it('copies diagnostic report and exports decoded CSV', async () => {
+    useStore.setState({ status: status({ state: 'done', samples: 5000 }) })
+    vi.mocked(engine.diagnosticReport).mockResolvedValueOnce('# Edgewise Report')
+    await copyDiagnosticReport()
+    expect(bridge.copyText).toHaveBeenCalledWith('# Edgewise Report')
+
+    await addDecoder('uart')
+    vi.mocked(bridge.saveDialog).mockResolvedValueOnce('/tmp/decoded.csv')
+    vi.mocked(engine.exportAnnotations).mockResolvedValueOnce(42)
+    await exportDecoded('csv', null)
+    expect(engine.exportAnnotations).toHaveBeenCalledWith(null, 'csv', '/tmp/decoded.csv')
   })
 })

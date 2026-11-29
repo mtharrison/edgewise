@@ -1,11 +1,22 @@
 import { create } from 'zustand'
-import type { Channel, DecoderInst, DeviceInfo, Measurement, Status } from './types'
+import type {
+  AutoDetectResult,
+  Bookmark,
+  Channel,
+  ClassFilter,
+  DecoderInst,
+  DeviceInfo,
+  Measurement,
+  PulseTrigger,
+  Status
+} from './types'
 
 export const PALETTE = [
   '#ff6b9a', '#ff9f43', '#ffd43b', '#51cf66', '#22d3ee', '#4dabf7', '#9775fa', '#f783ac',
   '#ffa94d', '#a9e34b', '#3bc9db', '#748ffc', '#da77f2', '#ff8787', '#63e6be', '#e599f7'
 ]
 export const DECODER_COLORS = ['#7c6cff', '#22d3ee', '#ff9f43', '#51cf66', '#ff6b9a', '#ffd43b']
+export const BOOKMARK_COLORS = ['#a78bfa', '#38bdf8', '#4ade80', '#fb923c', '#f472b6', '#facc15']
 
 export function makeChannels(n: number, names?: string[]): Channel[] {
   return Array.from({ length: n }, (_, i) => ({
@@ -33,6 +44,17 @@ export interface Hover {
 
 export const DURATIONS = [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 0]
 
+export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'bookmarks'
+
+export interface TableState {
+  decoder: number | null
+  row: number
+  focus: number | null
+  mode: 'table' | 'terminal'
+  query: string
+  classFilter: ClassFilter
+}
+
 export interface State {
   devices: DeviceInfo[]
   deviceId: string | null
@@ -45,6 +67,8 @@ export interface State {
   pretrigger: number
   /** Seconds kept before the trigger in an "Until stopped" capture. */
   pretriggerTime: number
+  /** Optional pulse-width / glitch trigger condition. */
+  pulseTrigger: PulseTrigger | null
   status: Status
   channels: Channel[]
   decoders: DecoderInst[]
@@ -52,9 +76,14 @@ export interface State {
   plotWidth: number
   follow: boolean
   markers: { a: number | null; b: number | null }
+  bookmarks: Bookmark[]
   hover: Hover | null
   measurement: Measurement | null
-  table: { decoder: number | null; row: number; focus: number | null }
+  inspectorTab: InspectorTab
+  autoDetect: AutoDetectResult | null
+  detecting: boolean
+  paletteOpen: boolean
+  table: TableState
   toast: string | null
 }
 
@@ -67,6 +96,7 @@ export const useStore = create<State>(() => ({
   duration: 0.1,
   pretrigger: 0.1,
   pretriggerTime: 0.1,
+  pulseTrigger: null,
   status: {
     state: 'idle',
     message: '',
@@ -77,7 +107,8 @@ export const useStore = create<State>(() => ({
     captureId: 0,
     decoding: false,
     decodeGen: 0,
-    pretriggerKept: null
+    pretriggerKept: null,
+    glitchFilter: 0
   },
   channels: makeChannels(8),
   decoders: [],
@@ -85,9 +116,14 @@ export const useStore = create<State>(() => ({
   plotWidth: 1000,
   follow: true,
   markers: { a: null, b: null },
+  bookmarks: [],
   hover: null,
   measurement: null,
-  table: { decoder: null, row: 0, focus: null },
+  inspectorTab: 'timing',
+  autoDetect: null,
+  detecting: false,
+  paletteOpen: false,
+  table: { decoder: null, row: 0, focus: null, mode: 'table', query: '', classFilter: 'all' },
   toast: null
 }))
 

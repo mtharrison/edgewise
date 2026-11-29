@@ -1,11 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
-import { Circle, FolderOpen, Play, RefreshCw, Square, Trash2, Zap } from 'lucide-react'
+import { Circle, ClipboardCheck, Command, Filter, FolderOpen, Play, RefreshCw, Square, Trash2, Zap } from 'lucide-react'
 import { bridge } from '../api'
-import { clearCapture, isBusy, openFile, refreshDevices, selectDevice, setTrigger, toggleCapture } from '../actions'
+import {
+  clearCapture,
+  copyDiagnosticReport,
+  isBusy,
+  openFile,
+  refreshDevices,
+  selectDevice,
+  setGlitchFilter,
+  setPulseTrigger,
+  setTrigger,
+  toggleCapture
+} from '../actions'
 import { fmtCount, fmtRate, fmtTime } from '../format'
 import { DURATIONS, set, useStore } from '../store'
+import type { PulseTrigger } from '../types'
 
 const COND_LABEL = { rising: '↑ Rising', falling: '↓ Falling', edge: '↕ Any edge', high: '▔ High', low: '▁ Low' }
+const MOD = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
 
 export function TopBar() {
   const devices = useStore((s) => s.devices)
@@ -21,7 +34,7 @@ export function TopBar() {
   return (
     <header className={`topbar ${bridge.platform === 'darwin' ? 'mac' : ''}`}>
       <div className="brand">
-        <Logo />
+        <Logo busy={busy} />
         <span>Edgewise</span>
       </div>
 
@@ -72,11 +85,27 @@ export function TopBar() {
         </label>
 
         <TriggerChip />
+        <GlitchFilterChip busy={busy} />
       </div>
 
       <div className="spacer" />
-      {dev?.note && <div className="device-note" title={dev.note}>{dev.note}</div>}
-      <button className="icon-btn ghost" title="Open capture (⌘O)" onClick={openFile}>
+      {dev?.note && (
+        <div className="device-note" title={dev.note}>
+          {dev.note}
+        </div>
+      )}
+      <button className="icon-btn ghost" title={`Command palette (${MOD}K)`} onClick={() => set({ paletteOpen: true })}>
+        <Command size={15} />
+      </button>
+      <button
+        className="icon-btn ghost"
+        title={`Copy AI / diagnostic report (${MOD}⇧C)`}
+        onClick={copyDiagnosticReport}
+        disabled={status.samples === 0}
+      >
+        <ClipboardCheck size={15} />
+      </button>
+      <button className="icon-btn ghost" title={`Open capture .sr / .vcd (${MOD}O)`} onClick={openFile}>
         <FolderOpen size={16} />
       </button>
       <button className="icon-btn ghost" title="Clear capture" onClick={clearCapture} disabled={busy || status.samples === 0}>
@@ -94,7 +123,7 @@ function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnect
   const limit = duration * rate
   const pct = busy && limit > 0 ? Math.min(100, (status.samples / limit) * 100) : 0
   const label =
-    status.state === 'starting' ? (status.message || 'Starting…') : status.state === 'waiting' ? 'Armed' : busy ? 'Stop' : 'Start'
+    status.state === 'starting' ? status.message || 'Starting…' : status.state === 'waiting' ? 'Armed' : busy ? 'Stop' : 'Start'
   const disabled = !busy && !deviceConnected
   return (
     <button
@@ -105,22 +134,27 @@ function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnect
     >
       <span className="capture-fill" style={{ width: `${pct}%` }} />
       <span className="capture-content">
-        {busy ? (status.state === 'waiting' ? <Circle size={12} className="pulse" /> : <Square size={12} fill="currentColor" />) : <Play size={13} fill="currentColor" />}
+        {busy ? (
+          status.state === 'waiting' ? (
+            <Circle size={12} className="pulse" />
+          ) : (
+            <Square size={12} fill="currentColor" />
+          )
+        ) : (
+          <Play size={13} fill="currentColor" />
+        )}
         {label}
       </span>
     </button>
   )
 }
 
-function TriggerChip() {
-  const channels = useStore((s) => s.channels)
-  const pretrigger = useStore((s) => s.pretrigger)
-  const pretriggerTime = useStore((s) => s.pretriggerTime)
-  // "Until stopped" has no length to take a percentage of, so it keeps a time instead.
-  const untilStopped = useStore((s) => s.duration === 0)
+function GlitchFilterChip({ busy }: { busy: boolean }) {
+  const gf = useStore((s) => s.status.glitchFilter)
+  const samples = useStore((s) => s.status.samples)
+  const rate = useStore((s) => s.status.samplerate)
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  const active = channels.filter((c) => c.trigger)
 
   useEffect(() => {
     if (!open) return
@@ -129,18 +163,89 @@ function TriggerChip() {
     return () => window.removeEventListener('mousedown', close)
   }, [open])
 
+  const presets = [0, 2, 3, 5, 10, 20]
+  return (
+    <div className="field" ref={ref}>
+      <span className="field-label">Filter</span>
+      <button
+        className={`chip ${gf > 0 ? 'on-accent' : ''}`}
+        onClick={() => setOpen(!open)}
+        disabled={busy || samples === 0}
+        title="Non-destructive digital glitch filter"
+      >
+        <Filter size={12} />
+        {gf > 0 ? `< ${gf}s` : 'Off'}
+      </button>
+      {open && (
+        <div className="popover sm">
+          <div className="popover-title">Digital glitch filter (non-destructive)</div>
+          <div className="hint" style={{ marginBottom: 8 }}>
+            Suppresses pulses narrower than the threshold without altering raw capture data.
+          </div>
+          <div className="gf-list">
+            {presets.map((n) => (
+              <button
+                key={n}
+                className={`gf-opt ${gf === n ? 'on' : ''}`}
+                onClick={() => {
+                  setGlitchFilter(n)
+                  setOpen(false)
+                }}
+              >
+                <span>{n === 0 ? 'Off (raw signal)' : `< ${n} samples`}</span>
+                {n > 0 && <span className="mono muted">{fmtTime(n / Math.max(rate, 1))}</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TriggerChip() {
+  const channels = useStore((s) => s.channels)
+  const pretrigger = useStore((s) => s.pretrigger)
+  const pretriggerTime = useStore((s) => s.pretriggerTime)
+  const pulseTrigger = useStore((s) => s.pulseTrigger)
+  // "Until stopped" has no length to take a percentage of, so it keeps a time instead.
+  const untilStopped = useStore((s) => s.duration === 0)
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const active = channels.filter((c) => c.trigger)
+  const byIndex = [...channels].sort((a, b) => a.index - b.index)
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+  }, [open])
+
+  const summaryParts = active.map((c) => `${c.name} ${COND_LABEL[c.trigger!].split(' ')[0]}`)
+  if (pulseTrigger) {
+    const ch = channels.find((c) => c.index === pulseTrigger.channel)?.name ?? `D${pulseTrigger.channel}`
+    summaryParts.push(`${ch} ${pulseTrigger.high ? 'H' : 'L'}${pulseTrigger.mode === 'less' ? '<' : '>'}${fmtTime(pulseTrigger.durationS)}`)
+  }
+  const hasTrigger = summaryParts.length > 0
+
+  const updatePulse = (patch: Partial<PulseTrigger>) => {
+    const base: PulseTrigger = pulseTrigger ?? { channel: 0, high: true, mode: 'less', durationS: 1e-6 }
+    setPulseTrigger({ ...base, ...patch })
+  }
+
   return (
     <div className="field trigger" ref={ref}>
       <span className="field-label">Trigger</span>
-      <button className={`chip ${active.length ? 'on' : ''}`} onClick={() => setOpen(!open)}>
+      <button className={`chip ${hasTrigger ? 'on' : ''}`} onClick={() => setOpen(!open)}>
         <Zap size={12} />
-        {active.length === 0 ? 'None' : active.map((c) => `${c.name} ${COND_LABEL[c.trigger!].split(' ')[0]}`).join(' & ')}
+        {!hasTrigger ? 'None' : summaryParts.join(' & ')}
       </button>
       {open && (
         <div className="popover">
           <div className="popover-title">Trigger when all match</div>
           <div className="trig-grid">
-            {channels.map((c) => (
+            {byIndex.map((c) => (
               <div key={c.index} className="trig-row">
                 <span className="ch-bar sm" style={{ background: c.color }} />
                 <span className="trig-name">{c.name}</span>
@@ -155,6 +260,58 @@ function TriggerChip() {
               </div>
             ))}
           </div>
+
+          <div className="popover-sub">
+            <label className="pulse-toggle">
+              <input
+                type="checkbox"
+                checked={pulseTrigger !== null}
+                onChange={(e) =>
+                  setPulseTrigger(e.target.checked ? { channel: 0, high: true, mode: 'less', durationS: 1e-6 } : null)
+                }
+              />
+              <span>Pulse-width / Glitch trigger</span>
+            </label>
+            {pulseTrigger && (
+              <div className="pulse-row">
+                <select value={pulseTrigger.channel} onChange={(e) => updatePulse({ channel: Number(e.target.value) })}>
+                  {byIndex.map((c) => (
+                    <option key={c.index} value={c.index}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <select value={pulseTrigger.high ? '1' : '0'} onChange={(e) => updatePulse({ high: e.target.value === '1' })}>
+                  <option value="1">High</option>
+                  <option value="0">Low</option>
+                </select>
+                <select value={pulseTrigger.mode} onChange={(e) => updatePulse({ mode: e.target.value as 'less' | 'greater' })}>
+                  <option value="less">&lt;</option>
+                  <option value="greater">&gt;</option>
+                </select>
+                <select value={String(pulseTrigger.durationS)} onChange={(e) => updatePulse({ durationS: Number(e.target.value) })}>
+                  {[
+                    [100e-9, '100 ns'],
+                    [250e-9, '250 ns'],
+                    [500e-9, '500 ns'],
+                    [1e-6, '1 µs'],
+                    [5e-6, '5 µs'],
+                    [10e-6, '10 µs'],
+                    [50e-6, '50 µs'],
+                    [100e-6, '100 µs'],
+                    [500e-6, '500 µs'],
+                    [1e-3, '1 ms'],
+                    [10e-3, '10 ms']
+                  ].map(([v, l]) => (
+                    <option key={String(v)} value={String(v)}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
           <label className="slider">
             <span>Pre-trigger</span>
             {untilStopped ? (
@@ -178,8 +335,14 @@ function TriggerChip() {
             )}
             <span className="mono">{untilStopped ? fmtTime(pretriggerTime) : `${Math.round(pretrigger * 100)}%`}</span>
           </label>
-          {active.length > 0 && (
-            <button className="link" onClick={() => active.forEach((c) => setTrigger(c.index, null))}>
+          {hasTrigger && (
+            <button
+              className="link"
+              onClick={() => {
+                active.forEach((c) => setTrigger(c.index, null))
+                setPulseTrigger(null)
+              }}
+            >
               Clear trigger
             </button>
           )}
@@ -189,9 +352,9 @@ function TriggerChip() {
   )
 }
 
-function Logo() {
+function Logo({ busy }: { busy: boolean }) {
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" className={busy ? 'logo-busy' : undefined}>
       <rect x="1" y="1" width="22" height="22" rx="6" fill="url(#lg)" />
       <path d="M5 15h3V9h4v6h3V9h4" stroke="#fff" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
       <defs>

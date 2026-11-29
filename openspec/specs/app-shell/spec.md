@@ -6,14 +6,14 @@ Provides the desktop app around the engine: the window, menus, keyboard shortcut
 ## Requirements
 
 ### Requirement: Restricted engine bridge
-The UI SHALL reach the engine only through an allow-list of methods: list devices, rescan devices, `sigrok-cli` status, start, stop, clear, status, render, samples, measure, find edge, burst at, add, update and remove decoders, decode, decoder rows, annotations, annotation page, annotation index, load, save and export VCD. Any other method name SHALL be rejected with "Unknown engine method <name>". File dialogs, opening the firmware folder and confirming a clear SHALL be separate, dedicated calls.
+The UI SHALL reach the engine only through an allow-list of methods: list devices, rescan devices, `sigrok-cli` status, start, stop, clear, set glitch filter, status, render, samples, measure, find edge, burst at, channel stats, auto detect, detect UART baud, find anomalies, diagnostic report, add, update and remove decoders, decode, decoder rows, annotations, annotation page, filtered annotation page, annotation terminal, annotation index, export annotations, load, save and export VCD. Any other method name SHALL be rejected with "Unknown engine method <name>". File dialogs, clipboard copy, opening the firmware folder and confirming a clear SHALL be separate, dedicated calls.
 
 #### Scenario: Disallowed call
 - **WHEN** the UI calls an engine method that is not on the allow-list
 - **THEN** the call fails with "Unknown engine method <name>" and nothing runs
 
 ### Requirement: Menus
-The File menu SHALL offer Open… (Cmd/Ctrl+O), Save As… (Cmd/Ctrl+S), Export VCD… (Cmd/Ctrl+E) and Open Firmware Folder. The Capture menu SHALL offer Start / Stop (Cmd/Ctrl+R), Zoom to Fit (Cmd/Ctrl+0) and Reset Capture Settings. Standard Edit, View and Window menus SHALL be present, plus the app menu on macOS.
+The File menu SHALL offer Open… (Cmd/Ctrl+O), Save As… (Cmd/Ctrl+S), Export VCD… (Cmd/Ctrl+E), Export Decoded CSV…, Export Decoded JSON…, Copy Diagnostic Report (Cmd/Ctrl+Shift+C) and Open Firmware Folder. The Capture menu SHALL offer Start / Stop (Cmd/Ctrl+R), Auto-Detect Protocols (Cmd/Ctrl+Shift+A), Command Palette… (Cmd/Ctrl+K), Zoom to Fit (Cmd/Ctrl+0) and Reset Capture Settings. Standard Edit, View and Window menus SHALL be present, plus the app menu on macOS.
 
 #### Scenario: Open firmware folder
 - **WHEN** the user chooses File → Open Firmware Folder
@@ -144,3 +144,10 @@ The top bar SHALL offer a Clear button next to the capture button. It SHALL be a
 #### Scenario: Nothing to clear
 - **WHEN** the app has just launched with no capture, or a capture is in progress
 - **THEN** the Clear button is disabled
+
+### Requirement: Command palette
+Pressing Cmd/Ctrl+K or clicking the command icon in the top bar SHALL open a keyboard-searchable command palette providing quick access to auto-detection, adding any protocol analyzer, glitch filtering, inspector tabs, bookmarks, file/export actions, diagnostic report copy and capture controls.
+
+#### Scenario: Run an action from the command palette
+- **WHEN** the user presses Cmd/Ctrl+K, types "PWM" and presses Enter
+- **THEN** the command palette closes and a PWM analyzer is added

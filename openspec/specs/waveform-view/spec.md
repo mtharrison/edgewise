@@ -206,3 +206,28 @@ A table SHALL list one decoder row's annotations with index, time and value, sho
 - **WHEN** the user clicks a table entry
 - **THEN** the waveform centres on that annotation and the entry is highlighted
 
+
+### Requirement: Per-channel range statistics, anomaly hunter and bookmarks
+The Timing inspector SHALL offer tabs for Markers, Stats, Issues and Marks. The Stats tab SHALL display per-channel edge count, frequency, duty cycle and minimum pulse width over the A-to-B marker span when both markers are set or the full capture otherwise. The Issues tab SHALL list detected protocol errors, warnings, runt pulses and clock period dropouts across the capture, and clicking an issue SHALL glide the view to its span. The user SHALL be able to drop unlimited named bookmarks with `M` or from the Marks tab, edit their labels, see them flagged on the ruler, and click any bookmark to glide to it. Holding Shift while placing or dragging markers A or B SHALL snap to the nearest visible channel edge.
+
+#### Scenario: Range statistics between markers
+- **WHEN** the user places markers A and B around a PWM burst and opens the Stats tab
+- **THEN** the Stats tab reports scope `Markers A → B` and shows the edge count, frequency and duty cycle for every channel in that span
+
+#### Scenario: Jump to a detected anomaly
+- **WHEN** a capture contains an I²C NACK or runt pulse and the user clicks it in the Issues tab
+- **THEN** the waveform glides to frame that event
+
+### Requirement: Non-destructive digital glitch filter
+The top bar SHALL provide a Filter control that suppresses pulses narrower than a chosen sample threshold across the capture without modifying the raw samples, re-running active decoders and restoring the original raw capture when set back to Off.
+
+#### Scenario: Filter out narrow glitches
+- **WHEN** the user selects `< 3 samples` in the Filter popover on a noisy capture and later switches back to Off
+- **THEN** pulses narrower than 3 samples disappear while active and reappear unchanged when turned Off
+
+### Requirement: Channel ordering and colour customisation
+The user SHALL be able to drag channel labels in the gutter to reorder channels and click a channel's colour bar to cycle its colour. Custom channel order SHALL be persisted in remembered settings.
+
+#### Scenario: Reorder channels
+- **WHEN** the user drags D3 onto D0 in the channel gutter
+- **THEN** D3 moves above D0 in the gutter and waveform and keeps its position after restart

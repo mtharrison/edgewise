@@ -27,6 +27,12 @@ export function StatusBar() {
           <span className="mono">{fmtTime(perDiv)} / div</span>
         </>
       )}
+      {s.glitchFilter > 0 && (
+        <>
+          <span className="sep" />
+          <span className="gf-badge mono">GF &lt;{s.glitchFilter}s</span>
+        </>
+      )}
       {s.decoding && (
         <>
           <span className="sep" />
@@ -36,8 +42,7 @@ export function StatusBar() {
       <span className="spacer" />
       {toast && <span className="toast">{toast}</span>}
       <span className="muted keys">
-        <kbd>Space</kbd> capture · <kbd>scroll</kbd> zoom · <kbd>drag</kbd> pan · <kbd>F</kbd> fit · <kbd>{MOD}</kbd> click zoom to packet · <kbd>A</kbd>/<kbd>B</kbd> markers · <kbd>[</kbd>
-        <kbd>]</kbd> edges
+        <kbd>Space</kbd> capture · <kbd>F</kbd> fit · <kbd>{MOD}</kbd> click zoom · <kbd>A</kbd>/<kbd>B</kbd> markers · <kbd>M</kbd> mark · <kbd>{MOD}K</kbd> commands
       </span>
     </footer>
   )
