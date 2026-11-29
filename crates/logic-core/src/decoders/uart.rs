@@ -1,9 +1,9 @@
 use super::{bit, class, fmt_value, Annotation, Format};
 use crate::capture::Snapshot;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Parity {
     #[default]
@@ -12,7 +12,7 @@ pub enum Parity {
     Odd,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UartConfig {
     pub channel: u8,

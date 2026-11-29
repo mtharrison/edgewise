@@ -1,3 +1,4 @@
+pub mod analyze;
 pub mod capture;
 pub mod decoders;
 pub mod devices;

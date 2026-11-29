@@ -35,3 +35,17 @@ Open and save SHALL use native file dialogs filtered to `.sr` (sigrok session) o
 - **WHEN** the user cancels the save dialog
 - **THEN** no file is written and no notification is shown
 
+
+### Requirement: Open VCD files
+The system SHALL open Value Change Dump (`.vcd`) files (up to 16 digital channels, expanding multi-bit vectors as needed), derive a lossless sample rate within memory limits, replace the current capture in state `done`, adopt the file's signal names and fit the view.
+
+#### Scenario: VCD round trip
+- **WHEN** a capture is exported to `.vcd` and opened again
+- **THEN** the signal names, channel count and signal transitions match the exported capture
+
+### Requirement: Export decoded protocol data and diagnostic reports
+The system SHALL export decoded annotations from one or all active analyzers to CSV (`index,start_s,end_s,duration_s,decoder,row,class,value`) or JSON, and SHALL provide a one-click Copy Diagnostic Report action that copies a structured Markdown summary of capture metadata, per-channel signal stats, decoded protocol summaries and anomalies to the clipboard.
+
+#### Scenario: Export decoded CSV
+- **WHEN** the user exports decoded annotations as CSV after decoding a capture
+- **THEN** a CSV file is written with trigger-relative timestamps and all decoded values

@@ -173,6 +173,11 @@ impl Driver for Demo {
 }
 
 #[cfg(test)]
+pub(crate) fn pattern_for_test(rate: u64) -> Vec<u8> {
+    pattern(rate)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::capture::Capture;

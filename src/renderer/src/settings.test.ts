@@ -79,8 +79,39 @@ describe('parseSaved', () => {
   })
 
   it('drops decoders of unknown kind and fills missing fields from the defaults', () => {
-    const text = JSON.stringify({ ...customised(), decoders: [{ config: { kind: 'can' }, visible: true }, { config: { kind: 'uart', baud: 9600 } }] })
+    const text = JSON.stringify({
+      ...customised(),
+      decoders: [{ config: { kind: 'unknown-proto' }, visible: true }, { config: { kind: 'uart', baud: 9600 } }]
+    })
     expect(parseSaved(text)?.decoders).toEqual([{ visible: true, config: { ...DECODER_DEFAULTS.uart, baud: 9600 } }])
+  })
+
+  it('round-trips all 9 decoders including parallel channel arrays and custom channel order', () => {
+    const channels = makeChannels(8)
+    const reordered = [channels[2], channels[0], channels[1], ...channels.slice(3)]
+    const saved = toSaved({
+      deviceId: demo.id,
+      samplerate: 20_000_000,
+      duration: 0.1,
+      pretrigger: 0.1,
+      pretriggerTime: 0.1,
+      channels: reordered,
+      decoders: [
+        { id: 1, name: 'CAN', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.can, bitrate: 250000 } },
+        { id: 2, name: '1-Wire', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.onewire, overdrive: true } },
+        { id: 3, name: 'I²S', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.i2s, bits: 24 } },
+        { id: 4, name: 'Parallel', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.parallel, channels: [0, 1, 2, 3], clk: 4 } },
+        { id: 5, name: 'WS2812', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.ws2812, order: 'rgb' } },
+        { id: 6, name: 'PWM', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.pwm, channel: 7 } }
+      ]
+    })
+    const back = parseSaved(JSON.stringify(saved))!
+    expect(back).toEqual(saved)
+    expect(back.channelOrder).toEqual([2, 0, 1, 3, 4, 5, 6, 7])
+    const fitted = fitToDevice(back, [demo])!
+    expect(fitted.channels.map((c) => c.index)).toEqual([2, 0, 1, 3, 4, 5, 6, 7])
+    expect(fitted.decoders).toHaveLength(6)
+    expect(fitted.decoders[3].config).toMatchObject({ kind: 'parallel', channels: [0, 1, 2, 3], clk: 4 })
   })
 })
 

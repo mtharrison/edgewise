@@ -9,13 +9,14 @@ export type Row =
   | { kind: 'channel'; ch: Channel; y: number; h: number }
   | { kind: 'decoder'; dec: DecoderInst; row: number; label: string; y: number; h: number }
 
-/** Visible rows, top to bottom. Decoder rows sit under the last channel they read. */
+/** Visible rows, top to bottom. Decoder rows sit under the last visible channel they read. */
 export function layoutRows(channels: Channel[], decoders: DecoderInst[]): Row[] {
   const rows: Row[] = []
   let y = 0
   const placed = new Set<number>()
   const visible = channels.filter((c) => c.visible)
-  const lastVisible = visible[visible.length - 1]?.index ?? -1
+  const visPos = new Map<number, number>(visible.map((c, pos) => [c.index, pos]))
+  const lastVisiblePos = visible.length - 1
   const addDecoder = (d: DecoderInst) => {
     placed.add(d.id)
     d.rows.forEach((label, row) => {
@@ -23,15 +24,18 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[]): Row[] 
       y += DEC_H
     })
   }
-  for (const ch of visible) {
+  visible.forEach((ch, pos) => {
     rows.push({ kind: 'channel', ch, y, h: CH_H })
     y += CH_H
     for (const d of decoders) {
       if (!d.visible || placed.has(d.id)) continue
-      const last = Math.max(...decoderChannels(d.config).filter((i) => channels[i]?.visible), -1)
-      if (last === ch.index || (last === -1 && ch.index === lastVisible)) addDecoder(d)
+      const positions = decoderChannels(d.config)
+        .map((i) => visPos.get(i))
+        .filter((p): p is number => p !== undefined)
+      const last = positions.length ? Math.max(...positions) : -1
+      if (last === pos || (last === -1 && pos === lastVisiblePos)) addDecoder(d)
     }
-  }
+  })
   for (const d of decoders) if (d.visible && !placed.has(d.id)) addDecoder(d)
   return rows
 }

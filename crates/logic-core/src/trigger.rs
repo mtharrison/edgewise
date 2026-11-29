@@ -1,12 +1,14 @@
 //! Software trigger: holds a pre-trigger ring until the condition matches,
 //! then forwards everything into the capture up to the sample limit.
+//! Supports multi-channel edge/level conditions AND optional pulse-width
+//! (glitch `< duration` or timeout `> duration`) triggering.
 
 use crate::capture::Capture;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Condition {
     Rising,
@@ -16,10 +18,27 @@ pub enum Condition {
     Low,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TriggerTerm {
     pub channel: u8,
     pub condition: Condition,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PulseMode {
+    Less,
+    Greater,
+}
+
+/// Trigger on a high or low pulse narrower than (`less`) or wider than (`greater`) `duration_s`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PulseTrigger {
+    pub channel: u8,
+    pub high: bool,
+    pub mode: PulseMode,
+    pub duration_s: f64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -57,6 +76,56 @@ impl Masks {
     }
 }
 
+struct PulseState {
+    mask: u16,
+    high: bool,
+    mode: PulseMode,
+    threshold: u64,
+    in_pulse: bool,
+    run: u64,
+    saw_idle: bool,
+}
+
+impl PulseState {
+    fn new(p: &PulseTrigger, samplerate: u64) -> PulseState {
+        let threshold = (p.duration_s.max(0.0) * samplerate as f64).round().max(1.0) as u64;
+        PulseState {
+            mask: 1u16 << p.channel,
+            high: p.high,
+            mode: p.mode,
+            threshold,
+            in_pulse: false,
+            run: 0,
+            saw_idle: false,
+        }
+    }
+
+    #[inline]
+    fn step(&mut self, v: u16) -> bool {
+        let active = (v & self.mask != 0) == self.high;
+        if active {
+            if !self.in_pulse {
+                if self.saw_idle || self.mode == PulseMode::Greater {
+                    self.in_pulse = true;
+                    self.run = 1;
+                }
+            } else {
+                self.run += 1;
+            }
+            self.mode == PulseMode::Greater && self.in_pulse && self.run >= self.threshold
+        } else {
+            self.saw_idle = true;
+            if self.in_pulse {
+                let hit = self.mode == PulseMode::Less && self.run >= 1 && self.run < self.threshold;
+                self.in_pulse = false;
+                self.run = 0;
+                return hit;
+            }
+            false
+        }
+    }
+}
+
 /// Most memory the pre-trigger ring may use when there is no sample limit.
 pub const PRETRIGGER_CAP_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -74,6 +143,7 @@ pub struct Feeder {
     limit: u64,
     written: u64,
     masks: Option<Masks>,
+    pulse: Option<PulseState>,
     pre_bytes: usize,
     ring: VecDeque<u8>,
     prev: Option<u16>,
@@ -84,7 +154,21 @@ impl Feeder {
     /// `pre` is the fraction of `limit` kept before the trigger point;
     /// with no limit, `pre_unlimited` samples are kept instead.
     pub fn new(capture: Arc<Capture>, unit: usize, limit: u64, terms: &[TriggerTerm], pre: f64, pre_unlimited: u64) -> Feeder {
+        Self::with_pulse(capture, unit, limit, terms, None, pre, pre_unlimited)
+    }
+
+    pub fn with_pulse(
+        capture: Arc<Capture>,
+        unit: usize,
+        limit: u64,
+        terms: &[TriggerTerm],
+        pulse: Option<&PulseTrigger>,
+        pre: f64,
+        pre_unlimited: u64,
+    ) -> Feeder {
+        let rate = capture.snapshot().meta.samplerate;
         let masks = (!terms.is_empty()).then(|| Masks::from(terms));
+        let pulse = pulse.map(|p| PulseState::new(p, rate));
         let pre_samples = if limit == 0 { pre_unlimited } else { (limit as f64 * pre.clamp(0.0, 0.99)) as u64 };
         Feeder {
             capture,
@@ -92,6 +176,7 @@ impl Feeder {
             limit,
             written: 0,
             masks,
+            pulse,
             pre_bytes: pre_samples as usize * unit,
             ring: VecDeque::new(),
             prev: None,
@@ -105,7 +190,7 @@ impl Feeder {
     }
 
     pub fn armed(&self) -> bool {
-        self.masks.is_some()
+        self.masks.is_some() || self.pulse.is_some()
     }
 
     fn sample(&self, data: &[u8], i: usize) -> u16 {
@@ -126,17 +211,27 @@ impl Feeder {
 
     /// Returns false once the capture is complete.
     pub fn push(&mut self, data: &[u8]) -> bool {
-        let Some(m) = self.masks else { return self.write(data) };
+        if !self.armed() {
+            return self.write(data);
+        }
         let n = data.len() / self.unit;
         for i in 0..n {
             let v = self.sample(data, i);
-            let hit = match self.prev {
-                Some(p) => m.matches(p, v),
-                None => (m.rising | m.falling | m.edge) == 0 && m.matches(v, v),
+            let mask_ok = match self.masks {
+                Some(m) => match self.prev {
+                    Some(p) => m.matches(p, v),
+                    None => (m.rising | m.falling | m.edge) == 0 && m.matches(v, v),
+                },
+                None => true,
+            };
+            let pulse_ok = match self.pulse.as_mut() {
+                Some(ps) => ps.step(v),
+                None => true,
             };
             self.prev = Some(v);
-            if hit {
+            if mask_ok && pulse_ok {
                 self.masks = None;
+                self.pulse = None;
                 let pre: Vec<u8> = self.ring.drain(..).collect();
                 let cut = i * self.unit;
                 let mut head = pre;
@@ -176,6 +271,44 @@ mod tests {
         assert_eq!(s.meta.trigger, Some(10));
         assert_eq!(s.get(9), 0);
         assert_eq!(s.get(10) & 4, 4);
+    }
+
+    #[test]
+    fn pulse_less_triggers_on_glitch() {
+        let cap = Arc::new(Capture::new(1_000_000, 8));
+        // Trigger on high pulse < 5 us (< 5 samples).
+        let pt = PulseTrigger { channel: 0, high: true, mode: PulseMode::Less, duration_s: 5e-6 };
+        let mut f = Feeder::with_pulse(cap.clone(), 1, 100, &[], Some(&pt), 0.1, 0);
+        let mut data = vec![0u8; 300];
+        // Normal 10-sample pulse at 20..30 (should NOT trigger).
+        data[20..30].fill(1);
+        // 2-sample glitch at 100..102 (SHOULD trigger at sample 102).
+        data[100..102].fill(1);
+        assert!(!f.push(&data));
+        let s = cap.snapshot();
+        assert_eq!(s.meta.trigger, Some(10));
+        // 2 samples before trigger should be high (100, 101 -> indices 8, 9), trigger index 10 is low.
+        assert_eq!(s.get(7), 0);
+        assert_eq!(s.get(8), 1);
+        assert_eq!(s.get(9), 1);
+        assert_eq!(s.get(10), 0);
+    }
+
+    #[test]
+    fn pulse_greater_triggers_on_timeout() {
+        let cap = Arc::new(Capture::new(1_000_000, 8));
+        // Trigger when low for >= 20 us (20 samples).
+        let pt = PulseTrigger { channel: 0, high: false, mode: PulseMode::Greater, duration_s: 20e-6 };
+        let mut f = Feeder::with_pulse(cap.clone(), 1, 100, &[], Some(&pt), 0.2, 0);
+        let mut data = vec![1u8; 300];
+        // Short 5-sample low pulse at 10..15.
+        data[10..15].fill(0);
+        // Long 40-sample low pulse at 50..90 -> fires at sample 69 (20th low sample).
+        data[50..90].fill(0);
+        assert!(!f.push(&data));
+        let s = cap.snapshot();
+        assert_eq!(s.meta.trigger, Some(20));
+        assert_eq!(s.get(20), 0);
     }
 
     #[test]

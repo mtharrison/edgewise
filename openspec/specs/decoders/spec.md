@@ -1,10 +1,10 @@
 # decoders Specification
 
 ## Purpose
-Turns captured signals into readable protocol data (UART, I²C, SPI) shown as labelled annotations on the waveform and in a table.
+Turns captured signals into readable protocol data (UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM) shown as labelled annotations on the waveform, in a searchable table, and in a live serial terminal, with automatic signal and protocol detection.
 ## Requirements
 ### Requirement: Decoder instances
-The user SHALL be able to add any number of UART, I²C or SPI decoders, change their settings, hide or show their rows, and remove them. Each decoder SHALL produce annotations in named rows: UART "Data" and "Errors", I²C "Data" and "Events", SPI "MOSI" and "MISO". Each annotation SHALL have a start sample, end sample, row, class and text.
+The user SHALL be able to add any number of UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812 or PWM decoders, change their settings, hide or show their rows, and remove them. Each decoder SHALL produce annotations in named rows: UART "Data" and "Errors", I²C "Data" and "Events", SPI "MOSI" and "MISO", CAN "Frames", "Fields" and "Errors", 1-Wire "Data" and "Events", I²S "Left" and "Right", Parallel "Data", WS2812 "Pixels" and "Events", and PWM "Cycles". Each annotation SHALL have a start sample, end sample, row, class and text.
 
 #### Scenario: Add a decoder
 - **WHEN** the user adds an I²C decoder
@@ -67,3 +67,32 @@ The system SHALL return a row's annotations that overlap a sample range, capped 
 - **WHEN** the view is zoomed out so that many annotations are narrower than 3 screen pixels
 - **THEN** they are drawn as merged dense blocks instead of individual boxes
 
+
+### Requirement: Additional protocol decoders
+The system SHALL decode CAN 2.0A/2.0B frames (11-bit and 29-bit IDs, bit destuffing, DLC, payload, CRC-15 verification, ACK/NACK and stuff/CRC errors), 1-Wire (standard and overdrive Reset, Presence, ROM commands and bytes), I²S stereo audio (Philips, left-justified and right-justified 8–32 bit signed or unsigned samples), Parallel buses (2–16 channels, clocked or asynchronous, with optional enable), WS2812 / NeoPixel LED strips (GRB, RGB, GRBW, RGBW hex colours with reset markers), and PWM (per-cycle duty cycle percentage and frequency).
+
+#### Scenario: CAN frame with CRC verification
+- **WHEN** a 500 kbps standard CAN frame with ID 0x123 and payload DE AD BE EF is captured and decoded
+- **THEN** the Frames row shows `0x123 [4] DE AD BE EF` with the data class and no errors on the Errors row
+
+#### Scenario: WS2812 pixel color
+- **WHEN** a GRB pixel carrying green 0x80, red 0xFF, blue 0x20 is decoded
+- **THEN** the Pixels row shows `#FF8020` and the waveform renders a matching color swatch inside the annotation
+
+### Requirement: Automatic protocol and baud detection
+The system SHALL analyse the current capture to automatically detect active protocols (UART with baud rate and ASCII/Hex format, I²C SCL/SDA pairs, SPI mode and pins, CAN bitrate, 1-Wire, WS2812, and PWM/Clock) and present them with confidence scores and one-click actions to add one or all detected analyzers and apply suggested channel names. UART analyzer cards SHALL also offer an Auto-baud action that detects the baud rate of the selected channel.
+
+#### Scenario: Auto-detect on demo capture
+- **WHEN** the user captures from the demo device and triggers Auto-Detect
+- **THEN** UART (115200 baud on D0), I²C (D1/D2), SPI (D3–D6) and PWM (D7) are detected and can be added in one click
+
+### Requirement: Search, filtering and terminal view
+The Decoded data panel SHALL support case-insensitive substring search and class filtering (All, Errors, Address, Data) over a decoder row, showing match counts and next/previous jump controls. It SHALL also offer a Terminal view that reconstructs decoded byte streams into timestamped ASCII, Hex or split lines where clicking a line glides the waveform to that line's span.
+
+#### Scenario: Filter decoded rows to errors
+- **WHEN** the user selects the Errors filter on an I²C Events row containing NACKs
+- **THEN** only warning and error rows are listed, with their original indices preserved
+
+#### Scenario: Terminal view reconstructs UART text
+- **WHEN** the user switches the UART Data row to Terminal view after a demo capture
+- **THEN** timestamped lines reading `Hello from Edgewise!` and `temp=23.5C` appear, and clicking a line glides the view to that burst

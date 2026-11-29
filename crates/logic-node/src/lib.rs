@@ -1,5 +1,6 @@
 //! Thin N-API wrapper over `logic_core::engine::Engine`.
 
+use logic_core::analyze::AutoDetectResult;
 use logic_core::decoders::DecoderConfig;
 use logic_core::engine;
 use napi::bindgen_prelude::*;
@@ -30,6 +31,23 @@ impl Task for Rescan {
 
     fn compute(&mut self) -> Result<Self::Output> {
         Ok(self.engine.rescan_devices())
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        env.to_js_value(&output)
+    }
+}
+
+pub struct AutoDetectTask {
+    engine: Arc<engine::Engine>,
+}
+
+impl Task for AutoDetectTask {
+    type Output = AutoDetectResult;
+    type JsValue = napi::JsUnknown;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(self.engine.auto_detect())
     }
 
     fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -91,6 +109,11 @@ impl Engine {
     }
 
     #[napi]
+    pub fn set_glitch_filter(&self, min_samples: u32) {
+        self.inner.set_glitch_filter(min_samples as u64);
+    }
+
+    #[napi]
     pub fn status(&self) -> Result<Value> {
         to_json(self.inner.status())
     }
@@ -130,6 +153,36 @@ impl Engine {
         let s = self.inner.snapshot();
         let r = s.burst_at(1u16 << channel, sample.max(0.0) as u64, max_gap.ceil() as u64, tolerance.ceil() as u64, 10_000);
         Ok(r.map_or(Value::Null, |(start, end)| json!({ "start": start, "end": end })))
+    }
+
+    /// Per-channel timing and edge statistics inside sample range [start, end).
+    #[napi]
+    pub fn channel_stats(&self, start: f64, end: f64) -> Result<Value> {
+        to_json(self.inner.channel_stats(start.max(0.0) as u64, end.max(0.0) as u64))
+    }
+
+    /// Automatic protocol & signal detection, off the main thread.
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn auto_detect(&self) -> AsyncTask<AutoDetectTask> {
+        AsyncTask::new(AutoDetectTask { engine: self.inner.clone() })
+    }
+
+    /// Estimate UART baud rate on a channel.
+    #[napi]
+    pub fn detect_uart_baud(&self, channel: u32, invert: bool) -> Option<f64> {
+        self.inner.detect_uart_baud(channel as u8, invert)
+    }
+
+    /// Scan for protocol errors, glitches/runt pulses, and clock dropouts.
+    #[napi]
+    pub fn find_anomalies(&self, channel_names: Vec<String>, glitch_max_samples: u32, limit: u32) -> Result<Value> {
+        to_json(self.inner.find_anomalies(&channel_names, glitch_max_samples as u64, limit as usize))
+    }
+
+    /// Generate a structured Markdown diagnostic report for issues or AI assistants.
+    #[napi]
+    pub fn diagnostic_report(&self, channel_names: Vec<String>) -> String {
+        self.inner.diagnostic_report(&channel_names)
     }
 
     #[napi]
@@ -180,8 +233,41 @@ impl Engine {
     }
 
     #[napi]
+    pub fn annotation_page_filtered(
+        &self,
+        id: u32,
+        row: u32,
+        offset: u32,
+        limit: u32,
+        query: String,
+        class_filter: String,
+    ) -> Result<Value> {
+        to_json(self.inner.annotation_page_filtered(
+            id,
+            row as usize,
+            offset as usize,
+            limit as usize,
+            &query,
+            &class_filter,
+        ))
+    }
+
+    #[napi]
+    pub fn annotation_terminal(&self, id: u32, row: u32, max_lines: u32) -> Result<Value> {
+        to_json(self.inner.annotation_terminal(id, row as usize, max_lines as usize))
+    }
+
+    #[napi]
     pub fn annotation_index(&self, id: u32, row: u32, sample: f64) -> u32 {
         self.inner.annotation_index(id, row as usize, sample.max(0.0) as u64) as u32
+    }
+
+    #[napi]
+    pub fn export_annotations(&self, decoder_id: Option<u32>, format: String, path: String) -> Result<u32> {
+        self.inner
+            .export_annotations(decoder_id, &format, Path::new(&path))
+            .map(|n| n as u32)
+            .map_err(err)
     }
 
     #[napi]

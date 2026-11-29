@@ -91,3 +91,10 @@ The user SHALL be able to set each channel's condition from a trigger popover th
 #### Scenario: Each mode keeps its own pre-trigger
 - **WHEN** the user sets 30% pre-trigger with a 1 s duration, switches to "Until stopped" and sets 500 ms, then switches back to 1 s
 - **THEN** the slider shows 30%, and switching to "Until stopped" again shows 500 ms
+
+### Requirement: Pulse-width and glitch trigger
+The trigger popover SHALL offer an optional pulse-width trigger on a channel, firing when a high or low pulse is narrower than (`<`) or wider than (`>`) a chosen duration. It MAY be used alone or combined with edge and level trigger terms, and SHALL preserve pre-trigger samples in the same way.
+
+#### Scenario: Trigger on a short glitch
+- **WHEN** a pulse-width trigger is set to D0 High < 5 µs and a 10 µs pulse is followed by a 2 µs glitch
+- **THEN** the trigger ignores the 10 µs pulse and fires at the end of the 2 µs glitch

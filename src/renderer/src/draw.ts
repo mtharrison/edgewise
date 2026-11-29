@@ -1,7 +1,7 @@
 import { fmtTick, niceStep } from './format'
 import { RULER_H, type Row } from './layout'
 import type { View } from './store'
-import { ANN, type Annotation, type Measurement } from './types'
+import { ANN, type Annotation, type Bookmark, type Measurement } from './types'
 
 export const THEME = {
   bg: '#0a0b0f',
@@ -26,6 +26,8 @@ const CLASS_COLORS: Record<number, string> = {
   [ANN.WARN]: '#fd7e14',
   [ANN.ERROR]: '#f03e3e'
 }
+
+const HEX_COLOR_RE = /^#([0-9A-Fa-f]{6})/
 
 /** Annotation (or merged block) under the pointer while Cmd/Ctrl is held. */
 export interface Highlight {
@@ -53,6 +55,7 @@ export interface Frame {
   wave: { kind: 'lod'; data: Uint16Array; start: number; spp: number } | { kind: 'raw'; data: Uint16Array; first: number } | null
   annotations: Map<string, Annotation[]>
   markers: { a: number | null; b: number | null }
+  bookmarks: Bookmark[]
   hover: { sample: number; channel: number | null } | null
   measurement: Measurement | null
   hoverChannel: number | null
@@ -146,7 +149,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   }
   ctx.restore()
 
-  // Trigger, markers, cursor span the plot.
+  // Trigger, bookmarks, markers, cursor span the plot.
   const vline = (s: number, color: string, dash: number[] = []) => {
     const px = Math.round(x(s)) + 0.5
     if (px < 0 || px > w) return
@@ -158,6 +161,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     ctx.stroke()
     ctx.setLineDash([])
   }
+  for (const bm of f.bookmarks) vline(bm.sample, hexA(bm.color, 0.65), [2, 4])
   if (f.trigger !== null) vline(f.trigger, THEME.trigger, [4, 3])
   if (f.markers.a !== null && f.markers.b !== null) {
     const a = x(f.markers.a)
@@ -198,6 +202,26 @@ function drawRuler(
     ctx.fillStyle = THEME.rulerText
     ctx.fillText(fmtTick(t, step), px + 5, 12)
   }
+
+  // Bookmarks on ruler.
+  for (const bm of f.bookmarks) {
+    const px = Math.round(x(bm.sample))
+    if (px < -40 || px > w + 40) continue
+    const tag = bm.label.length > 10 ? bm.label.slice(0, 9) + '…' : bm.label
+    ctx.font = 'bold 9.5px -apple-system, Inter, sans-serif'
+    const tw = ctx.measureText(tag).width
+    const bw = Math.max(18, tw + 10)
+    ctx.fillStyle = bm.color
+    ctx.beginPath()
+    ctx.roundRect(px - bw / 2, RULER_H - 17, bw, 15, 4)
+    ctx.fill()
+    ctx.fillStyle = '#0a0b0f'
+    ctx.textAlign = 'center'
+    ctx.fillText(tag, px, RULER_H - 9)
+    ctx.textAlign = 'left'
+    ctx.font = THEME.font
+  }
+
   const flag = (s: number | null, label: string, color: string) => {
     if (s === null) return
     const px = Math.round(x(s))
@@ -335,15 +359,28 @@ function drawAnnotations(
       }
       continue
     }
-    const c = CLASS_COLORS[a.class] ?? color
-    ctx.fillStyle = hexA(c, lit ? 0.42 : 0.22)
+    const swatchMatch = HEX_COLOR_RE.exec(a.text)
+    const c = swatchMatch ? swatchMatch[0] : (CLASS_COLORS[a.class] ?? color)
+    ctx.fillStyle = hexA(c, lit ? 0.42 : 0.24)
     ctx.strokeStyle = lit ? c : hexA(c, 0.85)
     ctx.lineWidth = lit ? 1.5 : 1
     ctx.beginPath()
     ctx.roundRect(x0 + 0.5, top + 0.5, bw - 1, bh - 1, Math.min(5, bw / 2))
     ctx.fill()
     if (bw > 3 || lit) ctx.stroke()
-    if (bw > 14) {
+    if (swatchMatch && bw > 22) {
+      ctx.fillStyle = swatchMatch[0]
+      ctx.beginPath()
+      ctx.roundRect(x0 + 4, top + 4, 10, bh - 8, 2.5)
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)'
+      ctx.lineWidth = 0.75
+      ctx.stroke()
+      if (bw > 34) {
+        ctx.fillStyle = '#eef0f6'
+        ctx.fillText(fitText(ctx, a.text, bw - 22), x0 + 14 + (bw - 14) / 2, top + bh / 2 + 0.5)
+      }
+    } else if (bw > 14) {
       ctx.fillStyle = '#eef0f6'
       ctx.fillText(fitText(ctx, a.text, bw - 8), x0 + bw / 2, top + bh / 2 + 0.5)
     }

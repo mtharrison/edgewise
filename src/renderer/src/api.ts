@@ -1,9 +1,23 @@
-import type { Annotation, DecoderConfig, DeviceInfo, Measurement, SigrokStatus, Status } from './types'
+import type {
+  Annotation,
+  Anomaly,
+  AutoDetectResult,
+  ChannelStats,
+  DecoderConfig,
+  DeviceInfo,
+  FilteredPage,
+  Measurement,
+  PulseTrigger,
+  SigrokStatus,
+  Status,
+  TerminalLine
+} from './types'
 
 interface Bridge {
   call: (method: string, ...args: unknown[]) => Promise<any>
   openDialog: () => Promise<string | null>
-  saveDialog: (kind: 'sr' | 'vcd') => Promise<string | null>
+  saveDialog: (kind: 'sr' | 'vcd' | 'csv' | 'json') => Promise<string | null>
+  copyText: (text: string) => Promise<void>
   openFirmwareFolder: () => Promise<void>
   chooseFirmware: (file: string) => Promise<boolean>
   confirmClear: () => Promise<boolean>
@@ -31,12 +45,14 @@ export const engine = {
     samplerate: number
     sampleLimit: number
     trigger: { channel: number; condition: string }[]
+    pulseTrigger?: PulseTrigger | null
     pretrigger: number
     pretriggerTime: number
   }): Promise<void> => call('start', opts),
   stop: (): Promise<void> => call('stop'),
   /** Discards the capture and goes back to idle; ignored while capturing. */
   clear: (): Promise<void> => call('clear'),
+  setGlitchFilter: (minSamples: number): Promise<void> => call('setGlitchFilter', minSamples),
   status: (): Promise<Status> => call('status'),
   render: (start: number, spp: number, width: number): Promise<Uint16Array> => call('render', start, spp, width),
   samples: (start: number, count: number): Promise<Uint16Array> => call('samples', start, count),
@@ -45,6 +61,12 @@ export const engine = {
     call('findEdge', channel, from, forward),
   burstAt: (channel: number, sample: number, maxGap: number, tolerance: number): Promise<{ start: number; end: number } | null> =>
     call('burstAt', channel, sample, maxGap, tolerance),
+  channelStats: (start: number, end: number): Promise<ChannelStats[]> => call('channelStats', start, end),
+  autoDetect: (): Promise<AutoDetectResult> => call('autoDetect'),
+  detectUartBaud: (channel: number, invert: boolean): Promise<number | null> => call('detectUartBaud', channel, invert),
+  findAnomalies: (channelNames: string[], glitchMaxSamples: number, limit: number): Promise<Anomaly[]> =>
+    call('findAnomalies', channelNames, glitchMaxSamples, limit),
+  diagnosticReport: (channelNames: string[]): Promise<string> => call('diagnosticReport', channelNames),
   addDecoder: (cfg: DecoderConfig): Promise<number> => call('addDecoder', cfg),
   updateDecoder: (id: number, cfg: DecoderConfig): Promise<void> => call('updateDecoder', id, cfg),
   removeDecoder: (id: number): Promise<void> => call('removeDecoder', id),
@@ -54,7 +76,19 @@ export const engine = {
     call('annotations', id, row, start, end, minWidth, limit),
   annotationPage: (id: number, row: number, offset: number, limit: number): Promise<{ total: number; items: Annotation[] }> =>
     call('annotationPage', id, row, offset, limit),
+  annotationPageFiltered: (
+    id: number,
+    row: number,
+    offset: number,
+    limit: number,
+    query: string,
+    classFilter: string
+  ): Promise<FilteredPage> => call('annotationPageFiltered', id, row, offset, limit, query, classFilter),
+  annotationTerminal: (id: number, row: number, maxLines: number): Promise<TerminalLine[]> =>
+    call('annotationTerminal', id, row, maxLines),
   annotationIndex: (id: number, row: number, sample: number): Promise<number> => call('annotationIndex', id, row, sample),
+  exportAnnotations: (decoderId: number | null, format: 'csv' | 'json', path: string): Promise<number> =>
+    call('exportAnnotations', decoderId, format, path),
   load: (path: string): Promise<string[]> => call('load', path),
   save: (path: string, names: string[]): Promise<void> => call('save', path, names),
   exportVcd: (path: string, names: string[]): Promise<void> => call('exportVcd', path, names)

@@ -1,0 +1,168 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Command, Search } from 'lucide-react'
+import {
+  addBookmark,
+  addDecoder,
+  clearCapture,
+  copyDiagnosticReport,
+  DECODER_DESC,
+  DECODER_NAMES,
+  exportDecoded,
+  fit,
+  openFile,
+  resetSettings,
+  runAutoDetect,
+  saveFile,
+  setGlitchFilter,
+  showAllChannels,
+  toggleCapture
+} from '../actions'
+import { get, set, useStore } from '../store'
+import type { DecoderKind } from '../types'
+
+interface PaletteItem {
+  id: string
+  category: string
+  title: string
+  hint?: string
+  run: () => void
+}
+
+const DECODERS: DecoderKind[] = ['uart', 'i2c', 'spi', 'can', 'onewire', 'i2s', 'parallel', 'ws2812', 'pwm']
+
+export function CommandPalette() {
+  const open = useStore((s) => s.paletteOpen)
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const items = useMemo<PaletteItem[]>(
+    () => [
+      { id: 'auto-detect', category: 'Signal Intelligence', title: 'Auto-Detect Signals & Protocols', hint: '⌘⇧A', run: () => runAutoDetect() },
+      { id: 'copy-report', category: 'Signal Intelligence', title: 'Copy AI / Diagnostic Report (Markdown)', hint: '⌘⇧C', run: () => copyDiagnosticReport() },
+      { id: 'tab-stats', category: 'Inspector', title: 'Open Per-Channel Range Statistics', run: () => set({ inspectorTab: 'stats' }) },
+      { id: 'tab-anomalies', category: 'Inspector', title: 'Open Issues & Anomaly Hunter', run: () => set({ inspectorTab: 'anomalies' }) },
+      {
+        id: 'add-bookmark',
+        category: 'Inspector',
+        title: 'Add Named Bookmark at Cursor',
+        hint: 'M',
+        run: () => {
+          const { hover, view, plotWidth } = get()
+          addBookmark(hover?.sample ?? view.start + (view.spp * plotWidth) / 2)
+          set({ inspectorTab: 'bookmarks' })
+        }
+      },
+      { id: 'term-view', category: 'Decoded Data', title: 'Switch to Live Serial Terminal View', run: () => set({ table: { ...get().table, mode: 'terminal' } }) },
+      { id: 'table-view', category: 'Decoded Data', title: 'Switch to Decoded Data Table View', run: () => set({ table: { ...get().table, mode: 'table' } }) },
+      ...DECODERS.map((k) => ({
+        id: `add-${k}`,
+        category: 'Analyzers',
+        title: `Add ${DECODER_NAMES[k]} Analyzer`,
+        hint: DECODER_DESC[k],
+        run: () => addDecoder(k)
+      })),
+      { id: 'gf-off', category: 'Glitch Filter', title: 'Glitch Filter: Off (Raw Signal)', run: () => setGlitchFilter(0) },
+      { id: 'gf-2', category: 'Glitch Filter', title: 'Glitch Filter: Suppress < 2 samples', run: () => setGlitchFilter(2) },
+      { id: 'gf-3', category: 'Glitch Filter', title: 'Glitch Filter: Suppress < 3 samples', run: () => setGlitchFilter(3) },
+      { id: 'gf-5', category: 'Glitch Filter', title: 'Glitch Filter: Suppress < 5 samples', run: () => setGlitchFilter(5) },
+      { id: 'export-csv', category: 'Export', title: 'Export Decoded Data as CSV…', run: () => exportDecoded('csv', null) },
+      { id: 'export-json', category: 'Export', title: 'Export Decoded Data as JSON…', run: () => exportDecoded('json', null) },
+      { id: 'export-vcd', category: 'Export', title: 'Export Waveform as VCD…', hint: '⌘E', run: () => saveFile('vcd') },
+      { id: 'save-sr', category: 'File', title: 'Save sigrok Session (.sr)…', hint: '⌘S', run: () => saveFile('sr') },
+      { id: 'open-file', category: 'File', title: 'Open Capture (.sr or .vcd)…', hint: '⌘O', run: () => openFile() },
+      { id: 'capture-toggle', category: 'Capture', title: 'Start / Stop Capture', hint: 'Space', run: () => toggleCapture() },
+      { id: 'fit', category: 'View', title: 'Zoom to Fit Capture', hint: 'F', run: () => { set({ follow: false }); fit() } },
+      { id: 'show-all-ch', category: 'Channels', title: 'Show All Hidden Channels', run: () => showAllChannels() },
+      { id: 'clear-markers', category: 'Timing', title: 'Clear Markers A & B', hint: 'Esc', run: () => set({ markers: { a: null, b: null } }) },
+      { id: 'clear-cap', category: 'Capture', title: 'Clear Capture…', run: () => clearCapture() },
+      { id: 'reset', category: 'Capture', title: 'Reset Capture Settings', run: () => resetSettings() }
+    ],
+    []
+  )
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return items
+    return items.filter(
+      (i) => i.title.toLowerCase().includes(q) || i.category.toLowerCase().includes(q) || i.hint?.toLowerCase().includes(q)
+    )
+  }, [items, query])
+
+  useEffect(() => {
+    if (open) {
+      setQuery('')
+      setSelected(0)
+      requestAnimationFrame(() => inputRef.current?.focus())
+    }
+  }, [open])
+
+  useEffect(() => {
+    setSelected(0)
+  }, [query])
+
+  if (!open) return null
+
+  const close = () => set({ paletteOpen: false })
+  const exec = (item: PaletteItem) => {
+    close()
+    item.run()
+  }
+
+  return (
+    <div className="palette-backdrop" onMouseDown={close}>
+      <div className="palette" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="palette-input-row">
+          <Search size={14} className="muted" />
+          <input
+            ref={inputRef}
+            className="palette-input"
+            placeholder="Type a command, analyzer or action…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                close()
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setSelected((s) => Math.min(filtered.length - 1, s + 1))
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setSelected((s) => Math.max(0, s - 1))
+              } else if (e.key === 'Enter' && filtered[selected]) {
+                e.preventDefault()
+                exec(filtered[selected])
+              }
+            }}
+          />
+          <kbd>Esc</kbd>
+        </div>
+        <div className="palette-list">
+          {filtered.length === 0 ? (
+            <div className="hint" style={{ padding: 14 }}>
+              No matching commands.
+            </div>
+          ) : (
+            filtered.map((item, idx) => (
+              <button
+                key={item.id}
+                className={`palette-item ${idx === selected ? 'on' : ''}`}
+                onMouseEnter={() => setSelected(idx)}
+                onClick={() => exec(item)}
+              >
+                <span className="palette-cat">{item.category}</span>
+                <span className="palette-title">{item.title}</span>
+                {item.hint && <span className="palette-hint">{item.hint}</span>}
+              </button>
+            ))
+          )}
+        </div>
+        <div className="palette-foot">
+          <Command size={11} />
+          <span>Enter to run · ↑↓ to navigate</span>
+        </div>
+      </div>
+    </div>
+  )
+}

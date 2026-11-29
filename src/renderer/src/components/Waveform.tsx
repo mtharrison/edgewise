@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, Zap } from 'lucide-react'
 import { bridge, engine } from '../api'
-import { cycleTrigger, frameSpan, panBy, updateChannel, zoomAt } from '../actions'
+import { cycleTrigger, frameSpan, panBy, reorderChannels, showAllChannels, updateChannel, zoomAt } from '../actions'
 import { annKey, drawFrame, type Burst, type Frame, type Highlight } from '../draw'
 import { fmtFreq, fmtTime } from '../format'
 import { CH_H, layoutRows, RULER_H, type Row } from '../layout'
-import { get, set, useStore } from '../store'
+import { get, PALETTE, set, useStore } from '../store'
 import type { Annotation, Channel, TriggerCondition } from '../types'
 import { annotationAt } from '../view'
 
@@ -47,6 +47,7 @@ const triggerHint = (c: TriggerCondition | null) =>
 // Cmd on macOS; Ctrl elsewhere (on macOS, Ctrl+click is a right-click).
 const MOD_KEY = bridge.platform === 'darwin' ? 'Meta' : 'Control'
 const isMod = (e: { metaKey: boolean; ctrlKey: boolean }) => (MOD_KEY === 'Meta' ? e.metaKey : e.ctrlKey)
+const MOD_SYM = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
 
 // A burst's gaps are all shorter than this; the pointer may be this close outside one (CSS px).
 const BURST_GAP_PX = 8
@@ -65,6 +66,9 @@ export function Waveform() {
   const rowsRef = useRef<Row[]>(rows)
   const scrollRef = useRef(0)
   rowsRef.current = rows
+
+  const [dragChannel, setDragChannel] = useState<number | null>(null)
+  const [dropTarget, setDropTarget] = useState<number | null>(null)
 
   // ---- zoom-to-annotation: modifier state and the annotation under the pointer ----
   const modRef = useRef(false)
@@ -145,6 +149,7 @@ export function Waveform() {
         wave: c.wave,
         annotations: c.anns,
         markers: st.markers,
+        bookmarks: st.bookmarks,
         hover: st.hover,
         measurement: st.measurement,
         hoverChannel: st.hover?.channel ?? null,
@@ -270,6 +275,28 @@ export function Waveform() {
     }
   }
 
+  /** Snap a sample position to the nearest visible-channel edge within 10 px when Shift is held. */
+  const snapToEdge = async (sample: number, spp: number): Promise<number> => {
+    const { channels, status } = get()
+    if (status.samples === 0) return sample
+    const visible = channels.filter((c) => c.visible)
+    const maxDist = Math.max(10 * spp, 2)
+    let best = sample
+    let bestDist = maxDist
+    const checks = await Promise.all(
+      visible.flatMap((c) => [engine.findEdge(c.index, sample, false), engine.findEdge(c.index, sample, true)])
+    )
+    for (const e of checks) {
+      if (e === null) continue
+      const d = Math.abs(e - sample)
+      if (d < bestDist) {
+        bestDist = d
+        best = e
+      }
+    }
+    return best
+  }
+
   // Pressing or releasing the modifier updates the highlight without moving the pointer.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -321,7 +348,11 @@ export function Waveform() {
     if (y < RULER_H) {
       const near = (s: number | null) => s !== null && Math.abs((s - view.start) / view.spp - x) < 8
       const marker: 'a' | 'b' = near(markers.b) ? 'b' : near(markers.a) ? 'a' : markers.a === null ? 'a' : 'b'
-      set({ markers: { ...markers, [marker]: view.start + x * view.spp } })
+      const raw = view.start + x * view.spp
+      set({ markers: { ...markers, [marker]: raw } })
+      if (e.shiftKey) {
+        snapToEdge(raw, view.spp).then((snapped) => set({ markers: { ...get().markers, [marker]: snapped } }))
+      }
       drag.current = { kind: 'marker', marker, x0: x, last: x, moved: false }
     } else {
       drag.current = { kind: 'pan', x0: x, last: x, moved: false }
@@ -338,7 +369,12 @@ export function Waveform() {
     if (dr) {
       if (Math.abs(x - dr.x0) > 3) dr.moved = true
       if (dr.kind === 'pan') panBy(dr.last - x)
-      else set({ markers: { ...get().markers, [dr.marker!]: sample } })
+      else {
+        set({ markers: { ...get().markers, [dr.marker!]: sample } })
+        if (e.shiftKey) {
+          snapToEdge(sample, view.spp).then((snapped) => set({ markers: { ...get().markers, [dr.marker!]: snapped } }))
+        }
+      }
       dr.last = x
       return
     }
@@ -359,7 +395,7 @@ export function Waveform() {
     if (row?.kind === 'decoder') {
       const sample = get().view.start + x * get().view.spp
       const index = await engine.annotationIndex(row.dec.id, row.row, sample)
-      set({ table: { decoder: row.dec.id, row: row.row, focus: index } })
+      set({ table: { ...get().table, decoder: row.dec.id, row: row.row, focus: index, mode: 'table', query: '', classFilter: 'all' } })
     }
   }
 
@@ -401,7 +437,7 @@ export function Waveform() {
         <div className="gutter-head" style={{ height: RULER_H }}>
           <span>Channels</span>
           {hidden.length > 0 && (
-            <button className="link" onClick={() => hidden.forEach((c) => updateChannel(c.index, { visible: true }))}>
+            <button className="link" onClick={showAllChannels}>
               Show {hidden.length} hidden
             </button>
           )}
@@ -409,7 +445,26 @@ export function Waveform() {
         <div style={{ height: totalH + 40, position: 'relative' }}>
           {rows.map((r) =>
             r.kind === 'channel' ? (
-              <ChannelLabel key={`c${r.ch.index}`} ch={r.ch} top={r.y} />
+              <ChannelLabel
+                key={`c${r.ch.index}`}
+                ch={r.ch}
+                top={r.y}
+                isDropTarget={dropTarget === r.ch.index && dragChannel !== r.ch.index}
+                onDragStart={() => setDragChannel(r.ch.index)}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  if (dragChannel !== null) setDropTarget(r.ch.index)
+                }}
+                onDrop={() => {
+                  if (dragChannel !== null) reorderChannels(dragChannel, r.ch.index)
+                  setDragChannel(null)
+                  setDropTarget(null)
+                }}
+                onDragEnd={() => {
+                  setDragChannel(null)
+                  setDropTarget(null)
+                }}
+              />
             ) : (
               <div key={`d${r.dec.id}:${r.row}`} className="dec-label" style={{ top: r.y, height: r.h }}>
                 <span className="dot" style={{ background: r.dec.color }} />
@@ -443,14 +498,45 @@ export function Waveform() {
   )
 }
 
-function ChannelLabel({ ch, top }: { ch: Channel; top: number }) {
+function ChannelLabel({
+  ch,
+  top,
+  isDropTarget,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd
+}: {
+  ch: Channel
+  top: number
+  isDropTarget: boolean
+  onDragStart: () => void
+  onDragOver: (e: React.DragEvent) => void
+  onDrop: () => void
+  onDragEnd: () => void
+}) {
   const [editing, setEditing] = useState(false)
   // Drawn by us rather than a native `title`, which Electron doesn't reliably show.
   const [tip, setTip] = useState<{ left: number; top?: number; bottom?: number } | null>(null)
   const hint = triggerHint(ch.trigger)
+
+  const cycleColor = (e: React.MouseEvent) => {
+    e.stopPropagation()
+    const i = PALETTE.indexOf(ch.color)
+    updateChannel(ch.index, { color: PALETTE[(i + 1) % PALETTE.length] })
+  }
+
   return (
-    <div className="ch-label" style={{ top, height: CH_H }}>
-      <span className="ch-bar" style={{ background: ch.color }} />
+    <div
+      className={`ch-label ${isDropTarget ? 'drop-target' : ''}`}
+      style={{ top, height: CH_H }}
+      draggable={!editing}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+    >
+      <span className="ch-bar clickable" style={{ background: ch.color }} onClick={cycleColor} title="Click to change color" />
       <span className="ch-index">D{ch.index}</span>
       {editing ? (
         <input
@@ -464,7 +550,7 @@ function ChannelLabel({ ch, top }: { ch: Channel; top: number }) {
           onKeyDown={(e) => (e.key === 'Enter' || e.key === 'Escape') && (e.target as HTMLInputElement).blur()}
         />
       ) : (
-        <span className="ch-name" onDoubleClick={() => setEditing(true)} title="Double-click to rename">
+        <span className="ch-name" onDoubleClick={() => setEditing(true)} title="Double-click to rename · Drag to reorder">
           {ch.name}
         </span>
       )}
@@ -542,7 +628,7 @@ function EmptyState() {
     <div className="empty">
       <div className="empty-title">{state === 'waiting' ? 'Waiting for trigger…' : 'No capture yet'}</div>
       <div className="empty-sub">
-        Press <kbd>Space</kbd> to start, or <kbd>⌘O</kbd> to open a .sr file
+        Press <kbd>Space</kbd> to start, <kbd>{MOD_SYM}O</kbd> to open a .sr or .vcd file, or <kbd>{MOD_SYM}K</kbd> for commands
       </div>
     </div>
   )

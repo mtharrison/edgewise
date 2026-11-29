@@ -2,10 +2,11 @@
 //! and decoder instances. All methods are cheap except where noted; heavy
 //! work runs on background threads.
 
+use crate::analyze::{self, Anomaly, AutoDetectResult, ChannelStats};
 use crate::capture::{Capture, Snapshot};
-use crate::decoders::{self, Annotation, DecoderConfig};
+use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, TerminalLine};
 use crate::devices::{self, sigrok};
-use crate::trigger::{pretrigger_samples, Feeder, TriggerTerm};
+use crate::trigger::{pretrigger_samples, Feeder, PulseTrigger, TriggerTerm};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -24,6 +25,8 @@ pub struct StartOptions {
     pub sample_limit: u64,
     #[serde(default)]
     pub trigger: Vec<TriggerTerm>,
+    #[serde(default)]
+    pub pulse_trigger: Option<PulseTrigger>,
     #[serde(default = "default_pre")]
     pub pretrigger: f64,
     /// Seconds kept before the trigger when `sample_limit` is 0.
@@ -61,6 +64,8 @@ pub struct Status {
     pub decode_gen: u64,
     /// Seconds kept before the trigger when the memory cap cut the pre-trigger time short.
     pub pretrigger_kept: Option<f64>,
+    /// Active non-destructive glitch filter minimum pulse width in samples (0 = off).
+    pub glitch_filter: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -91,7 +96,9 @@ pub struct Engine {
     sigrok_cli: Mutex<Option<sigrok::Cli>>,
     /// Result of the last rescan, reused by every listing.
     sigrok_devices: Mutex<Vec<sigrok::SigrokDevice>>,
+    raw_capture: Mutex<Arc<Capture>>,
     capture: Mutex<Arc<Capture>>,
+    glitch_filter_samples: AtomicU64,
     capture_id: AtomicU64,
     acq: Mutex<Option<Acquisition>>,
     status: Arc<Mutex<Status>>,
@@ -108,12 +115,15 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new() -> Engine {
+        let initial = Arc::new(Capture::new(1_000_000, 8));
         Engine {
             fw_dirs: Mutex::new(Vec::new()),
             sigrok_path: Mutex::new(None),
             sigrok_cli: Mutex::new(None),
             sigrok_devices: Mutex::new(Vec::new()),
-            capture: Mutex::new(Arc::new(Capture::new(1_000_000, 8))),
+            raw_capture: Mutex::new(initial.clone()),
+            capture: Mutex::new(initial),
+            glitch_filter_samples: AtomicU64::new(0),
             capture_id: AtomicU64::new(0),
             acq: Mutex::new(None),
             status: Arc::new(Mutex::new(Status::default())),
@@ -166,7 +176,28 @@ impl Engine {
     }
 
     fn replace_capture(&self, cap: Arc<Capture>) {
+        *self.raw_capture.lock() = cap.clone();
         *self.capture.lock() = cap;
+        self.glitch_filter_samples.store(0, Ordering::Relaxed);
+        self.capture_id.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Apply or clear a non-destructive glitch filter (min pulse width in samples; 0 = raw capture).
+    pub fn set_glitch_filter(&self, min_samples: u64) {
+        let st = self.status.lock();
+        if matches!(st.state, AcqState::Starting | AcqState::Waiting | AcqState::Running) {
+            return;
+        }
+        drop(st);
+        let raw = self.raw_capture.lock().clone();
+        let next = if min_samples <= 1 {
+            self.glitch_filter_samples.store(0, Ordering::Relaxed);
+            raw
+        } else {
+            self.glitch_filter_samples.store(min_samples, Ordering::Relaxed);
+            Arc::new(analyze::glitch_filter(&raw.snapshot(), min_samples))
+        };
+        *self.capture.lock() = next;
         self.capture_id.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -192,7 +223,15 @@ impl Engine {
                 let unit = if channels > 8 { 2 } else { 1 };
                 let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit);
                 let capped = capped && opts.sample_limit == 0;
-                let mut feeder = Feeder::new(cap, unit, opts.sample_limit, &opts.trigger, opts.pretrigger, pre_samples);
+                let mut feeder = Feeder::with_pulse(
+                    cap,
+                    unit,
+                    opts.sample_limit,
+                    &opts.trigger,
+                    opts.pulse_trigger.as_ref(),
+                    opts.pretrigger,
+                    pre_samples,
+                );
                 let mut announced = false;
                 let mut sink = |d: &[u8]| {
                     if !announced {
@@ -266,6 +305,7 @@ impl Engine {
         st.capture_id = self.capture_id.load(Ordering::Relaxed);
         st.decoding = self.decoders.lock().values().any(|d| d.busy.load(Ordering::Relaxed));
         st.decode_gen = self.decode_gen.load(Ordering::Relaxed);
+        st.glitch_filter = self.glitch_filter_samples.load(Ordering::Relaxed);
         st
     }
 
@@ -293,13 +333,82 @@ impl Engine {
 
     pub fn load(&self, path: &std::path::Path) -> Result<Vec<String>, String> {
         self.stop();
-        let (cap, names) = crate::formats::load_sr(path)?;
+        let is_vcd = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map_or(false, |e| e.eq_ignore_ascii_case("vcd"));
+        let (cap, names) = if is_vcd {
+            crate::formats::load_vcd(path)?
+        } else {
+            crate::formats::load_sr(path)?
+        };
         self.replace_capture(Arc::new(cap));
         let mut st = self.status.lock();
         st.state = AcqState::Done;
         st.message.clear();
         st.pretrigger_kept = None;
         Ok(names)
+    }
+
+    // ---- signal intelligence, stats & exports ----
+
+    pub fn channel_stats(&self, start: u64, end: u64) -> Vec<ChannelStats> {
+        analyze::channel_stats(&self.snapshot(), start, end)
+    }
+
+    pub fn auto_detect(&self) -> AutoDetectResult {
+        analyze::auto_detect(&self.snapshot())
+    }
+
+    pub fn detect_uart_baud(&self, channel: u8, invert: bool) -> Option<f64> {
+        analyze::detect_uart_baud(&self.snapshot(), channel, invert)
+    }
+
+    fn snapshot_decoder_data(&self, filter_id: Option<u32>) -> Vec<(u32, String, Vec<String>, Vec<Vec<Annotation>>)> {
+        let decs = self.decoders.lock();
+        let mut list: Vec<(u32, String, Vec<String>, Arc<RwLock<Vec<Vec<Annotation>>>>)> = decs
+            .iter()
+            .filter(|(&id, _)| filter_id.map_or(true, |want| want == id))
+            .map(|(&id, d)| {
+                (
+                    id,
+                    d.config.kind_name().to_string(),
+                    d.config.rows().into_iter().map(String::from).collect(),
+                    d.rows.clone(),
+                )
+            })
+            .collect();
+        drop(decs);
+        list.sort_by_key(|x| x.0);
+        list.into_iter().map(|(id, name, rnames, rows)| (id, name, rnames, rows.read().clone())).collect()
+    }
+
+    pub fn find_anomalies(&self, channel_names: &[String], glitch_max_samples: u64, limit: usize) -> Vec<Anomaly> {
+        let dec_data: Vec<(u32, String, Vec<Vec<Annotation>>)> = self
+            .snapshot_decoder_data(None)
+            .into_iter()
+            .map(|(id, name, _, rows)| (id, name, rows))
+            .collect();
+        analyze::find_anomalies(&self.snapshot(), &dec_data, channel_names, glitch_max_samples, limit)
+    }
+
+    pub fn diagnostic_report(&self, channel_names: &[String]) -> String {
+        let dec_data = self.snapshot_decoder_data(None);
+        let gf = self.glitch_filter_samples.load(Ordering::Relaxed);
+        analyze::diagnostic_report(&self.snapshot(), channel_names, &dec_data, gf)
+    }
+
+    pub fn export_annotations(&self, decoder_id: Option<u32>, format: &str, path: &std::path::Path) -> Result<usize, String> {
+        let snap = self.snapshot();
+        let decs: Vec<(String, Vec<String>, Vec<Vec<Annotation>>)> = self
+            .snapshot_decoder_data(decoder_id)
+            .into_iter()
+            .map(|(_, name, rnames, rows)| (name, rnames, rows))
+            .collect();
+        match format {
+            "json" => crate::formats::export_annotations_json(&decs, snap.meta.samplerate, snap.meta.trigger, path),
+            _ => crate::formats::export_annotations_csv(&decs, snap.meta.samplerate, snap.meta.trigger, path),
+        }
     }
 
     // ---- decoders ----
@@ -372,6 +481,39 @@ impl Engine {
         (r.len(), r[offset.min(end)..end].to_vec())
     }
 
+    /// Filtered & searched page through a row's annotations, preserving original indices.
+    pub fn annotation_page_filtered(
+        &self,
+        id: u32,
+        row: usize,
+        offset: usize,
+        limit: usize,
+        query: &str,
+        class_filter: &str,
+    ) -> FilteredPage {
+        let rows = match self.decoders.lock().get(&id) {
+            Some(d) => d.rows.clone(),
+            None => return FilteredPage { total: 0, total_all: 0, items: vec![] },
+        };
+        let rows = rows.read();
+        let Some(r) = rows.get(row) else {
+            return FilteredPage { total: 0, total_all: 0, items: vec![] };
+        };
+        decoders::search_page(r, offset, limit, query, class_filter)
+    }
+
+    /// Reconstruct timestamped console/terminal lines from a decoder row.
+    pub fn annotation_terminal(&self, id: u32, row: usize, max_lines: usize) -> Vec<TerminalLine> {
+        let rate = self.snapshot().meta.samplerate;
+        let rows = match self.decoders.lock().get(&id) {
+            Some(d) => d.rows.clone(),
+            None => return vec![],
+        };
+        let rows = rows.read();
+        let Some(r) = rows.get(row) else { return vec![] };
+        decoders::terminal_lines(r, rate, max_lines)
+    }
+
     /// Index of the first annotation in `row` ending at or after `sample`.
     pub fn annotation_index(&self, id: u32, row: usize, sample: u64) -> usize {
         let rows = match self.decoders.lock().get(&id) {
@@ -417,6 +559,7 @@ mod tests {
             samplerate: 4_000_000,
             sample_limit: 0,
             trigger,
+            pulse_trigger: None,
             pretrigger: 0.5,
             pretrigger_time: 0.01,
         };
@@ -436,6 +579,7 @@ mod tests {
             samplerate: 1_000_000,
             sample_limit,
             trigger: vec![],
+            pulse_trigger: None,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
         }
@@ -587,6 +731,7 @@ esac"#,
             samplerate: 1_000_000,
             sample_limit: 100_000,
             trigger: vec![],
+            pulse_trigger: None,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
         };
@@ -604,6 +749,7 @@ esac"#,
             samplerate: 1_000_000,
             sample_limit: 100_000,
             trigger,
+            pulse_trigger: None,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
         };
@@ -626,6 +772,7 @@ esac"#,
             samplerate: 1_000_000,
             sample_limit: 0,
             trigger: vec![],
+            pulse_trigger: None,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
         };

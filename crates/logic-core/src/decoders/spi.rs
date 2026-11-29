@@ -1,9 +1,9 @@
 use super::{class, fmt_value, Annotation, Format};
 use crate::capture::Snapshot;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SpiConfig {
     pub clk: u8,
