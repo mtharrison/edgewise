@@ -250,10 +250,33 @@ describe('Timing Contracts actions & store', () => {
     expect(useStore.getState().contracts.running).toBe(false)
     expect(useStore.getState().contracts.results).toEqual([res]) // unchanged from previous valid run
 
-    // Rejected RPC sets error
+    // Rejected RPC clears stale results & resultKey and sets error
     vi.mocked(engine.evaluateTimingContracts).mockRejectedValueOnce(new Error('Eval failed'))
     await runTimingContracts()
     expect(useStore.getState().contracts.error).toBe('Eval failed')
+    expect(useStore.getState().contracts.running).toBe(false)
+    expect(useStore.getState().contracts.results).toEqual([])
+    expect(useStore.getState().contracts.resultKey).toBeNull()
+  })
+
+  it('coalesces concurrent runTimingContracts calls with identical reqKey', async () => {
+    const rule = makeRule()
+    addContractRule(rule)
+    useStore.setState({
+      status: makeStatus({ state: 'done', samples: 2000, samplerate: 20_000_000, captureId: 12 })
+    })
+
+    let resolvePending!: (v: TimingContractResult[]) => void
+    vi.mocked(engine.evaluateTimingContracts).mockImplementationOnce(
+      () => new Promise<TimingContractResult[]>((resolve) => { resolvePending = resolve })
+    )
+    const res = [makeResult({ ruleId: rule.id })]
+    const p1 = runTimingContracts()
+    const p2 = runTimingContracts()
+    expect(engine.evaluateTimingContracts).toHaveBeenCalledTimes(1)
+    resolvePending(res)
+    expect(await Promise.all([p1, p2])).toEqual([res, res])
+    expect(useStore.getState().contracts.results).toEqual(res)
     expect(useStore.getState().contracts.running).toBe(false)
   })
 

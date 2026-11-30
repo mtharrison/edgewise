@@ -454,18 +454,26 @@ function Inspector() {
     }
   }, [status.captureId, status.samples, status.decodeGen])
 
+  const lastAutoDiffKeyRef = useRef<string | null>(null)
+  const lastAutoContractsKeyRef = useRef<string | null>(null)
+  const lastAutoPipelineKeyRef = useRef<string | null>(null)
+
   // Debounced Capture Diff refresh so both DiffPanel and Canvas ribbons stay fresh.
   const channelNamesKey = useMemo(() => hardwareChannelNames().join('\0'), [channels])
   useEffect(() => {
     if (!diff.reference || status.samples === 0) {
+      lastAutoDiffKeyRef.current = null
       if (diff.report && status.samples === 0) {
         set({ diff: { ...get().diff, report: null, reportKey: null, computing: false, error: null } })
       }
       return
     }
     if (isBusy(status)) return
-    if (diffInputKey() === diff.reportKey) return
+    const curKey = diffInputKey()
+    if (curKey === diff.reportKey) return
+    if (diff.error && lastAutoDiffKeyRef.current === curKey) return
     const timer = setTimeout(() => {
+      lastAutoDiffKeyRef.current = curKey
       void runCaptureDiff()
     }, 80)
     return () => clearTimeout(timer)
@@ -475,6 +483,7 @@ function Inspector() {
     diff.tolNs,
     diff.perBurstResync,
     diff.reportKey,
+    diff.error,
     status.captureId,
     status.samples,
     status.state,
@@ -502,14 +511,18 @@ function Inspector() {
   // Debounced Timing Contracts refresh when rules, scope, markers, or capture change.
   useEffect(() => {
     if (contracts.rules.length === 0 || status.samples === 0) {
+      lastAutoContractsKeyRef.current = null
       if (contracts.results.length > 0 || contracts.resultKey !== null) {
         set({ contracts: { ...get().contracts, results: [], resultKey: null, running: false, error: null } })
       }
       return
     }
     if (isBusy(status)) return
-    if (contractsInputKey() === contracts.resultKey) return
+    const curKey = contractsInputKey()
+    if (curKey === contracts.resultKey) return
+    if (contracts.error && lastAutoContractsKeyRef.current === curKey) return
     const timer = setTimeout(() => {
+      lastAutoContractsKeyRef.current = curKey
       void runTimingContracts()
     }, 80)
     return () => clearTimeout(timer)
@@ -517,6 +530,7 @@ function Inspector() {
     contracts.rules,
     contracts.scope,
     contracts.resultKey,
+    contracts.error,
     status.captureId,
     status.samples,
     status.samplerate,
@@ -530,6 +544,7 @@ function Inspector() {
   useEffect(() => {
     const spec = pipeline.specs.find((p) => p.id === pipeline.activeSpecId) ?? null
     if (!spec || status.samples === 0) {
+      lastAutoPipelineKeyRef.current = null
       if (pipeline.report || pipeline.reportKey !== null) {
         set({
           pipeline: {
@@ -545,8 +560,11 @@ function Inspector() {
       return
     }
     if (isBusy(status) || status.decoding) return
-    if (pipelineInputKey() === pipeline.reportKey) return
+    const curKey = pipelineInputKey()
+    if (curKey === pipeline.reportKey) return
+    if (pipeline.error && lastAutoPipelineKeyRef.current === curKey) return
     const timer = setTimeout(() => {
+      lastAutoPipelineKeyRef.current = curKey
       void runPipelineTrace()
     }, 80)
     return () => clearTimeout(timer)
@@ -554,6 +572,7 @@ function Inspector() {
     pipeline.specs,
     pipeline.activeSpecId,
     pipeline.reportKey,
+    pipeline.error,
     status.captureId,
     status.samples,
     status.samplerate,

@@ -72,6 +72,45 @@ export async function waitForDecodeDone(page) {
   )
 }
 
+export async function waitForContractsSettled(page, requireResult = true) {
+  await page.waitForFunction(
+    (needRes) => {
+      const p = document.querySelector('[data-testid="contracts-panel"]')
+      const btn = p?.querySelector('[data-testid="contracts-run-btn"]')
+      const st = p?.querySelector('.diff-status')?.textContent ?? ''
+      const settled = Boolean(
+        p && btn && !btn.disabled && !p.querySelector('.diff-status.stale') && !/evaluating/i.test(st)
+      )
+      if (!settled) return false
+      if (!needRes) return true
+      const badges = [...p.querySelectorAll('[data-testid="contract-status-badge"]')].map(
+        (e) => e.textContent?.trim() ?? ''
+      )
+      return Boolean(p.querySelector('[data-testid="contracts-error"]')) || badges.some((b) => b && b !== 'IDLE')
+    },
+    requireResult,
+    { timeout: 10_000 }
+  )
+}
+
+export async function waitForPipelineSettled(page, requireReport = true) {
+  await page.waitForFunction(
+    (needRep) => {
+      const p = document.querySelector('[data-testid="pipeline-panel"]')
+      const btn = p?.querySelector('[data-testid="pipeline-run-btn"]')
+      const st = p?.querySelector('.diff-status')?.textContent ?? ''
+      const settled = Boolean(
+        p && btn && !btn.disabled && !p.querySelector('.diff-status.stale') && !/tracing/i.test(st)
+      )
+      if (!settled) return false
+      if (!needRep) return true
+      return Boolean(p.querySelector('[data-testid="pipeline-hop-stats"], [data-testid="pipeline-error"]'))
+    },
+    requireReport,
+    { timeout: 10_000 }
+  )
+}
+
 export async function resetSettings(page, app) {
   await clickMenu(app, 'Capture', 'Reset Capture Settings')
   await page.waitForTimeout(250)
@@ -171,6 +210,8 @@ export async function withStubbedDialogs(app, { openPath = null, savePath = null
 }
 
 export async function openFileViaUi(page, app, filePath) {
+  const prevStatus = await callEngine(page, 'status')
+  const prevCaptureId = prevStatus?.captureId ?? -1
   return withStubbedDialogs(app, { openPath: filePath }, async () => {
     const openBtn = page.locator('button[title^="Open capture"]')
     if ((await openBtn.count()) > 0) {
@@ -178,10 +219,24 @@ export async function openFileViaUi(page, app, filePath) {
     } else {
       await clickMenu(app, 'File', 'Open…')
     }
-    await page.waitForTimeout(300)
+    await page.waitForFunction(
+      async (prevId) => {
+        const s = await window.edgewise.call('status')
+        if (!s || s.captureId === prevId || s.decoding || !(s.samples > 0)) return false
+        return !document.querySelector('.statusbar .spinner') && !document.querySelector('.empty-title')
+      },
+      prevCaptureId,
+      { timeout: 15_000 }
+    )
+    // Allow openFile() post-load UI sync (pollStatus, fit, channels, toast) and any triggered decoders to settle.
+    await page.waitForTimeout(100)
     await waitForDecodeDone(page)
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
     const st = await callEngine(page, 'status')
-    assert(st.samples > 0, `Loaded file ${filePath} (${st.samples} samples @ ${st.samplerate} Hz)`)
+    assert(
+      st.captureId !== prevCaptureId && st.samples > 0,
+      `Loaded file ${filePath} (captureId ${prevCaptureId} -> ${st.captureId}, ${st.samples} samples @ ${st.samplerate} Hz)`
+    )
     return st
   })
 }
@@ -221,15 +276,21 @@ export async function runCommandPalette(page, query, itemMatch = null) {
   await page.waitForSelector('.palette-input', { state: 'detached', timeout: 5_000 })
 }
 
-export async function sampleCanvasState(page) {
-  await page.waitForTimeout(120)
+async function readCanvasSample(page) {
   return page.evaluate(() => {
     const canvas = document.querySelector('.plot canvas')
     if (!canvas) return { width: 0, height: 0, nonBgCount: 0, hash: 0, nonBgPixels: [] }
     const w = canvas.width
     const h = canvas.height
-    const ctx = canvas.getContext('2d')
-    if (!ctx || w === 0 || h === 0) return { width: w, height: h, nonBgCount: 0, hash: 0 }
+    if (w === 0 || h === 0) return { width: w, height: h, nonBgCount: 0, hash: 0 }
+    // Read via a temporary software scratch canvas so Chromium never triggers
+    // mid-test GPU->CPU de-acceleration (which shifts 1-LSB alpha rounding) on the live canvas.
+    const tmp = document.createElement('canvas')
+    tmp.width = w
+    tmp.height = h
+    const ctx = tmp.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return { width: w, height: h, nonBgCount: 0, hash: 0 }
+    ctx.drawImage(canvas, 0, 0)
     const data = ctx.getImageData(0, 0, w, h).data
     // Background THEME.bg is #0a0b0f => (10, 11, 15).
     let nonBgCount = 0
@@ -252,6 +313,35 @@ export async function sampleCanvasState(page) {
   })
 }
 
+export async function waitForCanvasSettled(page, timeoutMs = 5_000) {
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+  const deadline = Date.now() + timeoutMs
+  let prev = await readCanvasSample(page)
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(100)
+    const cur = await readCanvasSample(page)
+    if (
+      prev.width > 0 &&
+      prev.height > 0 &&
+      prev.nonBgCount > 0 &&
+      cur.nonBgCount > 0 &&
+      cur.hash === prev.hash &&
+      cur.nonBgCount === prev.nonBgCount
+    ) {
+      return cur
+    }
+    prev = cur
+  }
+  throw new Error(
+    `FAIL: Canvas did not settle within ${timeoutMs}ms (last size=${prev.width}x${prev.height}, nonBg=${prev.nonBgCount}, hash=${prev.hash})`
+  )
+}
+
+export async function sampleCanvasState(page) {
+  await page.waitForTimeout(120)
+  return readCanvasSample(page)
+}
+
 export function assertCanvasChanged(before, after, msg) {
   assert(before.width > 0 && before.height > 0, `${msg}: canvas has non-zero size (${before.width}x${before.height})`)
   const changed = before.hash !== after.hash || before.nonBgCount !== after.nonBgCount
@@ -270,11 +360,18 @@ export async function getViewWindowSignature(page) {
     const canvas = document.querySelector('.plot canvas')
     const w = canvas?.width ?? 0
     const h = canvas?.height ?? 0
-    const ctx = canvas?.getContext('2d')
     let hash = 0
-    if (ctx && w > 0 && h > 0) {
-      const d = ctx.getImageData(0, 0, w, Math.min(h, 40)).data
-      for (let i = 0; i < d.length; i += 4) hash = ((hash << 5) - hash + d[i] + d[i + 1] + d[i + 2]) | 0
+    if (canvas && w > 0 && h > 0) {
+      const sh = Math.min(h, 40)
+      const tmp = document.createElement('canvas')
+      tmp.width = w
+      tmp.height = sh
+      const ctx = tmp.getContext('2d', { willReadFrequently: true })
+      if (ctx) {
+        ctx.drawImage(canvas, 0, 0, w, sh, 0, 0, w, sh)
+        const d = ctx.getImageData(0, 0, w, sh).data
+        for (let i = 0; i < d.length; i += 4) hash = ((hash << 5) - hash + d[i] + d[i + 1] + d[i + 2]) | 0
+      }
     }
     return { perDiv, rulerHash: hash }
   })

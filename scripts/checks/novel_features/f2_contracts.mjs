@@ -3,8 +3,10 @@ import {
   assertCanvasChanged,
   assertClose,
   callEngine,
+  clearAllDecoders,
   findContractViolationRow,
   getChannelNames,
+  getPerDivText,
   normEnum,
   openFileViaUi,
   openInspectorTab,
@@ -13,6 +15,8 @@ import {
   runCommandPalette,
   sampleCanvasState,
   selectDemoAndCapture,
+  waitForCanvasSettled,
+  waitForContractsSettled,
   waitForDecodeDone,
   withStubbedDialogs
 } from './helpers.mjs'
@@ -69,12 +73,15 @@ async function resolveContractEnums(page, sampleRule = null) {
 }
 
 async function addAndEvaluateCustomContractInUi(sec, { name, sourceCh, targetCh, minNs, maxNs }) {
+  const page = sec.page()
   const addBtn = sec
-    .locator('[data-testid="contract-add-btn"], button', { hasText: /add|\+\s*rule|new\s*rule|custom/i })
+    .locator('[data-testid="contracts-add-btn"], [data-testid="contract-add-btn"], button', {
+      hasText: /add|\+\s*rule|new\s*rule|custom/i
+    })
     .first()
   if ((await addBtn.count()) > 0 && (await sec.locator('input[type="number"]').count()) < 2) {
     await addBtn.click()
-    await sec.page().waitForTimeout(150)
+    await sec.locator('[data-testid="contracts-rule-form"]').waitFor({ state: 'visible', timeout: 5_000 })
   }
 
   const nameInput = sec.locator('[data-testid="contract-name-input"], input[type="text"], input[placeholder*="name" i]').first()
@@ -112,13 +119,16 @@ async function addAndEvaluateCustomContractInUi(sec, { name, sourceCh, targetCh,
     .first()
   if ((await saveBtn.count()) > 0) {
     await saveBtn.click()
-    await sec.page().waitForTimeout(150)
+    await page.waitForSelector('[data-testid="contracts-rule-form"]', { state: 'detached', timeout: 5_000 }).catch(() => {})
+    await sec.locator('[data-testid="contract-card"]').first().waitFor({ state: 'visible', timeout: 5_000 })
   }
 
-  const evalBtn = sec.locator('[data-testid="contract-eval-btn"], button', { hasText: /eval|run|check/i }).first()
+  const evalBtn = sec
+    .locator('[data-testid="contracts-run-btn"], [data-testid="contract-eval-btn"], button', { hasText: /eval|run|check/i })
+    .first()
   assert((await evalBtn.count()) > 0, 'ContractsPanel has Evaluate/Run button')
   await evalBtn.click()
-  await sec.page().waitForTimeout(250)
+  await waitForContractsSettled(page, true)
   return evalBtn
 }
 
@@ -134,10 +144,13 @@ export async function runF2ContractsTests({ page, app, shot, fixtures }) {
   await runAutoDetectAndAddAll(page)
 
   const contractsSec = await openInspectorTab(page, 'Contracts')
-  const suggestBtn = contractsSec.locator('[data-testid="contract-suggest-btn"], button', { hasText: /suggest|auto/i }).first()
+  const suggestBtn = contractsSec
+    .locator('[data-testid="contracts-suggest-btn"], [data-testid="contract-suggest-btn"], button', { hasText: /suggest|auto/i })
+    .first()
   assert((await suggestBtn.count()) > 0, 'F2-T1-1a: Contracts tab exposes Auto-Suggest button')
   await suggestBtn.click()
-  await page.waitForTimeout(250)
+  await contractsSec.locator('[data-testid="contract-card"]').first().waitFor({ state: 'visible', timeout: 5_000 })
+  await waitForContractsSettled(page, false)
 
   const suggested = await callEngine(page, 'suggestTimingContracts')
   assert(Array.isArray(suggested) && suggested.length >= 2, `F2-T1-1b: suggestTimingContracts returned ${suggested?.length} rules`)
@@ -381,14 +394,30 @@ export async function runF2ContractsTests({ page, app, shot, fixtures }) {
   assert(Array.isArray(emptySuggest) && emptySuggest.length === 0, 'F2-T2-6: suggestTimingContracts on empty capture returns []')
 
   await selectDemoAndCapture(page, '0.1')
-  // Add only UART decoder
-  await page.locator('.section', { hasText: 'Analyzers' }).locator('.pill', { hasText: 'UART' }).click()
+  await clearAllDecoders(page)
+  const analyzersSec = page.locator('.section', { hasText: 'Analyzers' })
+  // Verify UART-only auto-suggests its start-data-low rule (contracts.rs:916-936)
+  await analyzersSec.locator('.pill', { hasText: 'UART' }).click()
   await waitForDecodeDone(page)
   const uartOnlySuggest = await callEngine(page, 'suggestTimingContracts')
   assert(
-    Array.isArray(uartOnlySuggest) && uartOnlySuggest.length === 0,
-    `F2-T2-7: suggestTimingContracts with only UART decoder returns [] (got ${uartOnlySuggest?.length})`
+    Array.isArray(uartOnlySuggest) &&
+      uartOnlySuggest.length === 1 &&
+      /^uart-.*-start-data-low$/.test(uartOnlySuggest[0]?.id ?? ''),
+    `F2-T2-7a: suggestTimingContracts with only UART decoder returns 1 uart-*-start-data-low rule (got ${uartOnlySuggest?.map((r) => r.id).join(', ')})`
   )
+
+  // Remove UART and add an unsupported decoder (PWM via More popover) -> returns []
+  await clearAllDecoders(page)
+  await analyzersSec.locator('.pill', { hasText: 'More' }).click()
+  await page.locator('.popover.analyzer-menu .analyzer-opt', { hasText: 'PWM' }).click()
+  await waitForDecodeDone(page)
+  const pwmOnlySuggest = await callEngine(page, 'suggestTimingContracts')
+  assert(
+    Array.isArray(pwmOnlySuggest) && pwmOnlySuggest.length === 0,
+    `F2-T2-7: suggestTimingContracts with unsupported PWM-only decoder returns [] (got ${pwmOnlySuggest?.length})`
+  )
+  await clearAllDecoders(page)
 
   // Demo with all 4 decoders -> unique IDs
   await runAutoDetectAndAddAll(page)
@@ -438,9 +467,10 @@ export async function runF2ContractsTests({ page, app, shot, fixtures }) {
   await openInspectorTab(page, 'Contracts')
   await runAutoDetectAndAddAll(page)
   await suggestBtn.click()
-  await page.waitForTimeout(200)
+  await contractsSec.locator('[data-testid="contract-card"]').first().waitFor({ state: 'visible', timeout: 5_000 })
+  await waitForContractsSettled(page, false)
   await evalBtn.click()
-  await page.waitForTimeout(200)
+  await waitForContractsSettled(page, true)
   assert(
     /500\s*ns|quantiz|resolution|±/i.test(await contractsSec.innerText()),
     'F2-T2-18: ContractsPanel UI displays quantization guardrail warning on 2 MHz capture'
@@ -466,14 +496,32 @@ export async function runF2ContractsTests({ page, app, shot, fixtures }) {
     minNs: 100,
     maxNs: 500
   })
-  await page.keyboard.press('+')
-  await page.keyboard.press('+')
-  await page.waitForTimeout(150)
+  const prevPerDivZoom = await getPerDivText(page)
+  assert(Boolean(prevPerDivZoom), 'F2-T2-20pre: StatusBar reports initial / div zoom text before zooming')
+  const plotBoxZoom = await page.locator('.plot').boundingBox().catch(() => null)
+  if (plotBoxZoom && typeof page.mouse?.move === 'function') {
+    await page.mouse.move(plotBoxZoom.x + plotBoxZoom.width / 2, plotBoxZoom.y + plotBoxZoom.height / 2)
+  }
+  await page.evaluate(() => document.activeElement?.blur?.())
+  const zoomFocusClean = await page.evaluate(() => !document.activeElement?.closest?.('input, select, textarea'))
+  assert(zoomFocusClean, 'F2-T2-20pre2: Active element is not an input/select/textarea before zoom shortcut')
+  await page.keyboard.press('=')
+  await page.keyboard.press('=')
+  await page.waitForFunction(
+    (prev) => {
+      const cur = [...document.querySelectorAll('.statusbar .mono')].find((e) => e.textContent?.endsWith('/ div'))?.textContent ?? ''
+      return Boolean(cur) && cur !== prev
+    },
+    prevPerDivZoom,
+    { timeout: 5_000 }
+  )
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+  await waitForCanvasSettled(page)
   const violZoom = await findContractViolationRow(contractsSec)
   assert((await violZoom.count()) > 0, 'F2-T2-20a: ContractsPanel renders clickable violation row when zoomed in')
   const b0 = await sampleCanvasState(page)
   await violZoom.click()
-  await page.waitForTimeout(450)
+  await page.waitForTimeout(550)
   const b1 = await sampleCanvasState(page)
   assertCanvasChanged(b0, b1, 'F2-T2-20: Clicking violation from zoomed-in view glides and paints bracket')
 
@@ -486,9 +534,10 @@ export async function runF2ContractsTests({ page, app, shot, fixtures }) {
   await runAutoDetectAndAddAll(page)
   await openInspectorTab(page, 'Contracts')
   await suggestBtn.click()
-  await page.waitForTimeout(200)
+  await contractsSec.locator('[data-testid="contract-card"]').first().waitFor({ state: 'visible', timeout: 5_000 })
+  await waitForContractsSettled(page, false)
   await evalBtn.click()
-  await page.waitForTimeout(250)
+  await waitForContractsSettled(page, true)
   const demoPanelText = await contractsSec.innerText()
   assert(/pass|fail|pair|min|med|p95/i.test(demoPanelText), 'F2-T3-Pair1: Auto-Detect + Suggest + Evaluate renders full stats in UI')
 
@@ -503,9 +552,10 @@ export async function runF2ContractsTests({ page, app, shot, fixtures }) {
   await runAutoDetectAndAddAll(page)
   await runCommandPalette(page, 'Timing Contracts', /timing contract/i)
   await suggestBtn.click()
-  await page.waitForTimeout(150)
+  await contractsSec.locator('[data-testid="contract-card"]').first().waitFor({ state: 'visible', timeout: 5_000 })
+  await waitForContractsSettled(page, false)
   await evalBtn.click()
-  await page.waitForTimeout(200)
+  await waitForContractsSettled(page, true)
   assert(/quantiz|500\s*ns|±/i.test(await contractsSec.innerText()), 'F2-T3-Pair3: Command Palette + Coarse 2 MHz Quantization Warning visible')
 
   // Pair 4: EdgeKind::Any + Windowed [0..2500] evaluation + 16-bin Histogram

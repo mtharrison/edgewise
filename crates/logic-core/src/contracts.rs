@@ -449,7 +449,9 @@ fn evaluate_one(
                     continue;
                 };
                 if let Some(next_src) = find_next_edge(snap, e, src_mask, rule.source_edge) {
-                    if next_src < d || (rule.source_ch != rule.target_ch && next_src == d) {
+                    if qual_ok(snap.get(next_src))
+                        && (next_src < d || (rule.source_ch != rule.target_ch && next_src == d))
+                    {
                         unpaired += 1;
                         push_violation(
                             TimingViolation {
@@ -1477,5 +1479,44 @@ mod tests {
         assert_eq!(res_win.total_pairs, 4);
         assert_eq!(res_win.unpaired, 0);
         assert_eq!(res_win.min_ns, Some(40.0));
+    }
+
+    #[test]
+    fn next_qualifier_deassert_at_target_with_simultaneous_source_edge_pairs_cleanly() {
+        // 100 MHz -> 10 ns/sample.
+        // ch0 = MOSI, ch1 = CLK, ch2 = CS (active low).
+        // CS=0 on [4..15), MOSI=1 on [5..15) (rises at 5, falls at 15), CLK=1 on [15..20) (rises at 15).
+        // When CS deasserts at exact target sample d=15 and MOSI also transitions at 15 (next_src == d),
+        // the unqualified transition at 15 must NOT preempt sample 5 as Unpaired.
+        let mut s = vec![0b100u16; 24]; // CS=1, CLK=0, MOSI=0
+        for i in 4..15 {
+            s[i] &= !0b100; // CS=0 on [4..15)
+        }
+        for i in 5..15 {
+            s[i] |= 0b001; // MOSI=1 on [5..15)
+        }
+        for i in 15..20 {
+            s[i] |= 0b010; // CLK=1 on [15..20)
+        }
+        let snap = snap_from(100_000_000, &s, 8);
+
+        let mut r = base_rule("spi-mosi-cs-deassert-at-d");
+        r.source_ch = 0;
+        r.source_edge = EdgeKind::Any;
+        r.target_ch = 1;
+        r.target_edge = EdgeKind::Rising;
+        r.search = TargetSearch::Next;
+        r.qualifier_ch = Some(2);
+        r.qualifier_high = false;
+        r.min_ns = Some(20.0);
+        r.max_ns = Some(500.0);
+
+        let res = &evaluate_timing_contracts(&snap, &[r], None, None)[0];
+        assert_eq!(res.total_pairs, 1);
+        assert_eq!(res.passed, 1);
+        assert_eq!(res.failed, 0);
+        assert_eq!(res.unpaired, 0);
+        assert_eq!(res.min_ns, Some(100.0));
+        assert!(res.violations.is_empty());
     }
 }
