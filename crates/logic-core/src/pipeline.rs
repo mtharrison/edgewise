@@ -129,6 +129,7 @@ pub struct CausalEvent {
     pub row_key: RowKey,
     pub start_sample: u64,
     pub end_sample: u64,
+    pub anchor_sample: u64,
     pub summary: String,
     pub delta_from_prev_us: Option<f64>,
 }
@@ -314,7 +315,8 @@ fn reconstruct_burst_text(cfg: &DecoderConfig, items: &[(usize, &Annotation)]) -
         };
     }
 
-    let primary: Vec<&Annotation> = if items.iter().any(|(r, _)| *r == 0) {
+    let has_primary_row = items.iter().any(|(r, _)| *r == 0);
+    let primary: Vec<&Annotation> = if has_primary_row {
         items.iter().filter(|(r, _)| *r == 0).map(|(_, a)| *a).collect()
     } else {
         items.iter().map(|(_, a)| *a).collect()
@@ -350,16 +352,18 @@ fn reconstruct_burst_text(cfg: &DecoderConfig, items: &[(usize, &Annotation)]) -
             .join(" ")
     };
 
-    let extras: Vec<&str> = items
-        .iter()
-        .filter(|(r, a)| *r > 0 && (a.class == class::WARN || a.class == class::ERROR))
-        .map(|(_, a)| a.text.as_str())
-        .collect();
-    if !extras.is_empty() {
-        if !base.is_empty() {
-            base.push(' ');
+    if has_primary_row {
+        let extras: Vec<&str> = items
+            .iter()
+            .filter(|(r, a)| *r > 0 && (a.class == class::WARN || a.class == class::ERROR))
+            .map(|(_, a)| a.text.as_str())
+            .collect();
+        if !extras.is_empty() {
+            if !base.is_empty() {
+                base.push(' ');
+            }
+            base.push_str(&extras.join(" "));
         }
-        base.push_str(&extras.join(" "));
     }
     base
 }
@@ -616,7 +620,10 @@ fn extract_decoder_events(
                         .find(|(_, a)| a.text.to_ascii_lowercase().contains(q))
                         .map_or(0, |(r, _)| *r)
                 } else {
-                    grp.first().map_or(0, |(r, _)| *r)
+                    grp.iter()
+                        .find(|(r, _)| *r == 0)
+                        .or_else(|| grp.first())
+                        .map_or(0, |(r, _)| *r)
                 }
             });
             events.push(StageEvent {
@@ -641,10 +648,9 @@ fn extract_decoder_events(
         Some(r) => vec![r],
         None => {
             if class_filter.is_none() && needle.is_none() {
-                if rows.is_empty() {
-                    vec![]
-                } else {
-                    vec![0]
+                match rows.iter().position(|r| !r.is_empty()) {
+                    Some(first_non_empty) => vec![first_non_empty],
+                    None => vec![],
                 }
             } else {
                 (0..rows.len()).collect()
@@ -774,6 +780,7 @@ fn extract_pwm_shift_events(
         );
         5.0
     };
+    let eps = (min_delta * 1e-6).min(1e-9);
     let Some(row0) = rows.first() else {
         return Vec::new();
     };
@@ -796,7 +803,7 @@ fn extract_pwm_shift_events(
             }
             Some(prev) => {
                 let delta = duty - prev;
-                if delta.abs() >= min_delta {
+                if delta.abs() + eps >= min_delta {
                     events.push(StageEvent {
                         row_key: RowKey::Decoder { decoder_id, row: 0 },
                         start_sample: a.start,
@@ -821,6 +828,36 @@ fn source_anchor(kind: &StageKind, ev: &StageEvent) -> u64 {
         StageKind::PwmDutyShift { .. } => ev.start_sample,
         _ => ev.end_sample,
     }
+}
+
+fn build_next_by_anchor(events: &[StageEvent], kind: &StageKind) -> Option<Vec<Option<usize>>> {
+    if events.len() < 2 {
+        return None;
+    }
+    let mut monotonic = true;
+    let mut prev_a = source_anchor(kind, &events[0]);
+    for ev in &events[1..] {
+        let a = source_anchor(kind, ev);
+        if a < prev_a {
+            monotonic = false;
+            break;
+        }
+        prev_a = a;
+    }
+    if monotonic {
+        return None;
+    }
+    let mut order: Vec<(u64, usize)> = events
+        .iter()
+        .enumerate()
+        .map(|(i, ev)| (source_anchor(kind, ev), i))
+        .collect();
+    order.sort_unstable();
+    let mut next_map = vec![None; events.len()];
+    for pair in order.windows(2) {
+        next_map[pair[0].1] = Some(pair[1].1);
+    }
+    Some(next_map)
 }
 
 #[inline]
@@ -984,15 +1021,17 @@ pub fn trace_pipeline(
             let mut cursors = vec![0usize; num_stages];
             for (trace_id, e0) in stage_events[0].iter().enumerate() {
                 let mut events = Vec::with_capacity(num_stages);
+                let anchor0 = source_anchor(&spec.stages[0].kind, e0);
                 events.push(CausalEvent {
                     stage_index: 0,
                     row_key: e0.row_key.clone(),
                     start_sample: e0.start_sample,
                     end_sample: e0.end_sample,
+                    anchor_sample: anchor0,
                     summary: e0.summary.clone(),
                     delta_from_prev_us: None,
                 });
-                let mut prev_anchor = source_anchor(&spec.stages[0].kind, e0);
+                let mut prev_anchor = anchor0;
                 let mut total_us = 0.0f64;
                 let mut status = TraceStatus::Complete;
                 let mut stalled_at_hop = None;
@@ -1030,15 +1069,17 @@ pub fn trace_pipeline(
                             cursors[k + 1] += 1;
                             hop_latencies[k].push(dt_us);
                             total_us += dt_us;
+                            let cand_anchor = source_anchor(&spec.stages[k + 1].kind, cand);
                             events.push(CausalEvent {
                                 stage_index: k + 1,
                                 row_key: cand.row_key.clone(),
                                 start_sample: cand.start_sample,
                                 end_sample: cand.end_sample,
+                                anchor_sample: cand_anchor,
                                 summary: cand.summary.clone(),
                                 delta_from_prev_us: Some(dt_us),
                             });
-                            prev_anchor = source_anchor(&spec.stages[k + 1].kind, cand);
+                            prev_anchor = cand_anchor;
                             continue;
                         }
                     }
@@ -1074,17 +1115,22 @@ pub fn trace_pipeline(
             }
         }
         MatchPolicy::NearestPreceding => {
+            let next_by_anchor: Vec<Option<Vec<Option<usize>>>> = (0..num_hops)
+                .map(|k| build_next_by_anchor(&stage_events[k], &spec.stages[k].kind))
+                .collect();
             for (trace_id, e0) in stage_events[0].iter().enumerate() {
                 let mut events = Vec::with_capacity(num_stages);
+                let anchor0 = source_anchor(&spec.stages[0].kind, e0);
                 events.push(CausalEvent {
                     stage_index: 0,
                     row_key: e0.row_key.clone(),
                     start_sample: e0.start_sample,
                     end_sample: e0.end_sample,
+                    anchor_sample: anchor0,
                     summary: e0.summary.clone(),
                     delta_from_prev_us: None,
                 });
-                let mut prev_anchor = source_anchor(&spec.stages[0].kind, e0);
+                let mut prev_anchor = anchor0;
                 let mut prev_stage_idx = trace_id;
                 let mut total_us = 0.0f64;
                 let mut status = TraceStatus::Complete;
@@ -1111,26 +1157,35 @@ pub fn trace_pipeline(
                     });
 
                     let mut matched = false;
+                    let mut was_preempted = false;
                     if let Some(cand) = cands.get(j) {
                         let dt_us = samples_to_us(cand.start_sample - prev_anchor, rate);
                         if dt_us <= hw.max_us {
-                            let preempted = stage_events[k].get(prev_stage_idx + 1).is_some_and(|newer| {
+                            let next_ev = match &next_by_anchor[k] {
+                                Some(map) => map[prev_stage_idx].and_then(|ni| stage_events[k].get(ni)),
+                                None => stage_events[k].get(prev_stage_idx + 1),
+                            };
+                            let preempted = next_ev.is_some_and(|newer| {
                                 let newer_anchor = source_anchor(&spec.stages[k].kind, newer);
                                 newer_anchor <= cand.start_sample
                                     && samples_to_us(cand.start_sample - newer_anchor, rate) >= hw.min_us
                             });
-                            if !preempted {
+                            if preempted {
+                                was_preempted = true;
+                            } else {
                                 hop_latencies[k].push(dt_us);
                                 total_us += dt_us;
+                                let cand_anchor = source_anchor(&spec.stages[k + 1].kind, cand);
                                 events.push(CausalEvent {
                                     stage_index: k + 1,
                                     row_key: cand.row_key.clone(),
                                     start_sample: cand.start_sample,
                                     end_sample: cand.end_sample,
+                                    anchor_sample: cand_anchor,
                                     summary: cand.summary.clone(),
                                     delta_from_prev_us: Some(dt_us),
                                 });
-                                prev_anchor = source_anchor(&spec.stages[k + 1].kind, cand);
+                                prev_anchor = cand_anchor;
                                 prev_stage_idx = j;
                                 matched = true;
                             }
@@ -1138,17 +1193,24 @@ pub fn trace_pipeline(
                     }
 
                     if !matched {
-                        let (st, sh) = classify_miss(
-                            prev_anchor,
-                            k,
-                            *hw,
-                            &mut stalled_count,
-                            &mut clipped_count,
-                            &mut hop_stalled,
-                            &mut hop_clipped,
-                        );
-                        status = st;
-                        stalled_at_hop = sh;
+                        if was_preempted {
+                            stalled_count += 1;
+                            hop_stalled[k] += 1;
+                            status = TraceStatus::Stalled;
+                            stalled_at_hop = Some(k);
+                        } else {
+                            let (st, sh) = classify_miss(
+                                prev_anchor,
+                                k,
+                                *hw,
+                                &mut stalled_count,
+                                &mut clipped_count,
+                                &mut hop_stalled,
+                                &mut hop_clipped,
+                            );
+                            status = st;
+                            stalled_at_hop = sh;
+                        }
                         break;
                     }
                 }
@@ -1597,7 +1659,7 @@ pub fn suggest_pipelines(
                             label: format!("{} #{dec_id}", dec_cfg.kind_name()),
                             kind: StageKind::Decoder {
                                 decoder_id: *dec_id,
-                                row: Some(0),
+                                row: None,
                                 class_filter: None,
                                 text_contains: None,
                                 group_gap_us: Some(200.0),
@@ -1666,7 +1728,10 @@ mod tests {
     use super::*;
     use crate::capture::Capture;
     use crate::decoders::testutil::Builder;
-    use crate::decoders::{Format, I2cConfig, PwmConfig, SpiConfig, UartConfig};
+    use crate::decoders::{
+        can, CanConfig, ClkEdge, Format, I2cConfig, I2sConfig, I2sVariant, OneWireConfig,
+        ParallelConfig, PwmConfig, SpiConfig, UartConfig, Ws2812Config,
+    };
     use crate::devices::demo;
     use std::sync::atomic::AtomicBool;
 
@@ -2148,5 +2213,553 @@ mod tests {
         let rep_spi = trace_pipeline(&snap, &dec_data, spi_cs);
         assert_eq!(rep_spi.complete_count, 2, "expected 2 complete SPI CS frames on Demo: {rep_spi:?}");
         assert_eq!(rep_spi.stalled_count, 0);
+    }
+
+    #[test]
+    fn nearest_preceding_preempted_near_capture_end_is_stalled() {
+        // 1 MHz (1 sample = 1 us), len = 200.
+        // D0 rising at 100 and 150; D1 rising at 180; max_delay_us = 120.
+        // Under NearestPreceding, D0@100 is preempted by D0@150 (since 180 - 150 = 30 >= 0).
+        // Even though hi - 100 = 100 < 120, D0@100 MUST be Stalled (not Clipped) because it was preempted.
+        let snap = make_snap_with_edges(1_000_000, 200, &[(0, &[100, 110, 150, 160]), (1, &[180, 190])]);
+        let spec = PipelineSpec {
+            id: "np-preempt-end".into(),
+            name: "NP Preempt Near End".into(),
+            stages: vec![
+                gpio_stage("s0", 0, EdgeKind::Rising, 0.0, 0.0),
+                gpio_stage("s1", 1, EdgeKind::Rising, 0.0, 120.0),
+            ],
+            match_policy: MatchPolicy::NearestPreceding,
+            start_sample: None,
+            end_sample: None,
+        };
+        let rep = trace_pipeline(&snap, &[], &spec);
+        assert_eq!(rep.complete_count, 1);
+        assert_eq!(rep.stalled_count, 1);
+        assert_eq!(rep.clipped_count, 0);
+        assert_eq!(rep.traces[0].status, TraceStatus::Stalled);
+        assert_eq!(rep.traces[0].stalled_at_hop, Some(0));
+        assert_eq!(rep.traces[1].status, TraceStatus::Complete);
+        assert_eq!(rep.hop_stats[0].stalled_here, 1);
+        assert_eq!(rep.hop_stats[0].clipped_here, 0);
+
+        // Contrast: when no D1 candidate exists, D0@150 (hi - 150 = 50 < 120) is Clipped.
+        let snap_no_d1 = make_snap_with_edges(1_000_000, 200, &[(0, &[150, 160])]);
+        let rep_clip = trace_pipeline(&snap_no_d1, &[], &spec);
+        assert_eq!((rep_clip.complete_count, rep_clip.stalled_count, rep_clip.clipped_count), (0, 0, 1));
+        assert_eq!(rep_clip.traces[0].status, TraceStatus::Clipped);
+    }
+
+    #[test]
+    fn nearest_preceding_overlapping_non_monotonic_end_samples() {
+        // 1 MHz (1 sample = 1 us).
+        // Multi-row decoder (CAN) emits overlapping annotations sorted by (start, row):
+        //   idx 0: row 0 [100..500] -> source_anchor = 500
+        //   idx 1: row 1 [110..200] -> source_anchor = 200 (< 500!)
+        // Followed by D1 rising at 550 (max_delay_us = 400).
+        // With build_next_by_anchor, idx 0 (anchor 500) is NOT falsely preempted by idx 1 (anchor 200).
+        let snap = make_snap_with_edges(1_000_000, 700, &[(1, &[550, 560])]);
+        let decs = vec![(
+            1,
+            DecoderConfig::Can(CanConfig::default()),
+            vec![
+                vec![Annotation {
+                    start: 100,
+                    end: 500,
+                    row: 0,
+                    class: class::DATA,
+                    text: "0x123 [1] AA".into(),
+                }],
+                vec![Annotation {
+                    start: 110,
+                    end: 200,
+                    row: 1,
+                    class: class::DATA,
+                    text: "ID 0x123".into(),
+                }],
+                vec![],
+            ],
+        )];
+        let spec = PipelineSpec {
+            id: "np-non-mono".into(),
+            name: "Non-monotonic end samples".into(),
+            stages: vec![
+                PipelineStage {
+                    id: "s0".into(),
+                    label: "CAN".into(),
+                    kind: StageKind::Decoder {
+                        decoder_id: 1,
+                        row: None,
+                        class_filter: Some(class::DATA),
+                        text_contains: None,
+                        group_gap_us: None,
+                    },
+                    min_delay_us: 0.0,
+                    max_delay_us: 0.0,
+                },
+                gpio_stage("s1", 1, EdgeKind::Rising, 0.0, 400.0),
+            ],
+            match_policy: MatchPolicy::NearestPreceding,
+            start_sample: None,
+            end_sample: None,
+        };
+        let rep = trace_pipeline(&snap, &decs, &spec);
+        assert_eq!(rep.complete_count, 1);
+        assert_eq!(rep.stalled_count, 1);
+        assert_eq!(rep.traces[0].status, TraceStatus::Complete);
+        assert_eq!(rep.traces[0].events[0].anchor_sample, 500);
+        assert_eq!(rep.traces[0].events[1].anchor_sample, 550);
+        assert_eq!(rep.traces[0].total_us, 50.0);
+        assert_eq!(rep.traces[1].status, TraceStatus::Stalled);
+    }
+
+    #[test]
+    fn pwm_duty_shift_ieee754_exact_boundary() {
+        // 10 MHz: 1000 samples/cycle => 32/1000 = 3.2%, 82/1000 = 8.2%.
+        // In IEEE-754: (8.2_f64 - 3.2_f64).abs() == 4.999999999999999 < 5.0!
+        let mut b = Builder::new(0);
+        for high in [32usize, 82usize] {
+            b.set(0, true);
+            b.hold(high - 1);
+            b.set(0, false);
+            b.hold(1000 - high - 1);
+        }
+        b.set(0, true);
+        b.hold(20);
+        // D1 rising edge 10 us after the shifted PWM cycle start (sample 1000 -> 1100 at 10 MHz)
+        b.set(1, true);
+        b.hold(50);
+        b.set(1, false);
+        let snap = b.snap(10_000_000);
+
+        let cfg = DecoderConfig::Pwm(PwmConfig::default());
+        let rows = cfg.decode(&snap, &AtomicBool::new(false));
+        let decs = vec![(1, cfg, rows)];
+
+        let mut warn = Vec::new();
+        let mut trunc = false;
+        let shifts = extract_pwm_shift_events(1, 5.0, &decs, 0, snap.len, &mut warn, &mut trunc);
+        assert_eq!(shifts.len(), 1, "expected 3.2% -> 8.2% to pass min_delta_pct=5.0");
+        assert!(warn.is_empty());
+
+        // Also verify trace_pipeline populates anchor_sample == start_sample for PwmDutyShift.
+        let spec = PipelineSpec {
+            id: "pwm-anchor".into(),
+            name: "PWM Anchor".into(),
+            stages: vec![
+                PipelineStage {
+                    id: "s0".into(),
+                    label: "PWM".into(),
+                    kind: StageKind::PwmDutyShift {
+                        decoder_id: 1,
+                        min_delta_pct: 5.0,
+                    },
+                    min_delay_us: 0.0,
+                    max_delay_us: 0.0,
+                },
+                gpio_stage("s1", 1, EdgeKind::Rising, 0.0, 200.0),
+            ],
+            match_policy: MatchPolicy::StrictFifo,
+            start_sample: None,
+            end_sample: None,
+        };
+        let rep = trace_pipeline(&snap, &decs, &spec);
+        assert_eq!(rep.complete_count, 1);
+        let pwm_ev = &rep.traces[0].events[0];
+        assert_eq!(pwm_ev.anchor_sample, pwm_ev.start_sample);
+        assert!(pwm_ev.end_sample > pwm_ev.start_sample);
+
+        // Edge cases: constant 50.0% -> 50.0% with min_delta_pct = 0.0 vs 1e-10, and invalid negative/NaN.
+        let mut b_const = Builder::new(0);
+        for _ in 0..2 {
+            b_const.set(0, true);
+            b_const.hold(49);
+            b_const.set(0, false);
+            b_const.hold(49);
+        }
+        b_const.set(0, true);
+        b_const.hold(5);
+        let snap_const = b_const.snap(1_000_000);
+        let cfg_const = DecoderConfig::Pwm(PwmConfig::default());
+        let decs_const = vec![(1, cfg_const.clone(), cfg_const.decode(&snap_const, &AtomicBool::new(false)))];
+
+        let mut w0 = Vec::new();
+        assert_eq!(
+            extract_pwm_shift_events(1, 0.0, &decs_const, 0, snap_const.len, &mut w0, &mut trunc).len(),
+            1
+        );
+        assert_eq!(
+            extract_pwm_shift_events(1, 1e-10, &decs_const, 0, snap_const.len, &mut w0, &mut trunc).len(),
+            0
+        );
+
+        let mut w_neg = Vec::new();
+        assert_eq!(
+            extract_pwm_shift_events(1, -1.0, &decs, 0, snap.len, &mut w_neg, &mut trunc).len(),
+            1
+        );
+        assert!(!w_neg.is_empty());
+
+        let mut w_nan = Vec::new();
+        assert_eq!(
+            extract_pwm_shift_events(1, f64::NAN, &decs, 0, snap.len, &mut w_nan, &mut trunc).len(),
+            1
+        );
+        assert!(!w_nan.is_empty());
+    }
+
+    #[test]
+    fn miso_only_spi_ungrouped_and_suggest_pipelines() {
+        // clk=0, mosi=None, miso=Some(2), cs=None. Send 0xAB (1010_1011) MSB first on D2.
+        let mut b = Builder::new(0);
+        b.hold(10);
+        let byte = 0xABu8;
+        for i in (0..8).rev() {
+            b.set(0, false);
+            b.set(2, (byte >> i) & 1 == 1);
+            b.hold(4);
+            b.set(0, true);
+            b.hold(4);
+        }
+        b.set(0, false);
+        b.hold(10);
+        // Trigger a subsequent GPIO edge on D3 so preset-decoder-gpio completes.
+        b.set(3, true);
+        b.hold(10);
+        b.set(3, false);
+        b.hold(10);
+
+        let snap = b.snap(1_000_000);
+        let spi_cfg = DecoderConfig::Spi(SpiConfig {
+            clk: 0,
+            mosi: None,
+            miso: Some(2),
+            cs: None,
+            ..Default::default()
+        });
+        let rows = spi_cfg.decode(&snap, &AtomicBool::new(false));
+        assert!(rows[0].is_empty(), "MOSI row 0 should be empty");
+        assert_eq!(rows[1].len(), 1, "MISO row 1 should have 1 byte");
+
+        let decs = vec![(1, spi_cfg.clone(), rows)];
+        let mut warn = Vec::new();
+        let mut trunc = false;
+        let evs = extract_decoder_events(1, None, None, None, None, &decs, 1_000_000, 0, snap.len, &mut warn, &mut trunc);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].row_key, RowKey::Decoder { decoder_id: 1, row: 1 });
+        assert_eq!(evs[0].summary, "0xAB");
+
+        let presets = suggest_pipelines(&snap, &[(1, spi_cfg)], &[]);
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].id, "preset-decoder-gpio");
+        assert!(matches!(
+            presets[0].stages[0].kind,
+            StageKind::Decoder { row: None, .. }
+        ));
+        let rep = trace_pipeline(&snap, &decs, &presets[0]);
+        assert_eq!(rep.complete_count, 1);
+    }
+
+    #[test]
+    fn multi_row_decoders_can_onewire_i2s_parallel_ws2812() {
+        let no = AtomicBool::new(false);
+
+        // 1. CAN: normal frame + stuff-error-only frame (rows[0] empty on stuff-error-only capture).
+        {
+            let mut b = Builder::new(1);
+            can::tests::build_can_frame(&mut b, 0, 20, 0x123, false, &[0xDE, 0xAD], true);
+            b.hold(50);
+            b.set(2, true);
+            b.hold(20);
+            let snap = b.snap(10_000_000);
+            let cfg = DecoderConfig::Can(CanConfig { channel: 0, bitrate: 500_000.0, ..Default::default() });
+            let decs = vec![(1, cfg.clone(), cfg.decode(&snap, &no))];
+            let spec = PipelineSpec {
+                id: "can-pipe".into(),
+                name: "CAN".into(),
+                stages: vec![
+                    PipelineStage {
+                        id: "s0".into(),
+                        label: "CAN".into(),
+                        kind: StageKind::Decoder {
+                            decoder_id: 1,
+                            row: None,
+                            class_filter: None,
+                            text_contains: None,
+                            group_gap_us: Some(50.0),
+                        },
+                        min_delay_us: 0.0,
+                        max_delay_us: 0.0,
+                    },
+                    gpio_stage("s1", 2, EdgeKind::Rising, 0.0, 500.0),
+                ],
+                match_policy: MatchPolicy::StrictFifo,
+                start_sample: None,
+                end_sample: None,
+            };
+            let rep = trace_pipeline(&snap, &decs, &spec);
+            assert_eq!(rep.complete_count, 1);
+
+            // Stuff-error-only CAN: SOF (0) followed by 6 consecutive 0s (triggers stuff error on row 2, rows[0] empty).
+            let mut b_err = Builder::new(1);
+            b_err.set(0, false);
+            b_err.hold(20 * 7 - 1);
+            b_err.set(0, true);
+            b_err.hold(100);
+            b_err.set(2, true);
+            b_err.hold(20);
+            let snap_err = b_err.snap(10_000_000);
+            let rows_err = cfg.decode(&snap_err, &no);
+            assert!(rows_err[0].is_empty() && !rows_err[2].is_empty());
+            let decs_err = vec![(1, cfg.clone(), rows_err)];
+            let mut warn = Vec::new();
+            let mut trunc = false;
+            let ungrouped = extract_decoder_events(1, None, None, None, None, &decs_err, 10_000_000, 0, snap_err.len, &mut warn, &mut trunc);
+            assert_eq!(ungrouped.len(), 1);
+            assert_eq!(ungrouped[0].row_key, RowKey::Decoder { decoder_id: 1, row: 2 });
+            let grouped = extract_decoder_events(1, None, None, None, Some(50.0), &decs_err, 10_000_000, 0, snap_err.len, &mut warn, &mut trunc);
+            assert_eq!(grouped.len(), 1);
+            assert_eq!(grouped[0].summary, "Stuff error");
+        }
+
+        // 2. 1-Wire: Reset + Presence + Skip ROM (0xCC) + 0x44, plus Reset + No presence only.
+        {
+            let mut b = Builder::new(1);
+            b.set(0, false); b.hold(479);
+            b.set(0, true); b.hold(29);
+            b.set(0, false); b.hold(99);
+            b.set(0, true); b.hold(99);
+            for byte in [0xCCu8, 0x44u8] {
+                for i in 0..8 {
+                    let bit = (byte >> i) & 1 == 1;
+                    b.set(0, false);
+                    if bit {
+                        b.hold(5); b.set(0, true); b.hold(59);
+                    } else {
+                        b.hold(59); b.set(0, true); b.hold(9);
+                    }
+                }
+            }
+            b.set(1, true); b.hold(20);
+            let snap = b.snap(1_000_000);
+            let cfg = DecoderConfig::OneWire(OneWireConfig::default());
+            let decs = vec![(1, cfg.clone(), cfg.decode(&snap, &no))];
+            let spec = PipelineSpec {
+                id: "1w-pipe".into(),
+                name: "1-Wire".into(),
+                stages: vec![
+                    PipelineStage {
+                        id: "s0".into(),
+                        label: "1-Wire".into(),
+                        kind: StageKind::Decoder {
+                            decoder_id: 1,
+                            row: None,
+                            class_filter: None,
+                            text_contains: Some("0x44".into()),
+                            group_gap_us: Some(500.0),
+                        },
+                        min_delay_us: 0.0,
+                        max_delay_us: 0.0,
+                    },
+                    gpio_stage("s1", 1, EdgeKind::Rising, 0.0, 500.0),
+                ],
+                match_policy: MatchPolicy::StrictFifo,
+                start_sample: None,
+                end_sample: None,
+            };
+            let rep = trace_pipeline(&snap, &decs, &spec);
+            assert_eq!(rep.complete_count, 1);
+
+            // Reset + No presence only -> no duplicate "No presence No presence".
+            let mut b_np = Builder::new(1);
+            b_np.set(0, false); b_np.hold(479);
+            b_np.set(0, true); b_np.hold(200);
+            let snap_np = b_np.snap(1_000_000);
+            let decs_np = vec![(1, cfg.clone(), cfg.decode(&snap_np, &no))];
+            let mut warn = Vec::new();
+            let mut trunc = false;
+            let grouped_np = extract_decoder_events(1, None, None, None, Some(500.0), &decs_np, 1_000_000, 0, snap_np.len, &mut warn, &mut trunc);
+            assert_eq!(grouped_np.len(), 1);
+            assert!(!grouped_np[0].summary.contains("No presence No presence"), "got {}", grouped_np[0].summary);
+        }
+
+        // 3. I2S: Right-channel-only frame (rows[0] empty, rows[1] populated).
+        {
+            let mut b = Builder::new(0);
+            let mut clk_bit = |ws: bool, sd: bool| {
+                b.set(0, false); b.set(1, ws); b.set(2, sd); b.hold(3);
+                b.set(0, true); b.hold(3);
+            };
+            clk_bit(false, false); // idle WS=0
+            let right: u16 = 0x5A5A;
+            clk_bit(true, false); // WS 0->1 starts Right frame
+            for i in (1..16).rev() {
+                clk_bit(true, (right >> i) & 1 == 1);
+            }
+            clk_bit(false, (right & 1) == 1); // WS 1->0 carries Right LSB
+            b.set(3, true); b.hold(10);
+            let snap = b.snap(1_000_000);
+            let cfg = DecoderConfig::I2s(I2sConfig { variant: I2sVariant::Philips, ..Default::default() });
+            let rows = cfg.decode(&snap, &no);
+            assert!(rows[0].is_empty() && rows[1].len() == 1);
+            let decs = vec![(1, cfg, rows)];
+            let spec = PipelineSpec {
+                id: "i2s-pipe".into(),
+                name: "I2S".into(),
+                stages: vec![
+                    PipelineStage {
+                        id: "s0".into(),
+                        label: "I2S".into(),
+                        kind: StageKind::Decoder {
+                            decoder_id: 1,
+                            row: None,
+                            class_filter: None,
+                            text_contains: None,
+                            group_gap_us: None,
+                        },
+                        min_delay_us: 0.0,
+                        max_delay_us: 0.0,
+                    },
+                    gpio_stage("s1", 3, EdgeKind::Rising, 0.0, 500.0),
+                ],
+                match_policy: MatchPolicy::StrictFifo,
+                start_sample: None,
+                end_sample: None,
+            };
+            let rep = trace_pipeline(&snap, &decs, &spec);
+            assert_eq!(rep.complete_count, 1);
+            assert_eq!(rep.traces[0].events[0].row_key, RowKey::Decoder { decoder_id: 1, row: 1 });
+        }
+
+        // 4. Parallel: clocked 4-bit bus (enable active-low on D6) + GPIO trigger on D5.
+        {
+            let mut b = Builder::new(0);
+            b.set(6, false); // enable active
+            // Word 0: 0x5
+            b.set(4, false);
+            for bit_i in 0..4 {
+                b.set(bit_i, (0x5u8 >> bit_i) & 1 == 1);
+            }
+            b.hold(4);
+            b.set(4, true); // latches 0x5
+            b.hold(4);
+            // Word 1: 0xA (latched at clk2, closing 0x5)
+            b.set(4, false);
+            for bit_i in 0..4 {
+                b.set(bit_i, (0xAu8 >> bit_i) & 1 == 1);
+            }
+            b.hold(4);
+            b.set(4, true); // closes 0x5, latches 0xA
+            b.hold(2);
+            b.set(5, true); // D5 rising after 0x5 closes
+            b.hold(2);
+            b.set(5, false);
+            // Close 0xA with enable deasserted (D6 = true)
+            b.set(4, false);
+            b.set(6, true);
+            b.hold(4);
+            b.set(4, true); // closes 0xA
+            b.hold(2);
+            b.set(5, true); // D5 rising after 0xA closes
+            b.hold(10);
+            let snap = b.snap(1_000_000);
+            let cfg = DecoderConfig::Parallel(ParallelConfig {
+                channels: vec![0, 1, 2, 3],
+                clk: Some(4),
+                clk_edge: ClkEdge::Rising,
+                enable: Some(6),
+                enable_active_low: true,
+                ..Default::default()
+            });
+            let decs = vec![(1, cfg.clone(), cfg.decode(&snap, &no))];
+            let spec = PipelineSpec {
+                id: "par-pipe".into(),
+                name: "Parallel".into(),
+                stages: vec![
+                    PipelineStage {
+                        id: "s0".into(),
+                        label: "Par".into(),
+                        kind: StageKind::Decoder {
+                            decoder_id: 1,
+                            row: None,
+                            class_filter: None,
+                            text_contains: None,
+                            group_gap_us: None,
+                        },
+                        min_delay_us: 0.0,
+                        max_delay_us: 0.0,
+                    },
+                    gpio_stage("s1", 5, EdgeKind::Rising, 0.0, 500.0),
+                ],
+                match_policy: MatchPolicy::StrictFifo,
+                start_sample: None,
+                end_sample: None,
+            };
+            let rep = trace_pipeline(&snap, &decs, &spec);
+            assert_eq!(rep.complete_count, 2);
+            assert_eq!(rep.traces[0].events[0].summary, "0x5");
+            assert_eq!(rep.traces[1].events[0].summary, "0xA");
+        }
+
+        // 5. WS2812 at 20 MHz: pixel #FF8020 + Reset-only (<24 bits with >=45 us gap).
+        {
+            let mut b = Builder::new(0);
+            let grb: u32 = 0x80_FF_20;
+            for i in (0..24).rev() {
+                let bit = (grb >> i) & 1 == 1;
+                b.set(0, true);
+                b.hold(if bit { 15 } else { 6 });
+                b.set(0, false);
+                b.hold(if bit { 8 } else { 17 });
+            }
+            b.hold(1200);
+            b.set(1, true); b.hold(20);
+            let snap = b.snap(20_000_000);
+            let cfg = DecoderConfig::Ws2812(Ws2812Config::default());
+            let decs = vec![(1, cfg.clone(), cfg.decode(&snap, &no))];
+            let spec = PipelineSpec {
+                id: "ws-pipe".into(),
+                name: "WS2812".into(),
+                stages: vec![
+                    PipelineStage {
+                        id: "s0".into(),
+                        label: "WS2812".into(),
+                        kind: StageKind::Decoder {
+                            decoder_id: 1,
+                            row: None,
+                            class_filter: None,
+                            text_contains: None,
+                            group_gap_us: Some(50.0),
+                        },
+                        min_delay_us: 0.0,
+                        max_delay_us: 0.0,
+                    },
+                    gpio_stage("s1", 1, EdgeKind::Rising, 0.0, 500.0),
+                ],
+                match_policy: MatchPolicy::StrictFifo,
+                start_sample: None,
+                end_sample: None,
+            };
+            let rep = trace_pipeline(&snap, &decs, &spec);
+            assert_eq!(rep.complete_count, 1);
+            assert!(rep.traces[0].events[0].summary.contains("#FF8020"));
+
+            // Reset-only WS2812 (<24 bits separated by >=45 us gap) -> row 1 "Reset"
+            let mut b_rst = Builder::new(0);
+            b_rst.set(0, true); b_rst.hold(6);
+            b_rst.set(0, false); b_rst.hold(1100); // > 45 us at 20 MHz (900 samples)
+            b_rst.set(0, true); b_rst.hold(6);
+            b_rst.set(0, false); b_rst.hold(20);
+            let snap_rst = b_rst.snap(20_000_000);
+            let rows_rst = cfg.decode(&snap_rst, &no);
+            assert!(rows_rst[0].is_empty() && rows_rst[1].len() == 1);
+            let decs_rst = vec![(1, cfg, rows_rst)];
+            let mut warn = Vec::new();
+            let mut trunc = false;
+            let evs_rst = extract_decoder_events(1, None, None, None, None, &decs_rst, 20_000_000, 0, snap_rst.len, &mut warn, &mut trunc);
+            assert_eq!(evs_rst.len(), 1);
+            assert_eq!(evs_rst[0].row_key, RowKey::Decoder { decoder_id: 1, row: 1 });
+            assert_eq!(evs_rst[0].summary, "Reset");
+        }
     }
 }

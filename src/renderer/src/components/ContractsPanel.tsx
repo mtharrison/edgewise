@@ -456,6 +456,8 @@ export function ContractsPanel() {
             <label className="contracts-field">
               <span>Min ns</span>
               <input
+                type="number"
+                step="any"
                 className="mono"
                 data-testid="contract-min-ns"
                 value={draft.minNs}
@@ -466,6 +468,8 @@ export function ContractsPanel() {
             <label className="contracts-field">
               <span>Max ns</span>
               <input
+                type="number"
+                step="any"
                 className="mono"
                 data-testid="contract-max-ns"
                 value={draft.maxNs}
@@ -476,6 +480,8 @@ export function ContractsPanel() {
             <label className="contracts-field">
               <span>Timeout ns</span>
               <input
+                type="number"
+                step="any"
                 className="mono"
                 data-testid="contract-timeout-ns"
                 value={draft.timeoutNs}

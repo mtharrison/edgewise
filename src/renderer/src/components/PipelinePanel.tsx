@@ -17,6 +17,7 @@ import { fmtTime } from '../format'
 import { useStore } from '../store'
 import type {
   CausalTraceStatus,
+  DecoderInst,
   EdgeKind,
   MatchPolicy,
   PipelineSpec,
@@ -55,7 +56,33 @@ function fmtUs(us: number | null | undefined): string {
   return fmtTime(us * 1e-6, 3)
 }
 
-function stageToDraft(s: PipelineStage, defaultDecId: number): StageDraft {
+export function getDecoderSelectOptions(
+  decoders: DecoderInst[],
+  decoderId: number,
+  pwmOnly = false
+): {
+  options: DecoderInst[]
+  missingLabel: string | null
+  emptyLabel: string | null
+} {
+  const pwmDecoders = pwmOnly ? decoders.filter((d) => d.config.kind === 'pwm') : decoders
+  const options = pwmOnly && pwmDecoders.length > 0 ? pwmDecoders : decoders
+  const hasSelected = options.some((d) => d.id === decoderId)
+  const dec = decoders.find((d) => d.id === decoderId)
+  let missingLabel: string | null = null
+  if (decoderId > 0 && !hasSelected) {
+    missingLabel =
+      pwmOnly && dec ? `#${dec.id} · ${dec.name} (not PWM)` : `#${decoderId} · (missing)`
+  }
+  let emptyLabel: string | null = null
+  if (options.length === 0 || decoderId <= 0) {
+    emptyLabel =
+      options.length === 0 ? 'No decoders' : pwmOnly ? 'Select PWM decoder…' : 'Select decoder…'
+  }
+  return { options, missingLabel, emptyLabel }
+}
+
+export function stageToDraft(s: PipelineStage, defaultDecId: number): StageDraft {
   const base = {
     id: s.id,
     label: s.label,
@@ -81,7 +108,7 @@ function stageToDraft(s: PipelineStage, defaultDecId: number): StageDraft {
       ...base,
       kindType: 'gpioEdge',
       decoderId: defaultDecId,
-      row: '0',
+      row: '',
       classFilter: '',
       textContains: '',
       groupGapUs: '200',
@@ -94,7 +121,7 @@ function stageToDraft(s: PipelineStage, defaultDecId: number): StageDraft {
     ...base,
     kindType: 'pwmDutyShift',
     decoderId: s.kind.decoderId,
-    row: '0',
+    row: '',
     classFilter: '',
     textContains: '',
     groupGapUs: '',
@@ -110,7 +137,7 @@ function newStageDraft(index: number, defaultDecId: number, chCount: number): St
     label: `Stage ${index + 1}`,
     kindType: defaultDecId > 0 ? 'decoder' : 'gpioEdge',
     decoderId: defaultDecId,
-    row: '0',
+    row: '',
     classFilter: '',
     textContains: '',
     groupGapUs: '200',
@@ -420,6 +447,8 @@ export function PipelinePanel() {
             {draftStages.map((sd, idx) => {
               const dec = decoders.find((d) => d.id === sd.decoderId)
               const decRows = dec?.rows ?? ['Data']
+              const decSelect = getDecoderSelectOptions(decoders, sd.decoderId, false)
+              const pwmSelect = getDecoderSelectOptions(decoders, sd.decoderId, true)
               const updateSd = (patch: Partial<StageDraft>) =>
                 setDraftStages((prev) => prev.map((item, j) => (j === idx ? { ...item, ...patch } : item)))
 
@@ -468,10 +497,15 @@ export function PipelinePanel() {
                           <span>Decoder</span>
                           <select
                             value={sd.decoderId}
-                            onChange={(e) => updateSd({ decoderId: Number(e.target.value), row: '0' })}
+                            onChange={(e) => updateSd({ decoderId: Number(e.target.value), row: '' })}
                           >
-                            {decoders.length === 0 && <option value={0}>No decoders</option>}
-                            {decoders.map((d) => (
+                            {decSelect.missingLabel && (
+                              <option value={sd.decoderId}>{decSelect.missingLabel}</option>
+                            )}
+                            {decSelect.emptyLabel && (
+                              <option value={0}>{decSelect.emptyLabel}</option>
+                            )}
+                            {decSelect.options.map((d) => (
                               <option key={d.id} value={d.id}>
                                 #{d.id} · {d.name}
                               </option>
@@ -487,6 +521,9 @@ export function PipelinePanel() {
                                 {rn}
                               </option>
                             ))}
+                            {sd.row !== '' && Number(sd.row) >= decRows.length && (
+                              <option value={sd.row}>Row {sd.row}</option>
+                            )}
                           </select>
                         </label>
                       </div>
@@ -562,8 +599,13 @@ export function PipelinePanel() {
                           value={sd.decoderId}
                           onChange={(e) => updateSd({ decoderId: Number(e.target.value) })}
                         >
-                          {decoders.length === 0 && <option value={0}>No decoders</option>}
-                          {(pwmDecoders.length > 0 ? pwmDecoders : decoders).map((d) => (
+                          {pwmSelect.missingLabel && (
+                            <option value={sd.decoderId}>{pwmSelect.missingLabel}</option>
+                          )}
+                          {pwmSelect.emptyLabel && (
+                            <option value={0}>{pwmSelect.emptyLabel}</option>
+                          )}
+                          {pwmSelect.options.map((d) => (
                             <option key={d.id} value={d.id}>
                               #{d.id} · {d.name}
                             </option>

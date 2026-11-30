@@ -1172,14 +1172,14 @@ function defaultPipelineStages(): PipelineStage[] {
       {
         id: 'stage-0',
         label: decs[0].name,
-        kind: { kind: 'decoder', decoderId: decs[0].id, row: 0, classFilter: null, textContains: null, groupGapUs: 200 },
+        kind: { kind: 'decoder', decoderId: decs[0].id, row: null, classFilter: null, textContains: null, groupGapUs: 200 },
         minDelayUs: 0,
         maxDelayUs: 0
       },
       {
         id: 'stage-1',
         label: decs[1].name,
-        kind: { kind: 'decoder', decoderId: decs[1].id, row: 0, classFilter: null, textContains: null, groupGapUs: 200 },
+        kind: { kind: 'decoder', decoderId: decs[1].id, row: null, classFilter: null, textContains: null, groupGapUs: 200 },
         minDelayUs: 0,
         maxDelayUs: 5000
       }
