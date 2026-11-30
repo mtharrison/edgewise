@@ -401,6 +401,7 @@ export interface CausalEvent {
   rowKey: CausalRowKey
   startSample: number
   endSample: number
+  anchorSample?: number
   summary: string
   deltaFromPrevUs: number | null
 }

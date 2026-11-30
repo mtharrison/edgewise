@@ -107,8 +107,8 @@ async function addAndEvaluateCustomContractInUi(sec, { name, sourceCh, targetCh,
 
   // Submit/save the custom rule if a dedicated Save/Create/Add button is present
   const saveBtn = sec
-    .locator('[data-testid="contract-save-btn"], [data-testid="contract-submit-btn"], form button[type="submit"], button')
-    .filter({ hasText: /save|create|submit|apply|add rule/i })
+    .locator('[data-testid="contract-save-btn"], [data-testid="contract-submit-btn"], [data-testid="contracts-rule-form"] button, form button[type="submit"]')
+    .filter({ hasText: /save|create|submit|apply/i })
     .first()
   if ((await saveBtn.count()) > 0) {
     await saveBtn.click()
@@ -213,7 +213,29 @@ export async function runF2ContractsTests({ page, app, shot, fixtures }) {
     timeoutNs: null
   }
   const [prevRes] = await callEngine(page, 'evaluateTimingContracts', [clkPrevCsRule], null, null)
-  assert(prevRes.totalPairs > 5 && prevRes.failed >= 2, `F2-T1-11: Prev search direction evaluated cleanly (pairs=${prevRes.totalPairs})`)
+  assert(
+    prevRes.totalPairs === 5 && prevRes.unpaired === 35 && prevRes.failed >= 2,
+    `F2-T1-11: Prev search 1-to-1 pairing evaluated cleanly (pairs=${prevRes.totalPairs}, unpaired=${prevRes.unpaired}, failed=${prevRes.failed})`
+  )
+  const clkPulsePrevRule = {
+    id: 'clk_fall_prev_rise',
+    name: 'CLK Fall -> Prev CLK Rise (while CS Low)',
+    sourceCh: 0,
+    sourceEdge: E.falling,
+    targetCh: 0,
+    targetEdge: E.rising,
+    search: E.prev,
+    qualifierCh: 3,
+    qualifierHigh: false,
+    minNs: 100,
+    maxNs: 500,
+    timeoutNs: null
+  }
+  const [multiPrevRes] = await callEngine(page, 'evaluateTimingContracts', [clkPulsePrevRule], null, null)
+  assert(
+    multiPrevRes.totalPairs === 40 && multiPrevRes.failed === 0 && multiPrevRes.unpaired === 0,
+    `F2-T1-11b: Multi-pair 1-to-1 Prev rule evaluated 40 CLK pulses cleanly (pairs=${multiPrevRes.totalPairs}, failed=${multiPrevRes.failed}, unpaired=${multiPrevRes.unpaired})`
+  )
 
   // #5.5 EdgeKind::Any rule
   const anyEdgeRule = {
@@ -248,7 +270,23 @@ export async function runF2ContractsTests({ page, app, shot, fixtures }) {
   const histSum = fastRes.histogramBins.reduce((acc, b) => acc + (b.count ?? b), 0)
   assert(histSum === fastRes.totalPairs, `F2-T1-18: 16-bin histogram counts sum to totalPairs (${histSum} === ${fastRes.totalPairs})`)
   assertClose(fastRes.quantumNs, 10, 0.5, 'F2-T1-19: 100 MHz capture has quantumNs == 10 ns')
-  assert(!fastRes.quantizationWarning, `F2-T1-20: 100 MHz capture has no coarse quantizationWarning (got ${fastRes.quantizationWarning})`)
+  assert(
+    typeof fastRes.quantizationWarning === 'string' &&
+      fastRes.quantizationWarning.includes('0.0 ns') &&
+      !fastRes.quantizationWarning.includes('-300.0 ns'),
+    `F2-T1-20a: 100 MHz boundary pair quantizationWarning reports 0.0 ns and not -300.0 ns (got ${fastRes.quantizationWarning})`
+  )
+  const [nonMarginal100MhzRes] = await callEngine(
+    page,
+    'evaluateTimingContracts',
+    [{ ...csToClkRule, id: 'cs_setup_non_marginal', minNs: 80 }],
+    null,
+    null
+  )
+  assert(
+    !nonMarginal100MhzRes.quantizationWarning,
+    `F2-T1-20: Non-marginal 100 MHz rule has no quantizationWarning (got ${nonMarginal100MhzRes.quantizationWarning})`
+  )
 
   // #8 Cross-Channel Dimension Bracket Overlay + Violation Click Glide
   // Click a violation row produced by our evaluated csToClkRule (50ns TooShort / 800ns TooLong)

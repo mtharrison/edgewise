@@ -727,10 +727,15 @@ function drawCausalTrace(
       ctx.fillRect(rx, r.y + 3, rw, r.h - 6)
     }
     const midY = r.y + r.h / 2
-    if (sx1 >= -8 && sx1 <= w + 8) {
+    const dotSample =
+      i < trace.events.length - 1 || isTerminalStall || isTerminalClip
+        ? (ev.anchorSample ?? ev.endSample)
+        : ev.endSample
+    const dotX = x(dotSample)
+    if (Number.isFinite(dotX) && dotX >= -8 && dotX <= w + 8) {
       ctx.fillStyle = nodeColor
       ctx.beginPath()
-      ctx.arc(sx1, midY, 3.2, 0, Math.PI * 2)
+      ctx.arc(dotX, midY, 3.2, 0, Math.PI * 2)
       ctx.fill()
     }
   }
@@ -743,7 +748,7 @@ function drawCausalTrace(
     const currRow = resolveCausalRow(f.rows, curr.rowKey)
     if (!prevRow || !currRow) continue
 
-    const x0 = x(prev.endSample)
+    const x0 = x(prev.anchorSample ?? prev.endSample)
     const x1 = x(curr.startSample)
     if (!Number.isFinite(x0) || !Number.isFinite(x1)) continue
     if (Math.max(x0, x1) < -12 || Math.min(x0, x1) > w + 12) continue
@@ -803,7 +808,7 @@ function drawCausalTrace(
     const lastEv = trace.events[trace.events.length - 1]
     const lastRow = resolveCausalRow(f.rows, lastEv.rowKey)
     if (lastRow && lastRow.y + lastRow.h >= visTop && lastRow.y <= visBot) {
-      const lx = x(lastEv.endSample)
+      const lx = x(lastEv.anchorSample ?? lastEv.endSample)
       if (Number.isFinite(lx) && lx >= -24 && lx <= w - 12) {
         const ly = lastRow.y + lastRow.h / 2
         const color = trace.status === 'stalled' ? '#ff5577' : '#ffb020'

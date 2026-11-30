@@ -43,6 +43,7 @@ import {
   updatePipelineSpec
 } from '../actions'
 import { drawFrame, type Frame } from '../draw'
+import { getDecoderSelectOptions, stageToDraft } from '../components/PipelinePanel'
 import { layoutRows } from '../layout'
 import { makeChannels, useStore } from '../store'
 
@@ -554,5 +555,115 @@ describe('drawFrame cross-track causal connector arcs', () => {
         })
       )
     ).not.toThrow()
+  })
+
+  it('starts outgoing Bezier arc, anchor dot, and STALL stub at anchorSample for non-terminal PwmDutyShift', () => {
+    const pwmDec: DecoderInst = {
+      id: 4,
+      name: 'PWM',
+      color: '#37b24d',
+      config: { kind: 'pwm', channel: 7, activeHigh: true },
+      rows: ['Cycles'],
+      visible: true
+    }
+    const rows = layoutRows(makeChannels(8), [pwmDec])
+    const trace: CausalTrace = {
+      id: 0,
+      status: 'complete',
+      stalledAtHop: null,
+      totalUs: 2.5,
+      events: [
+        {
+          stageIndex: 0,
+          rowKey: { kind: 'decoder', decoderId: 4, row: 0 },
+          startSample: 100,
+          endSample: 300,
+          anchorSample: 100,
+          summary: '25.0% → 75.0% (+50.0%)',
+          deltaFromPrevUs: null
+        },
+        {
+          stageIndex: 1,
+          rowKey: { kind: 'channel', channel: 6 },
+          startSample: 150,
+          endSample: 150,
+          anchorSample: 150,
+          summary: 'D6 ↑',
+          deltaFromPrevUs: 2.5
+        }
+      ]
+    }
+    const { ctx, calls } = mockCanvasCtx()
+    drawFrame(ctx, 1000, 500, 1, baseFrame({ rows, causalTrace: trace }))
+
+    const bezIdx = calls.findIndex((c) => c.fn === 'bezierCurveTo')
+    expect(bezIdx).toBeGreaterThan(0)
+    const moveBeforeBez = calls[bezIdx - 1]
+    expect(moveBeforeBez.fn).toBe('moveTo')
+    // Must originate at x(anchorSample) = 100, NOT x(endSample) = 300
+    expect(moveBeforeBez.args[0]).toBe(100)
+    // Endpoint dot for event 0 must also be drawn at x = 100
+    const arcXs = calls.filter((c) => c.fn === 'arc').map((c) => c.args[0])
+    expect(arcXs).toContain(100)
+    expect(arcXs).not.toContain(300)
+
+    // Terminal stalled PwmDutyShift stub must also start at x(anchorSample) = 100
+    const stalledPwm: CausalTrace = {
+      id: 1,
+      status: 'stalled',
+      stalledAtHop: 0,
+      totalUs: 0,
+      events: [trace.events[0]]
+    }
+    const { ctx: sCtx, calls: sCalls } = mockCanvasCtx()
+    drawFrame(sCtx, 1000, 500, 1, baseFrame({ rows, causalTrace: stalledPwm }))
+    const stubStart = sCalls.find((c) => c.fn === 'moveTo' && c.args[0] === 100)
+    expect(stubStart).toBeDefined()
+  })
+})
+
+describe('PipelinePanel draft & decoder fallback options', () => {
+  it('defaults new decoder stages to All rows (null / empty string) and surfaces missing/non-PWM decoders', () => {
+    const decs: DecoderInst[] = [
+      { id: 1, name: 'UART', color: '#7c6cff', config: { kind: 'uart', channel: 0 }, rows: ['Data', 'Errors'], visible: true },
+      { id: 2, name: 'SPI', color: '#22d3ee', config: { kind: 'spi', clk: 3, mosi: null, miso: 5, cs: null }, rows: ['MOSI', 'MISO'], visible: true }
+    ]
+    useStore.setState({ decoders: decs })
+    const created = addPipelineSpec({ name: 'Auto Default' })
+    expect(created.stages[0].kind).toMatchObject({ kind: 'decoder', decoderId: 1, row: null })
+    expect(created.stages[1].kind).toMatchObject({ kind: 'decoder', decoderId: 2, row: null })
+
+    // Deleted decoder ID 99 produces explicit fallback label instead of silently showing #1
+    const missingSel = getDecoderSelectOptions(decs, 99, false)
+    expect(missingSel.missingLabel).toBe('#99 · (missing)')
+    expect(missingSel.emptyLabel).toBeNull()
+
+    // Non-PWM decoder when a PWM decoder exists shows explicit (not PWM) fallback
+    const withPwm: DecoderInst[] = [
+      ...decs,
+      { id: 4, name: 'PWM', color: '#37b24d', config: { kind: 'pwm', channel: 7, activeHigh: true }, rows: ['Cycles'], visible: true }
+    ]
+    const notPwmSel = getDecoderSelectOptions(withPwm, 1, true)
+    expect(notPwmSel.missingLabel).toBe('#1 · UART (not PWM)')
+    expect(notPwmSel.options.map((d) => d.id)).toEqual([4])
+
+    // stageToDraft preserves missing decoderId and defaults non-decoder row to ''
+    const draft = stageToDraft(
+      {
+        id: 's0',
+        label: 'Deleted',
+        kind: { kind: 'decoder', decoderId: 99, row: 1, classFilter: null, textContains: null, groupGapUs: null },
+        minDelayUs: 0,
+        maxDelayUs: 0
+      },
+      1
+    )
+    expect(draft.decoderId).toBe(99)
+    expect(draft.row).toBe('1')
+    const gpioDraft = stageToDraft(
+      { id: 's1', label: 'GPIO', kind: { kind: 'gpioEdge', channel: 0, edge: 'rising' }, minDelayUs: 0, maxDelayUs: 100 },
+      1
+    )
+    expect(gpioDraft.row).toBe('')
   })
 })

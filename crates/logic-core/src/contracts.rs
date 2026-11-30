@@ -362,6 +362,7 @@ fn evaluate_one(
     let mut unpaired = 0u64;
     let mut truncated = false;
     let mut near_violated_quant = false;
+    let mut quant_margin_ns: Option<f64> = None;
     let mut worst_margin_ns: Option<f64> = None;
     let mut worst_pair: Option<TimingSamplePair> = None;
     let mut deltas: Vec<f64> = Vec::new();
@@ -448,7 +449,7 @@ fn evaluate_one(
                     continue;
                 };
                 if let Some(next_src) = find_next_edge(snap, e, src_mask, rule.source_edge) {
-                    if next_src < d {
+                    if next_src < d || (rule.source_ch != rule.target_ch && next_src == d) {
                         unpaired += 1;
                         push_violation(
                             TimingViolation {
@@ -513,7 +514,7 @@ fn evaluate_one(
                     continue;
                 };
                 if let Some(prev_src) = find_prev_edge(snap, e.saturating_sub(1), src_mask, rule.source_edge) {
-                    if prev_src > d {
+                    if prev_src > d || (rule.source_ch != rule.target_ch && prev_src == d) {
                         unpaired += 1;
                         push_violation(
                             TimingViolation {
@@ -554,10 +555,19 @@ fn evaluate_one(
                     margin_ns: margin,
                 });
             }
+            let mut record_quant_margin = |m: f64| {
+                let norm = if m == 0.0 { 0.0 } else { m };
+                if quant_margin_ns.map_or(true, |cur| {
+                    norm.abs() < cur.abs() || (norm.abs() == cur.abs() && norm < cur)
+                }) {
+                    quant_margin_ns = Some(norm);
+                }
+            };
             if min_ns.is_some_and(|mn| dt < mn) {
                 failed += 1;
                 if margin < 0.0 && margin >= -quantum_ns {
                     near_violated_quant = true;
+                    record_quant_margin(margin);
                 }
                 push_violation(
                     TimingViolation {
@@ -573,6 +583,7 @@ fn evaluate_one(
                 failed += 1;
                 if margin < 0.0 && margin >= -quantum_ns {
                     near_violated_quant = true;
+                    record_quant_margin(margin);
                 }
                 push_violation(
                     TimingViolation {
@@ -586,6 +597,7 @@ fn evaluate_one(
                 );
             } else if margin <= quantum_ns {
                 marginal += 1;
+                record_quant_margin(margin);
                 push_violation(
                     TimingViolation {
                         src_sample: e,
@@ -619,7 +631,8 @@ fn evaluate_one(
 
     let quantization_warning = static_warning.or_else(|| {
         if marginal > 0 || near_violated_quant {
-            let w = worst_margin_ns.unwrap_or(0.0);
+            let w = quant_margin_ns.unwrap_or(0.0);
+            let w = if w == 0.0 { 0.0 } else { w };
             Some(format!(
                 "Tightest margin ({w:.1} ns) is within ±1 sample period (±{quantum_ns:.1} ns); sample at a higher rate for confidence."
             ))
@@ -1287,5 +1300,182 @@ mod tests {
         let rules4 = suggest_timing_contracts(&snap4, &decoders[..3]);
         let res4 = evaluate_timing_contracts(&snap4, &rules4, None, None);
         assert!(res4.iter().any(|r| r.quantization_warning.is_some()));
+    }
+
+    #[test]
+    fn quantization_warning_reports_marginal_margin_not_large_failure_worst_margin() {
+        // 100 MHz -> quantum_ns = 10.0 ns.
+        // Bounds: min_ns = 100.0, max_ns = 500.0 (both >= 2 * quantum_ns -> no static_warning).
+        // Pair 1: dt = 800 ns -> TooLong (margin = -300.0 ns) -> sets worst_margin_ns = Some(-300.0).
+        // Pair 2: dt = 100 ns -> Marginal (margin = 0.0 ns <= 10.0 ns).
+        // Pair 3: dt = 200 ns -> Pass (margin = +100.0 ns).
+        let mut s = vec![0u16; 200];
+        // Pair 1: D0 rise @ 10, D1 rise @ 90 -> dt = 80 ticks = 800 ns
+        s[10] |= 1;
+        s[90] |= 2;
+        // Pair 2: D0 rise @ 120, D1 rise @ 130 -> dt = 10 ticks = 100 ns
+        s[120] |= 1;
+        s[130] |= 2;
+        // Pair 3: D0 rise @ 150, D1 rise @ 170 -> dt = 20 ticks = 200 ns
+        s[150] |= 1;
+        s[170] |= 2;
+
+        let snap = snap_from(100_000_000, &s, 8);
+        let mut r = base_rule("quant-margin-isolation");
+        r.min_ns = Some(100.0);
+        r.max_ns = Some(500.0);
+
+        let res = &evaluate_timing_contracts(&snap, &[r], None, None)[0];
+        assert_eq!(res.total_pairs, 3);
+        assert_eq!(res.failed, 1);
+        assert_eq!(res.marginal, 1);
+        assert_eq!(res.passed, 1);
+        assert_eq!(res.worst_margin_ns, Some(-300.0));
+        let warn = res
+            .quantization_warning
+            .as_deref()
+            .expect("expected quantization_warning due to 0.0 ns marginal pair");
+        assert!(
+            warn.contains("0.0 ns"),
+            "expected quantization_warning to report 0.0 ns, got: {warn}"
+        );
+        assert!(
+            !warn.contains("-300.0 ns"),
+            "quantization_warning must not report -300.0 ns, got: {warn}"
+        );
+    }
+
+    #[test]
+    fn prev_simultaneous_zero_ns_preempts_subsequent_source_edge() {
+        // 100 MHz -> 10 ns/sample.
+        // ch0 = CLK (initially 0), ch1 = CS (initially 1).
+        // #1: CS=0, CLK=1 (simultaneous)
+        // #10: CLK=0; #12: CS=1
+        // #20: CS=0, CLK=1 (simultaneous)
+        // #22: CLK=0; #25: CLK=1 (second CLK rising edge with no new CS falling edge); #27: CLK=0; #30: CS=1
+        let mut s = vec![0b10u16; 35]; // CS=1, CLK=0
+        for i in 1..12 {
+            s[i] &= !0b10; // CS=0 on [1, 12)
+        }
+        for i in 1..10 {
+            s[i] |= 0b01; // CLK=1 on [1, 10)
+        }
+        for i in 20..30 {
+            s[i] &= !0b10; // CS=0 on [20, 30)
+        }
+        for i in 20..22 {
+            s[i] |= 0b01; // CLK=1 on [20, 22)
+        }
+        for i in 25..27 {
+            s[i] |= 0b01; // CLK=1 on [25, 27)
+        }
+        let snap = snap_from(100_000_000, &s, 8);
+
+        let mut pq = base_rule("prev-qual");
+        pq.source_ch = 0; // CLK
+        pq.source_edge = EdgeKind::Rising;
+        pq.target_ch = 1; // CS
+        pq.target_edge = EdgeKind::Falling;
+        pq.search = TargetSearch::Prev;
+        pq.qualifier_ch = Some(1);
+        pq.qualifier_high = false;
+        pq.min_ns = Some(0.0);
+        pq.max_ns = Some(100.0);
+
+        let mut pu = pq.clone();
+        pu.id = "prev-unqual".into();
+        pu.qualifier_ch = None;
+
+        let res = evaluate_timing_contracts(&snap, &[pq, pu], None, None);
+        for r in &res {
+            assert_eq!(r.total_pairs, 2, "rule {} total_pairs", r.rule_id);
+            assert_eq!(r.unpaired, 1, "rule {} unpaired", r.rule_id);
+            assert_eq!(r.min_ns, Some(0.0), "rule {} min_ns", r.rule_id);
+            assert_eq!(r.max_ns, Some(0.0), "rule {} max_ns", r.rule_id);
+            assert!(
+                r.violations
+                    .iter()
+                    .any(|v| v.kind == ViolationKind::Unpaired && v.src_sample == 25),
+                "expected sample 25 to be unpaired in {}",
+                r.rule_id
+            );
+        }
+    }
+
+    #[test]
+    fn next_simultaneous_zero_ns_preempts_leading_source_edge() {
+        // 100 MHz -> 10 ns/sample.
+        // ch0 = CS (initially 0), ch1 = CLK (initially 0).
+        // #10: CS=1 (leading source edge)
+        // #20: CS=0, CLK=1 (simultaneous source edge + single target CLK rising edge)
+        // #25: CLK=0
+        let mut s = vec![0u16; 30];
+        for i in 10..20 {
+            s[i] |= 0b01; // CS=1 on [10, 20)
+        }
+        for i in 20..25 {
+            s[i] |= 0b10; // CLK=1 on [20, 25)
+        }
+        let snap = snap_from(100_000_000, &s, 8);
+
+        let mut r = base_rule("next-simul-preempt");
+        r.source_ch = 0;
+        r.source_edge = EdgeKind::Any;
+        r.target_ch = 1;
+        r.target_edge = EdgeKind::Rising;
+        r.search = TargetSearch::Next;
+        r.min_ns = Some(0.0);
+        r.max_ns = Some(500.0);
+
+        let res = &evaluate_timing_contracts(&snap, &[r], None, None)[0];
+        assert_eq!(res.total_pairs, 1);
+        assert_eq!(res.unpaired, 1);
+        assert_eq!(res.min_ns, Some(0.0));
+        assert_eq!(res.max_ns, Some(0.0));
+        assert!(res
+            .violations
+            .iter()
+            .any(|v| v.kind == ViolationKind::Unpaired && v.src_sample == 10));
+    }
+
+    #[test]
+    fn same_channel_period_prev_and_next_pair_consecutive_edges() {
+        // 100 MHz -> 10 ns/sample. 5 CLK rising edges at 2, 6, 10, 14, 18 (period 40 ns).
+        let mut s = vec![0u16; 24];
+        for k in 0..5 {
+            let r = 2 + k * 4;
+            s[r] |= 1;
+            s[r + 1] |= 1;
+        }
+        let snap = snap_from(100_000_000, &s, 8);
+
+        let mut prev_period = base_rule("clk-prev-period");
+        prev_period.source_ch = 0;
+        prev_period.source_edge = EdgeKind::Rising;
+        prev_period.target_ch = 0;
+        prev_period.target_edge = EdgeKind::Rising;
+        prev_period.search = TargetSearch::Prev;
+        prev_period.min_ns = Some(20.0);
+
+        let mut next_period = prev_period.clone();
+        next_period.id = "clk-next-period".into();
+        next_period.search = TargetSearch::Next;
+
+        let res = evaluate_timing_contracts(&snap, &[prev_period.clone(), next_period], None, None);
+        // N = 5 rising edges -> N - 1 = 4 consecutive period pairs; only boundary edge has no partner.
+        assert_eq!(res[0].total_pairs, 4);
+        assert_eq!(res[0].unpaired, 1);
+        assert_eq!(res[0].min_ns, Some(40.0));
+        assert_eq!(res[0].max_ns, Some(40.0));
+        assert_eq!(res[1].total_pairs, 4);
+        assert_eq!(res[1].unpaired, 1);
+        assert_eq!(res[1].min_ns, Some(40.0));
+        assert_eq!(res[1].max_ns, Some(40.0));
+
+        // Windowed after first rising edge (start_sample = 5): all N - 1 = 4 evaluated rising edges pair with 0 unpaired.
+        let res_win = &evaluate_timing_contracts(&snap, &[prev_period], Some(5), None)[0];
+        assert_eq!(res_win.total_pairs, 4);
+        assert_eq!(res_win.unpaired, 0);
+        assert_eq!(res_win.min_ns, Some(40.0));
     }
 }

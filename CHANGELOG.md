@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.5.0 — Capture Diff, Timing Contracts & Bus Pipeline Tracer
+
+Major release introducing three cross-capture and cross-protocol analysis capabilities in Rust, plus a redesigned visual README showcase.
+
+### Cross-Capture Diff (`Diff` tab)
+- **Golden vs. Suspect Reference Alignment**: Pin the current capture (or load any `.sr` / `.vcd` file) as a Golden Reference without replacing the active trace; align by Trigger, First Edge, or Marker A across matching channel names or indices — even across different sample rates.
+- **Ghost Waveform Overlay & Structural Divergence Spans**: Render the reference trace as a translucent ghost overlay directly behind live waveforms, highlighting edge skew, missing/extra edges, and level mismatches with configurable tolerance and optional per-burst resync.
+- **Myers Protocol Diff**: Diff decoded protocol streams between Golden and Suspect captures with collapsed unchanged runs, timing deltas (`Δµs`), and automatic status-regression flags (e.g. ACK → NACK).
+
+### Declarative Timing Contracts (`Rules` tab)
+- **Setup, Hold, Handshake & Pulse Rules**: Define cross-channel or single-channel timing assertions (`min` / `max` bounds, optional qualifier gating for SPI/I²C frames, and edge polarity).
+- **Auto-Suggest & Quantization Guardrails**: Automatically suggest sensible timing contracts from active signals and warn when sample-rate quantization makes a margin check marginal.
+- **Margin Stats, Histograms & Waveform Brackets**: View min/median/p95/max latency, 16-bin latency histograms, up to 500 click-to-glide violations, and live pass/fail timing brackets drawn directly on the waveform.
+
+### Bus Pipeline Tracer (`Flow` tab)
+- **Multi-Hop Causal Stitching**: Chain 2–5 stages across decoded protocols (UART burst text, I²C `S..Sr..P` transactions, SPI, CAN, 1-Wire, I²S, Parallel, WS2812), GPIO edges, and PWM duty-cycle shifts with Strict FIFO or Nearest-Preceding matching policies.
+- **End-to-End Latency & Bottleneck Attribution**: Auto-suggest multi-bus pipelines, inspect per-hop and end-to-end latency percentiles, surface stalled/unmatched hops, and render causal latency arcs directly over the waveform.
+
+### Documentation & Cleanup
+- **Remotion Visual README Tour**: Added annotated, zoomed GIFs and Retina stills covering both **The basics** (capture/triggers, instant pulse measurements & `A → B` markers, `⌘`-click glide zoom, channel organization & `.sr`/`.vcd`) and **Advanced features** (Auto-Detect & Live Serial Terminal, 9 native decoders with WS2812 RGB swatches & CAN 2.0, Glitch Filter, Anomaly Hunter & Range Stats, Command Palette & AI Diagnostic Reports).
+- **Repo Hygiene**: Removed temporary `my-video/` template and `-/` test fixture directories.
+
 ## v0.4.0 — Signal Intelligence & Pro Analysis Release
 
 Major release bringing capabilities that surpass both Saleae Logic 2 and PulseView while remaining open, hardware-agnostic, and Rust-fast.
