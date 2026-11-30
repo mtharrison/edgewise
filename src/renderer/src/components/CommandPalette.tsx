@@ -4,17 +4,25 @@ import {
   addBookmark,
   addDecoder,
   clearCapture,
+  clearReference,
   copyDiagnosticReport,
   DECODER_DESC,
   DECODER_NAMES,
   exportDecoded,
   fit,
+  loadReferenceFile,
   openFile,
+  pinReference,
   resetSettings,
   runAutoDetect,
+  runCaptureDiff,
+  runPipelineTrace,
+  runTimingContracts,
   saveFile,
   setGlitchFilter,
   showAllChannels,
+  suggestContractsFromDecoders,
+  suggestPipelinesFromContext,
   toggleCapture
 } from '../actions'
 import { get, set, useStore } from '../store'
@@ -42,6 +50,89 @@ export function CommandPalette() {
       { id: 'copy-report', category: 'Signal Intelligence', title: 'Copy AI / Diagnostic Report (Markdown)', hint: '⌘⇧C', run: () => copyDiagnosticReport() },
       { id: 'tab-stats', category: 'Inspector', title: 'Open Per-Channel Range Statistics', run: () => set({ inspectorTab: 'stats' }) },
       { id: 'tab-anomalies', category: 'Inspector', title: 'Open Issues & Anomaly Hunter', run: () => set({ inspectorTab: 'anomalies' }) },
+      { id: 'tab-diff', category: 'Inspector', title: 'Open Capture Diff (Golden vs. Suspect)', run: () => set({ inspectorTab: 'diff' }) },
+      {
+        id: 'diff-pin',
+        category: 'Capture Diff',
+        title: 'Pin Current Capture as Golden Reference',
+        run: () => {
+          set({ inspectorTab: 'diff' })
+          void pinReference()
+        }
+      },
+      {
+        id: 'diff-load',
+        category: 'Capture Diff',
+        title: 'Load Reference File (.sr or .vcd) for Diff…',
+        run: () => {
+          set({ inspectorTab: 'diff' })
+          void loadReferenceFile()
+        }
+      },
+      { id: 'diff-clear', category: 'Capture Diff', title: 'Clear Golden Reference', run: () => void clearReference() },
+      {
+        id: 'diff-toggle-ghost',
+        category: 'Capture Diff',
+        title: 'Toggle Ghost Reference Waveform Overlay',
+        run: () => set({ diff: { ...get().diff, ghostOverlay: !get().diff.ghostOverlay } })
+      },
+      {
+        id: 'diff-run',
+        category: 'Capture Diff',
+        title: 'Recompute Capture Diff',
+        run: () => {
+          set({ inspectorTab: 'diff' })
+          void runCaptureDiff()
+        }
+      },
+      {
+        id: 'contracts-open',
+        category: 'Timing Contracts',
+        title: 'Timing Contracts: Open Contracts Tab',
+        run: () => set({ inspectorTab: 'contracts' })
+      },
+      {
+        id: 'contracts-suggest',
+        category: 'Timing Contracts',
+        title: 'Timing Contracts: Auto-Suggest from Decoders',
+        run: () => {
+          set({ inspectorTab: 'contracts' })
+          void suggestContractsFromDecoders()
+        }
+      },
+      {
+        id: 'contracts-run',
+        category: 'Timing Contracts',
+        title: 'Timing Contracts: Run All Contracts',
+        run: () => {
+          set({ inspectorTab: 'contracts' })
+          void runTimingContracts()
+        }
+      },
+      {
+        id: 'pipeline-open',
+        category: 'Bus Pipeline Tracer',
+        title: 'Bus Pipeline Tracer: Open Pipeline Tab',
+        run: () => set({ inspectorTab: 'pipeline' })
+      },
+      {
+        id: 'pipeline-suggest',
+        category: 'Bus Pipeline Tracer',
+        title: 'Bus Pipeline Tracer: Auto-Template from Active Buses',
+        run: () => {
+          set({ inspectorTab: 'pipeline' })
+          void suggestPipelinesFromContext()
+        }
+      },
+      {
+        id: 'pipeline-run',
+        category: 'Bus Pipeline Tracer',
+        title: 'Bus Pipeline Tracer: Trace Active Pipeline',
+        run: () => {
+          set({ inspectorTab: 'pipeline' })
+          void runPipelineTrace()
+        }
+      },
       {
         id: 'add-bookmark',
         category: 'Inspector',

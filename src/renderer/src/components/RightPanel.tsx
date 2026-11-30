@@ -25,19 +25,29 @@ import {
   applyDetectedProtocol,
   autoDetectUartBaud,
   centerOn,
+  contractsInputKey,
   DECODER_DESC,
   DECODER_NAMES,
+  diffInputKey,
   exportDecoded,
   frameSpan,
   glideToSample,
   hardwareChannelNames,
+  isBusy,
+  pipelineInputKey,
   removeBookmark,
   removeDecoder,
   renameBookmark,
   runAutoDetect,
+  runCaptureDiff,
+  runPipelineTrace,
+  runTimingContracts,
   toggleDecoderVisible,
   updateDecoder
 } from '../actions'
+import { ContractsPanel } from './ContractsPanel'
+import { DiffPanel } from './DiffPanel'
+import { PipelinePanel } from './PipelinePanel'
 import { fmtCount, fmtFreq, fmtTime } from '../format'
 import { get, set, useStore, type InspectorTab } from '../store'
 import type {
@@ -425,6 +435,9 @@ function Inspector() {
   const bookmarks = useStore((s) => s.bookmarks)
   const status = useStore((s) => s.status)
   const channels = useStore((s) => s.channels)
+  const diff = useStore((s) => s.diff)
+  const contracts = useStore((s) => s.contracts)
+  const pipeline = useStore((s) => s.pipeline)
   const [anomalies, setAnomalies] = useState<Anomaly[]>([])
   const [stats, setStats] = useState<ChannelStats[]>([])
 
@@ -440,6 +453,35 @@ function Inspector() {
       live = false
     }
   }, [status.captureId, status.samples, status.decodeGen])
+
+  // Debounced Capture Diff refresh so both DiffPanel and Canvas ribbons stay fresh.
+  const channelNamesKey = useMemo(() => hardwareChannelNames().join('\0'), [channels])
+  useEffect(() => {
+    if (!diff.reference || status.samples === 0) {
+      if (diff.report && status.samples === 0) {
+        set({ diff: { ...get().diff, report: null, reportKey: null, computing: false, error: null } })
+      }
+      return
+    }
+    if (isBusy(status)) return
+    if (diffInputKey() === diff.reportKey) return
+    const timer = setTimeout(() => {
+      void runCaptureDiff()
+    }, 80)
+    return () => clearTimeout(timer)
+  }, [
+    diff.reference,
+    diff.anchor,
+    diff.tolNs,
+    diff.perBurstResync,
+    diff.reportKey,
+    status.captureId,
+    status.samples,
+    status.state,
+    status.decodeGen,
+    markers.a,
+    channelNamesKey
+  ])
 
   // Refresh range stats when viewing Stats tab or when markers/capture change.
   useEffect(() => {
@@ -457,34 +499,186 @@ function Inspector() {
     }
   }, [tab, status.captureId, status.samples, markers.a, markers.b])
 
+  // Debounced Timing Contracts refresh when rules, scope, markers, or capture change.
+  useEffect(() => {
+    if (contracts.rules.length === 0 || status.samples === 0) {
+      if (contracts.results.length > 0 || contracts.resultKey !== null) {
+        set({ contracts: { ...get().contracts, results: [], resultKey: null, running: false, error: null } })
+      }
+      return
+    }
+    if (isBusy(status)) return
+    if (contractsInputKey() === contracts.resultKey) return
+    const timer = setTimeout(() => {
+      void runTimingContracts()
+    }, 80)
+    return () => clearTimeout(timer)
+  }, [
+    contracts.rules,
+    contracts.scope,
+    contracts.resultKey,
+    status.captureId,
+    status.samples,
+    status.samplerate,
+    status.glitchFilter,
+    status.state,
+    markers.a,
+    markers.b
+  ])
+
+  // Debounced Bus Pipeline Tracer refresh when active pipeline, decoders, or capture change.
+  useEffect(() => {
+    const spec = pipeline.specs.find((p) => p.id === pipeline.activeSpecId) ?? null
+    if (!spec || status.samples === 0) {
+      if (pipeline.report || pipeline.reportKey !== null) {
+        set({
+          pipeline: {
+            ...get().pipeline,
+            report: null,
+            selectedTraceId: null,
+            reportKey: null,
+            running: false,
+            error: null
+          }
+        })
+      }
+      return
+    }
+    if (isBusy(status) || status.decoding) return
+    if (pipelineInputKey() === pipeline.reportKey) return
+    const timer = setTimeout(() => {
+      void runPipelineTrace()
+    }, 80)
+    return () => clearTimeout(timer)
+  }, [
+    pipeline.specs,
+    pipeline.activeSpecId,
+    pipeline.reportKey,
+    status.captureId,
+    status.samples,
+    status.samplerate,
+    status.decodeGen,
+    status.glitchFilter,
+    status.state,
+    status.decoding
+  ])
+
   const setTab = (t: InspectorTab) => set({ inspectorTab: t })
+  const diffChanges = (diff.report?.totalDivergences ?? 0) + (diff.report?.totalHunkChanges ?? 0)
+  const diffRegressions = diff.report?.totalRegressions ?? 0
+  const contractFailCount = contracts.results.reduce((acc, r) => acc + r.failed + r.unpaired, 0)
+  const contractMargCount = contracts.results.reduce((acc, r) => acc + r.marginal, 0)
+  const contractPassCount = contracts.results.reduce((acc, r) => acc + r.passed, 0)
+  const pipelineStalledCount = pipeline.report?.stalledCount ?? 0
+  const pipelineCompleteCount = pipeline.report?.completeCount ?? 0
 
   return (
     <Section
-      title="Timing"
+      title="Inspector"
       extra={
-        <div className="tabs">
-          <button className={`tab ${tab === 'timing' ? 'on' : ''}`} onClick={() => setTab('timing')}>
-            Markers
-          </button>
-          <button className={`tab ${tab === 'stats' ? 'on' : ''}`} onClick={() => setTab('stats')}>
-            Stats
-          </button>
-          <button className={`tab ${tab === 'anomalies' ? 'on' : ''}`} onClick={() => setTab('anomalies')}>
-            Issues
-            {anomalies.length > 0 && <span className="badge warn">{anomalies.length}</span>}
-          </button>
-          <button className={`tab ${tab === 'bookmarks' ? 'on' : ''}`} onClick={() => setTab('bookmarks')}>
-            Marks
-            {bookmarks.length > 0 && <span className="badge">{bookmarks.length}</span>}
-          </button>
-        </div>
+        diff.reference ? (
+          <span className="scope-pill diff-ref-pill" title={`Golden Reference: ${diff.reference.sourceLabel}`}>
+            Ref: {diff.reference.sourceLabel}
+          </span>
+        ) : undefined
       }
     >
+      <div className="tabs inspector-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'timing'}
+          data-testid="tab-timing"
+          className={`tab ${tab === 'timing' ? 'on' : ''}`}
+          onClick={() => setTab('timing')}
+        >
+          Markers
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'stats'}
+          data-testid="tab-stats"
+          className={`tab ${tab === 'stats' ? 'on' : ''}`}
+          onClick={() => setTab('stats')}
+        >
+          Stats
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'anomalies'}
+          data-testid="tab-anomalies"
+          className={`tab ${tab === 'anomalies' ? 'on' : ''}`}
+          onClick={() => setTab('anomalies')}
+        >
+          Issues
+          {anomalies.length > 0 && <span className="badge warn">{anomalies.length}</span>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'bookmarks'}
+          data-testid="tab-bookmarks"
+          className={`tab ${tab === 'bookmarks' ? 'on' : ''}`}
+          onClick={() => setTab('bookmarks')}
+        >
+          Marks
+          {bookmarks.length > 0 && <span className="badge">{bookmarks.length}</span>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'diff'}
+          data-testid="tab-diff"
+          className={`tab ${tab === 'diff' ? 'on' : ''}`}
+          onClick={() => setTab('diff')}
+        >
+          Diff
+          {diffChanges > 0 && (
+            <span className={`badge ${diffRegressions > 0 ? 'danger' : 'warn'}`}>{diffChanges}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'contracts'}
+          data-testid="tab-contracts"
+          className={`tab ${tab === 'contracts' ? 'on' : ''}`}
+          onClick={() => setTab('contracts')}
+        >
+          Contracts
+          {contractFailCount > 0 ? (
+            <span className="badge danger">{contractFailCount}</span>
+          ) : contractMargCount > 0 ? (
+            <span className="badge warn">{contractMargCount}</span>
+          ) : contractPassCount > 0 ? (
+            <span className="badge ok">✓</span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'pipeline'}
+          data-testid="tab-pipeline"
+          className={`tab ${tab === 'pipeline' ? 'on' : ''}`}
+          onClick={() => setTab('pipeline')}
+        >
+          Pipeline
+          {pipelineStalledCount > 0 ? (
+            <span className="badge danger">{pipelineStalledCount}</span>
+          ) : pipelineCompleteCount > 0 ? (
+            <span className="badge ok">{pipelineCompleteCount}</span>
+          ) : null}
+        </button>
+      </div>
       {tab === 'timing' && <TimingView />}
       {tab === 'stats' && <StatsView stats={stats} channels={channels} hasRange={markers.a !== null && markers.b !== null} />}
       {tab === 'anomalies' && <AnomaliesView anomalies={anomalies} rate={status.samplerate} trigger={status.trigger} />}
       {tab === 'bookmarks' && <BookmarksView rate={status.samplerate} trigger={status.trigger} />}
+      {tab === 'diff' && <DiffPanel />}
+      {tab === 'contracts' && <ContractsPanel />}
+      {tab === 'pipeline' && <PipelinePanel />}
     </Section>
   )
 }

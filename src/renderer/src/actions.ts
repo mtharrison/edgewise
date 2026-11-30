@@ -1,15 +1,35 @@
 import { bridge, engine } from './api'
 import { fmtTime } from './format'
 import { fitToDevice, overlayChannels, type Saved, type SavedDecoder } from './settings'
-import { BOOKMARK_COLORS, DECODER_COLORS, get, makeChannels, set, useStore } from './store'
+import {
+  BOOKMARK_COLORS,
+  DECODER_COLORS,
+  get,
+  makeChannels,
+  set,
+  useStore,
+  type ContractScope,
+  type ContractsState,
+  type PipelineState,
+  type PipelineStatusFilter
+} from './store'
 import type {
+  CaptureDiffReport,
+  CausalTrace,
   DecoderConfig,
   DecoderInst,
   DecoderKind,
   DetectedProtocol,
   DeviceInfo,
+  PipelineSpec,
+  PipelineStage,
+  PipelineTraceReport,
   PulseTrigger,
+  ReferenceSummary,
   Status,
+  TimingContractResult,
+  TimingContractRule,
+  TimingViolation,
   TriggerCondition
 } from './types'
 import { clampViewTo, frameRange, viewPath, type ViewRange } from './view'
@@ -111,8 +131,8 @@ export function resetSettings() {
   if (isBusy(status)) return
   pendingRestore = null
   for (const d of decoders) engine.removeDecoder(d.id)
-  const { duration, pretrigger, pretriggerTime, samplerate, table } = useStore.getInitialState()
-  set({ decoders: [], table, duration, pretrigger, pretriggerTime, samplerate, pulseTrigger: null })
+  const { duration, pretrigger, pretriggerTime, samplerate, table, contracts, pipeline } = useStore.getInitialState()
+  set({ decoders: [], table, contracts, pipeline, duration, pretrigger, pretriggerTime, samplerate, pulseTrigger: null })
   if (devices.length) selectDevice(devices[0].id)
   set({ channels: makeChannels(get().channels.length) })
 }
@@ -133,7 +153,14 @@ export async function startCapture() {
   const trigger = channels.filter((c) => c.trigger).map((c) => ({ channel: c.index, condition: c.trigger! }))
   const sampleLimit = duration === 0 ? 0 : Math.round(duration * samplerate)
   try {
-    set({ follow: true, markers: { a: null, b: null }, bookmarks: [], autoDetect: null })
+    set({
+      follow: true,
+      markers: { a: null, b: null },
+      bookmarks: [],
+      autoDetect: null,
+      contracts: resetContractEvaluationState(get().contracts),
+      pipeline: resetPipelineReportState(get().pipeline)
+    })
     await engine.start({
       deviceId,
       samplerate,
@@ -165,7 +192,14 @@ export async function clearCapture() {
   if (isBusy(status) || status.samples === 0) return
   if (!(await bridge.confirmClear())) return
   await engine.clear()
-  set({ markers: { a: null, b: null }, bookmarks: [], measurement: null, autoDetect: null })
+  set({
+    markers: { a: null, b: null },
+    bookmarks: [],
+    measurement: null,
+    autoDetect: null,
+    contracts: resetContractEvaluationState(get().contracts),
+    pipeline: resetPipelineReportState(get().pipeline)
+  })
   await pollStatus()
 }
 
@@ -470,7 +504,17 @@ export function removeDecoder(id: number) {
   const decoders = get().decoders.filter((d) => d.id !== id)
   const curTable = get().table
   const table = curTable.decoder === id ? { ...curTable, decoder: decoders[0]?.id ?? null, row: 0, focus: null } : curTable
-  set({ decoders, table })
+  const curPipe = get().pipeline
+  const spec = activePipelineSpec(get())
+  const refsDeleted =
+    spec?.stages.some(
+      (st) => (st.kind.kind === 'decoder' || st.kind.kind === 'pwmDutyShift') && st.kind.decoderId === id
+    ) ?? false
+  set({
+    decoders,
+    table,
+    ...(refsDeleted ? { pipeline: resetPipelineReportState(curPipe) } : {})
+  })
 }
 
 export function toggleDecoderVisible(id: number) {
@@ -557,7 +601,15 @@ export async function openFile() {
   if (!path) return
   try {
     const names = await engine.load(path)
-    set({ channels: makeChannels(names.length, names), follow: true, markers: { a: null, b: null }, bookmarks: [], autoDetect: null })
+    set({
+      channels: makeChannels(names.length, names),
+      follow: true,
+      markers: { a: null, b: null },
+      bookmarks: [],
+      autoDetect: null,
+      contracts: resetContractEvaluationState(get().contracts),
+      pipeline: resetPipelineReportState(get().pipeline)
+    })
     await pollStatus()
     fit()
     toast(`Opened ${path.split(/[\\/]/).pop()}`)
@@ -600,4 +652,770 @@ export async function copyDiagnosticReport() {
   } catch (e) {
     toast(String((e as Error).message ?? e))
   }
+}
+
+// ---- capture diff (Golden vs. Suspect) ----
+
+export function diffInputKey(s = get()): string {
+  const ref = s.diff.reference
+  if (!ref) return 'no-ref'
+  const chNames = Array.from({ length: s.channels.length }, (_, i) => `D${i}`)
+  for (const c of s.channels) {
+    if (c.index >= 0 && c.index < chNames.length) chNames[c.index] = c.name
+  }
+  const markerA = s.markers.a !== null ? Math.round(s.markers.a) : 'null'
+  return [
+    ref.sourceLabel,
+    ref.samples,
+    ref.samplerate,
+    ref.fromFile ? 1 : 0,
+    ref.markerA ?? 'null',
+    s.status.captureId,
+    s.status.samples,
+    s.status.decodeGen,
+    markerA,
+    chNames.join('\0'),
+    s.diff.anchor,
+    s.diff.tolNs,
+    s.diff.perBurstResync ? 1 : 0
+  ].join('|')
+}
+
+export async function pinReference(): Promise<ReferenceSummary | null> {
+  const { status, markers } = get()
+  if (status.samples === 0) {
+    toast('Capture or open a trace first')
+    return null
+  }
+  if (isBusy(status)) {
+    toast('Stop capture before pinning Golden Reference')
+    return null
+  }
+  try {
+    const ma = markers.a !== null ? Math.round(markers.a) : null
+    const ref = await engine.pinReference(ma, hardwareChannelNames())
+    const cur = get().diff
+    const nextAnchor = cur.anchor === 'trigger' && ref.trigger === null && ref.firstEdgeSample !== null ? 'firstEdge' : cur.anchor
+    set({
+      diff: {
+        ...cur,
+        reference: ref,
+        anchor: nextAnchor,
+        report: null,
+        reportKey: null,
+        error: null
+      }
+    })
+    toast(`Pinned "${ref.sourceLabel}" as Golden Reference`)
+    if (get().status.samples > 0 && !isBusy(get().status)) {
+      await runCaptureDiff()
+    }
+    return ref
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return null
+  }
+}
+
+export async function loadReferenceFile(): Promise<ReferenceSummary | null> {
+  const path = await bridge.openDialog()
+  if (!path) return null
+  try {
+    const ref = await engine.loadReferenceFile(path)
+    const cur = get().diff
+    const nextAnchor = cur.anchor === 'trigger' && ref.trigger === null && ref.firstEdgeSample !== null ? 'firstEdge' : cur.anchor
+    set({
+      diff: {
+        ...cur,
+        reference: ref,
+        anchor: nextAnchor,
+        report: null,
+        reportKey: null,
+        error: null
+      }
+    })
+    toast(`Loaded "${path.split(/[\\/]/).pop()}" as Golden Reference`)
+    if (get().status.samples > 0 && !isBusy(get().status)) {
+      await runCaptureDiff()
+    }
+    return ref
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return null
+  }
+}
+
+export async function clearReference(): Promise<void> {
+  await engine.clearReference()
+  set({
+    diff: {
+      ...get().diff,
+      reference: null,
+      report: null,
+      reportKey: null,
+      computing: false,
+      error: null
+    }
+  })
+  toast('Cleared Golden Reference')
+}
+
+export async function refreshReferenceStatus(): Promise<ReferenceSummary | null> {
+  const ref = await engine.referenceStatus()
+  const cur = get().diff
+  set({
+    diff: {
+      ...cur,
+      reference: ref,
+      ...(ref ? {} : { report: null, reportKey: null, error: null })
+    }
+  })
+  return ref
+}
+
+export async function runCaptureDiff(): Promise<CaptureDiffReport | null> {
+  const st = get()
+  if (!st.diff.reference || st.status.samples === 0 || isBusy(st.status)) {
+    if (st.diff.report && st.status.samples === 0) {
+      set({ diff: { ...st.diff, report: null, reportKey: null, computing: false } })
+    }
+    return null
+  }
+  const reqKey = diffInputKey(st)
+  set({ diff: { ...st.diff, computing: true, error: null } })
+  try {
+    const curMarkerA = st.markers.a !== null ? Math.round(st.markers.a) : null
+    const report = await engine.computeDiff(
+      st.diff.anchor,
+      curMarkerA,
+      st.diff.tolNs,
+      hardwareChannelNames(),
+      st.diff.perBurstResync
+    )
+    if (diffInputKey() !== reqKey || !get().diff.reference) {
+      if (get().diff.computing) {
+        set({ diff: { ...get().diff, computing: false } })
+      }
+      return null
+    }
+    set({
+      diff: {
+        ...get().diff,
+        report,
+        reportKey: reqKey,
+        computing: false,
+        error: null
+      }
+    })
+    return report
+  } catch (e) {
+    if (diffInputKey() === reqKey) {
+      set({
+        diff: {
+          ...get().diff,
+          computing: false,
+          error: String((e as Error).message ?? e)
+        }
+      })
+    }
+    return null
+  }
+}
+
+export function glideToDiffTime(curTS: number, spanS = 0): void {
+  const { status, diff } = get()
+  if (status.samples === 0 || status.samplerate <= 0 || !Number.isFinite(curTS)) return
+  const t0CurS = diff.report?.t0CurS ?? (status.trigger !== null ? status.trigger / status.samplerate : 0)
+  const startSample = (t0CurS + curTS) * status.samplerate
+  if (spanS > 0) {
+    frameSpan(startSample, Math.max(startSample + spanS * status.samplerate, startSample + 4))
+  } else {
+    glideToSample(startSample, Math.max(4, status.samplerate * 2e-6))
+  }
+}
+
+// ---- timing contracts (F2) ----
+
+function resetContractEvaluationState(contracts: ContractsState): ContractsState {
+  return {
+    ...contracts,
+    results: [],
+    selectedViolationIndex: null,
+    selectedWorstPairRuleId: null,
+    bracket: null,
+    running: false,
+    error: null,
+    resultKey: null
+  }
+}
+
+export function contractBoundsSamples(s = get()): [number | null, number | null] {
+  if (s.contracts.scope !== 'markers' || s.markers.a === null || s.markers.b === null || s.status.samples === 0) {
+    return [null, null]
+  }
+  const lo = Math.max(0, Math.floor(Math.min(s.markers.a, s.markers.b)))
+  const hi = Math.min(s.status.samples, Math.ceil(Math.max(s.markers.a, s.markers.b)))
+  return lo < hi ? [lo, hi] : [null, null]
+}
+
+export function contractsInputKey(s = get()): string {
+  const [lo, hi] = contractBoundsSamples(s)
+  return [
+    s.status.captureId,
+    s.status.samples,
+    s.status.samplerate,
+    s.status.glitchFilter,
+    lo ?? 'null',
+    hi ?? 'null',
+    JSON.stringify(s.contracts.rules)
+  ].join('|')
+}
+
+export function setContractScope(scope: ContractScope): void {
+  const cur = get().contracts
+  if (cur.scope === scope) return
+  set({
+    contracts: {
+      ...cur,
+      scope,
+      selectedViolationIndex: null,
+      selectedWorstPairRuleId: null,
+      bracket: null
+    }
+  })
+}
+
+export function addContractRule(rule: Omit<TimingContractRule, 'id'> & { id?: string }): TimingContractRule {
+  const id = rule.id?.trim() || `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const created: TimingContractRule = { ...rule, id }
+  const cur = get().contracts
+  set({
+    contracts: {
+      ...cur,
+      rules: [...cur.rules, created],
+      selectedContractId: created.id
+    }
+  })
+  return created
+}
+
+export function updateContractRule(id: string, patch: Partial<TimingContractRule>): void {
+  const cur = get().contracts
+  const clearBracket = cur.bracket?.ruleId === id
+  set({
+    contracts: {
+      ...cur,
+      rules: cur.rules.map((r) => (r.id === id ? { ...r, ...patch, id } : r)),
+      ...(clearBracket ? { bracket: null, selectedViolationIndex: null, selectedWorstPairRuleId: null } : {})
+    }
+  })
+}
+
+export function deleteContractRule(id: string): void {
+  const cur = get().contracts
+  const clearSel = cur.selectedContractId === id
+  const clearBracket = cur.bracket?.ruleId === id
+  set({
+    contracts: {
+      ...cur,
+      rules: cur.rules.filter((r) => r.id !== id),
+      results: cur.results.filter((r) => r.ruleId !== id),
+      ...(clearSel ? { selectedContractId: null, selectedViolationIndex: null, selectedWorstPairRuleId: null } : {}),
+      ...(clearBracket ? { bracket: null, selectedViolationIndex: null, selectedWorstPairRuleId: null } : {})
+    }
+  })
+}
+
+function ruleSignature(r: TimingContractRule): string {
+  return [r.sourceCh, r.sourceEdge, r.targetCh, r.targetEdge, r.search, r.qualifierCh ?? 'none', r.qualifierHigh ? 1 : 0].join(':')
+}
+
+export async function suggestContractsFromDecoders(): Promise<TimingContractRule[]> {
+  try {
+    const suggested = await engine.suggestTimingContracts()
+    if (!suggested.length) {
+      toast('Add a SPI, I²C, Parallel, or UART decoder first to auto-suggest contracts')
+      return []
+    }
+    const cur = get().contracts
+    const existingSigs = new Set(cur.rules.map(ruleSignature))
+    const existingIds = new Set(cur.rules.map((r) => r.id))
+    const added: TimingContractRule[] = []
+    for (const r of suggested) {
+      const sig = ruleSignature(r)
+      if (existingSigs.has(sig)) continue
+      existingSigs.add(sig)
+      let id = r.id
+      let n = 2
+      while (existingIds.has(id)) {
+        id = `${r.id}-${n++}`
+      }
+      existingIds.add(id)
+      added.push({ ...r, id })
+    }
+    if (!added.length) {
+      toast('All suggested decoder contracts are already added')
+      return []
+    }
+    set({
+      contracts: {
+        ...get().contracts,
+        rules: [...get().contracts.rules, ...added],
+        selectedContractId: added[0].id
+      }
+    })
+    toast(`Added ${added.length} timing contract${added.length === 1 ? '' : 's'}`)
+    const st = get().status
+    if (st.samples > 0 && !isBusy(st)) {
+      await runTimingContracts()
+    }
+    return added
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return []
+  }
+}
+
+export async function runTimingContracts(): Promise<TimingContractResult[]> {
+  const st = get()
+  if (st.status.samples === 0 || isBusy(st.status) || st.contracts.rules.length === 0) {
+    if (st.contracts.results.length > 0 || st.contracts.resultKey !== null || st.contracts.running) {
+      set({
+        contracts: {
+          ...st.contracts,
+          results: [],
+          resultKey: null,
+          running: false
+        }
+      })
+    }
+    return []
+  }
+  const reqKey = contractsInputKey(st)
+  set({ contracts: { ...st.contracts, running: true, error: null } })
+  try {
+    const [lo, hi] = contractBoundsSamples(st)
+    const results = await engine.evaluateTimingContracts(st.contracts.rules, lo, hi)
+    if (contractsInputKey() !== reqKey) {
+      if (get().contracts.running) {
+        set({ contracts: { ...get().contracts, running: false } })
+      }
+      return []
+    }
+    const cur = get().contracts
+    const keepBracket = cur.bracket && cur.rules.some((r) => r.id === cur.bracket!.ruleId)
+    set({
+      contracts: {
+        ...cur,
+        results,
+        resultKey: reqKey,
+        running: false,
+        error: null,
+        ...(keepBracket ? {} : { bracket: null, selectedViolationIndex: null, selectedWorstPairRuleId: null })
+      }
+    })
+    return results
+  } catch (e) {
+    if (contractsInputKey() === reqKey) {
+      set({
+        contracts: {
+          ...get().contracts,
+          running: false,
+          error: String((e as Error).message ?? e)
+        }
+      })
+    }
+    return []
+  }
+}
+
+export function selectContractViolation(rule: TimingContractRule, violation: TimingViolation, index: number): void {
+  const cur = get().contracts
+  if (cur.selectedContractId === rule.id && cur.selectedViolationIndex === index && cur.bracket !== null) {
+    clearContractBracket()
+    return
+  }
+  if (violation.dstSample !== null) {
+    const lo = Math.min(violation.srcSample, violation.dstSample)
+    const hi = Math.max(violation.srcSample, violation.dstSample)
+    frameSpan(lo, Math.max(hi, lo + 4))
+  } else {
+    glideToSample(violation.srcSample, Math.max(4, get().status.samplerate * 2e-6))
+  }
+  const deltaStr = violation.deltaNs !== null ? fmtTime(violation.deltaNs * 1e-9, 4) : 'Unpaired'
+  const marginStr =
+    violation.marginNs !== null ? ` (${violation.marginNs >= 0 ? '+' : ''}${fmtTime(violation.marginNs * 1e-9, 3)})` : ''
+  const status: 'pass' | 'marginal' | 'fail' = violation.kind === 'marginal' ? 'marginal' : 'fail'
+  set({
+    contracts: {
+      ...get().contracts,
+      selectedContractId: rule.id,
+      selectedViolationIndex: index,
+      selectedWorstPairRuleId: null,
+      bracket: {
+        ruleId: rule.id,
+        srcCh: rule.sourceCh,
+        dstCh: rule.targetCh,
+        srcSample: violation.srcSample,
+        dstSample: violation.dstSample,
+        label: `${deltaStr}${marginStr}`,
+        status
+      }
+    }
+  })
+}
+
+export function selectContractWorstPair(rule: TimingContractRule, result: TimingContractResult): void {
+  const pair = result.worstPair
+  if (!pair) return
+  const cur = get().contracts
+  if (cur.selectedContractId === rule.id && cur.selectedWorstPairRuleId === rule.id && cur.bracket !== null) {
+    clearContractBracket()
+    return
+  }
+  const lo = Math.min(pair.srcSample, pair.dstSample)
+  const hi = Math.max(pair.srcSample, pair.dstSample)
+  frameSpan(lo, Math.max(hi, lo + 4))
+  const deltaStr = fmtTime(pair.deltaNs * 1e-9, 4)
+  const marginStr = ` (${pair.marginNs >= 0 ? '+' : ''}${fmtTime(pair.marginNs * 1e-9, 3)})`
+  const status: 'pass' | 'marginal' | 'fail' =
+    pair.marginNs < 0 ? 'fail' : pair.marginNs <= result.quantumNs ? 'marginal' : 'pass'
+  set({
+    contracts: {
+      ...get().contracts,
+      selectedContractId: rule.id,
+      selectedViolationIndex: null,
+      selectedWorstPairRuleId: rule.id,
+      bracket: {
+        ruleId: rule.id,
+        srcCh: rule.sourceCh,
+        dstCh: rule.targetCh,
+        srcSample: pair.srcSample,
+        dstSample: pair.dstSample,
+        label: `${deltaStr}${marginStr}`,
+        status
+      }
+    }
+  })
+}
+
+export function clearContractBracket(): void {
+  set({
+    contracts: {
+      ...get().contracts,
+      selectedViolationIndex: null,
+      selectedWorstPairRuleId: null,
+      bracket: null
+    }
+  })
+}
+
+// ---- bus pipeline tracer (F3) ----
+
+function resetPipelineReportState(pipeline: PipelineState): PipelineState {
+  return {
+    ...pipeline,
+    report: null,
+    selectedTraceId: null,
+    running: false,
+    error: null,
+    reportKey: null
+  }
+}
+
+export function activePipelineSpec(s = get()): PipelineSpec | null {
+  const { specs, activeSpecId } = s.pipeline
+  return specs.find((p) => p.id === activeSpecId) ?? null
+}
+
+export function pipelineInputKey(s = get()): string {
+  const spec = activePipelineSpec(s)
+  if (!spec) return 'no-spec'
+  return [
+    s.status.captureId,
+    s.status.samples,
+    s.status.samplerate,
+    s.status.decodeGen,
+    s.status.glitchFilter,
+    JSON.stringify(spec)
+  ].join('|')
+}
+
+export function selectPipelineSpec(id: string): void {
+  const cur = get().pipeline
+  if (cur.activeSpecId === id) return
+  set({
+    pipeline: {
+      ...cur,
+      activeSpecId: id,
+      report: null,
+      selectedTraceId: null,
+      error: null,
+      reportKey: null
+    }
+  })
+}
+
+export function setPipelineStatusFilter(statusFilter: PipelineStatusFilter): void {
+  set({
+    pipeline: {
+      ...get().pipeline,
+      statusFilter
+    }
+  })
+}
+
+function defaultPipelineStages(): PipelineStage[] {
+  const decs = get().decoders
+  if (decs.length >= 2) {
+    return [
+      {
+        id: 'stage-0',
+        label: decs[0].name,
+        kind: { kind: 'decoder', decoderId: decs[0].id, row: 0, classFilter: null, textContains: null, groupGapUs: 200 },
+        minDelayUs: 0,
+        maxDelayUs: 0
+      },
+      {
+        id: 'stage-1',
+        label: decs[1].name,
+        kind: { kind: 'decoder', decoderId: decs[1].id, row: 0, classFilter: null, textContains: null, groupGapUs: 200 },
+        minDelayUs: 0,
+        maxDelayUs: 5000
+      }
+    ]
+  }
+  const chs = get().channels
+  const ch0 = chs[0]?.index ?? 0
+  const ch1 = chs[1]?.index ?? 0
+  return [
+    {
+      id: 'stage-0',
+      label: chs[0]?.name ?? `D${ch0}`,
+      kind: { kind: 'gpioEdge', channel: ch0, edge: 'rising' },
+      minDelayUs: 0,
+      maxDelayUs: 0
+    },
+    {
+      id: 'stage-1',
+      label: chs[1]?.name ?? `D${ch1}`,
+      kind: { kind: 'gpioEdge', channel: ch1, edge: 'rising' },
+      minDelayUs: 0,
+      maxDelayUs: 5000
+    }
+  ]
+}
+
+export function addPipelineSpec(spec?: Partial<PipelineSpec>): PipelineSpec {
+  const cur = get().pipeline
+  const id = spec?.id?.trim() || `pipe-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const created: PipelineSpec = {
+    id,
+    name: spec?.name?.trim() || `Pipeline ${cur.specs.length + 1}`,
+    matchPolicy: spec?.matchPolicy ?? 'strictFifo',
+    stages: spec?.stages && spec.stages.length >= 2 ? spec.stages : defaultPipelineStages(),
+    ...(spec?.startSample !== undefined ? { startSample: spec.startSample } : {}),
+    ...(spec?.endSample !== undefined ? { endSample: spec.endSample } : {})
+  }
+  set({
+    pipeline: {
+      ...cur,
+      specs: [...cur.specs, created],
+      activeSpecId: created.id,
+      report: null,
+      selectedTraceId: null,
+      error: null,
+      reportKey: null
+    }
+  })
+  return created
+}
+
+export function updatePipelineSpec(id: string, patch: Partial<PipelineSpec>): void {
+  const cur = get().pipeline
+  const isActive = cur.activeSpecId === id
+  set({
+    pipeline: {
+      ...cur,
+      specs: cur.specs.map((p) => (p.id === id ? { ...p, ...patch, id } : p)),
+      ...(isActive ? { selectedTraceId: null, reportKey: null, error: null } : {})
+    }
+  })
+}
+
+export function deletePipelineSpec(id: string): void {
+  const cur = get().pipeline
+  const nextSpecs = cur.specs.filter((p) => p.id !== id)
+  const deletedActive = cur.activeSpecId === id
+  set({
+    pipeline: {
+      ...cur,
+      specs: nextSpecs,
+      ...(deletedActive
+        ? {
+            activeSpecId: nextSpecs[0]?.id ?? null,
+            report: null,
+            selectedTraceId: null,
+            error: null,
+            reportKey: null
+          }
+        : {})
+    }
+  })
+}
+
+function pipelineSignature(p: PipelineSpec): string {
+  return JSON.stringify({
+    name: p.name,
+    stages: p.stages.map((s) => s.kind)
+  })
+}
+
+export async function suggestPipelinesFromContext(): Promise<PipelineSpec[]> {
+  try {
+    const suggested = await engine.suggestPipelines(hardwareChannelNames())
+    if (!suggested.length) {
+      toast('Add decoders or capture bus traffic first to auto-template a pipeline')
+      return []
+    }
+    const cur = get().pipeline
+    const existingSigs = new Set(cur.specs.map(pipelineSignature))
+    const existingIds = new Set(cur.specs.map((p) => p.id))
+    const added: PipelineSpec[] = []
+    let firstMatchId: string | null = null
+
+    for (const s of suggested) {
+      const sig = pipelineSignature(s)
+      if (existingSigs.has(sig)) {
+        if (!firstMatchId) {
+          firstMatchId = cur.specs.find((p) => pipelineSignature(p) === sig)?.id ?? null
+        }
+        continue
+      }
+      existingSigs.add(sig)
+      let id = s.id
+      let n = 2
+      while (existingIds.has(id)) {
+        id = `${s.id}-${n++}`
+      }
+      existingIds.add(id)
+      added.push({ ...s, id })
+    }
+
+    if (!added.length) {
+      if (firstMatchId && cur.activeSpecId !== firstMatchId) {
+        selectPipelineSpec(firstMatchId)
+      }
+      toast('Suggested pipelines are already added')
+      return []
+    }
+
+    set({
+      pipeline: {
+        ...get().pipeline,
+        specs: [...get().pipeline.specs, ...added],
+        activeSpecId: added[0].id,
+        report: null,
+        selectedTraceId: null,
+        error: null,
+        reportKey: null
+      }
+    })
+    toast(`Added ${added.length} bus pipeline${added.length === 1 ? '' : 's'}`)
+
+    const st = get().status
+    if (st.samples > 0 && !isBusy(st) && !st.decoding) {
+      await runPipelineTrace()
+    }
+    return added
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return []
+  }
+}
+
+export async function runPipelineTrace(): Promise<PipelineTraceReport | null> {
+  const st = get()
+  const spec = activePipelineSpec(st)
+  if (!spec || st.status.samples === 0 || isBusy(st.status) || st.status.decoding) {
+    if ((!spec || st.status.samples === 0) && (st.pipeline.report || st.pipeline.reportKey !== null || st.pipeline.running)) {
+      set({
+        pipeline: {
+          ...st.pipeline,
+          report: null,
+          selectedTraceId: null,
+          reportKey: null,
+          running: false
+        }
+      })
+    }
+    return null
+  }
+
+  const reqKey = pipelineInputKey(st)
+  set({ pipeline: { ...st.pipeline, running: true, error: null } })
+  try {
+    const report = await engine.tracePipeline(spec)
+    if (pipelineInputKey() !== reqKey) {
+      if (get().pipeline.running) {
+        set({ pipeline: { ...get().pipeline, running: false } })
+      }
+      return null
+    }
+    const cur = get().pipeline
+    const keepSelected =
+      cur.selectedTraceId !== null && report.traces.some((t) => t.id === cur.selectedTraceId)
+        ? cur.selectedTraceId
+        : null
+    set({
+      pipeline: {
+        ...cur,
+        report,
+        selectedTraceId: keepSelected,
+        reportKey: reqKey,
+        running: false,
+        error: null
+      }
+    })
+    return report
+  } catch (e) {
+    if (pipelineInputKey() === reqKey) {
+      set({
+        pipeline: {
+          ...get().pipeline,
+          running: false,
+          error: String((e as Error).message ?? e)
+        }
+      })
+    }
+    return null
+  }
+}
+
+export function selectCausalTrace(trace: CausalTrace): void {
+  const cur = get().pipeline
+  if (cur.selectedTraceId === trace.id) {
+    clearCausalTraceSelection()
+    return
+  }
+  if (trace.events.length > 0) {
+    const lo = Math.min(...trace.events.map((e) => e.startSample))
+    const hi = Math.max(...trace.events.map((e) => e.endSample))
+    frameSpan(lo, Math.max(hi, lo + 4))
+  }
+  set({
+    pipeline: {
+      ...get().pipeline,
+      selectedTraceId: trace.id
+    }
+  })
+}
+
+export function clearCausalTraceSelection(): void {
+  set({
+    pipeline: {
+      ...get().pipeline,
+      selectedTraceId: null
+    }
+  })
 }

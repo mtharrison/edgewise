@@ -81,11 +81,20 @@ export function Waveform() {
 
   // ---- drawing: coalesced to one frame, one engine round-trip in flight ----
   const draw = useRef({ pending: false, busy: false, again: false })
-  const cache = useRef<{ waveKey: string; wave: Frame['wave']; annKey: string; anns: Map<string, Annotation[]> }>({
+  const cache = useRef<{
+    waveKey: string
+    wave: Frame['wave']
+    annKey: string
+    anns: Map<string, Annotation[]>
+    refKey: string
+    ghostWave: Uint16Array | null
+  }>({
     waveKey: '',
     wave: null,
     annKey: '',
-    anns: new Map()
+    anns: new Map(),
+    refKey: '',
+    ghostWave: null
   })
 
   const render = useCallback(async () => {
@@ -101,32 +110,77 @@ export function Waveform() {
     d.busy = true
     try {
       const st = get()
-      const { view, status } = st
+      const { view, status, diff, markers } = st
       const vis = rowsRef.current
       const cols = Math.ceil(w * dpr)
       const c = cache.current
 
       const waveKey = `${status.captureId}:${status.samples}:${view.start}:${view.spp}:${cols}`
-      if (waveKey !== c.waveKey) {
-        if (status.samples === 0) c.wave = null
-        else if (view.spp >= 1) {
-          c.wave = { kind: 'lod', data: await engine.render(view.start, view.spp / dpr, cols), start: view.start, spp: view.spp }
-        } else {
-          const first = Math.max(0, Math.floor(view.start))
-          c.wave = { kind: 'raw', data: await engine.samples(first, Math.ceil(w * view.spp) + 2), first }
-        }
-        c.waveKey = waveKey
-      }
-
       const end = view.start + w * view.spp
       const decRows = vis.filter((r): r is Extract<Row, { kind: 'decoder' }> => r.kind === 'decoder')
       const annK = `${waveKey}:${status.decodeGen}:${decRows.map((r) => annKey(r.dec.id, r.row)).join(',')}`
-      if (annK !== c.annKey) {
-        const results = await Promise.all(
-          decRows.map((r) => engine.annotations(r.dec.id, r.row, view.start, end, view.spp * 3, 4000))
-        )
-        c.anns = new Map(decRows.map((r, i) => [annKey(r.dec.id, r.row), results[i]]))
+
+      const chNames = Array.from({ length: st.channels.length }, (_, i) => `D${i}`)
+      for (const ch of st.channels) {
+        if (ch.index >= 0 && ch.index < chNames.length) chNames[ch.index] = ch.name
+      }
+      const refActive = Boolean(diff.reference && diff.ghostOverlay && status.samples > 0 && status.samplerate > 0)
+      const markerAKey = diff.anchor === 'markerA' ? (markers.a !== null ? Math.round(markers.a) : 'null') : '-'
+      const refKey = refActive
+        ? `${waveKey}:${diff.reference!.sourceLabel}:${diff.reference!.samples}:${diff.reference!.markerA ?? 'null'}:${diff.anchor}:${markerAKey}:${chNames.join(',')}`
+        : 'off'
+
+      const wavePromise =
+        waveKey === c.waveKey
+          ? null
+          : status.samples === 0
+            ? Promise.resolve<Frame['wave']>(null)
+            : view.spp >= 1
+              ? engine
+                  .render(view.start, view.spp / dpr, cols)
+                  .then((data): Frame['wave'] => ({ kind: 'lod', data, start: view.start, spp: view.spp }))
+              : (() => {
+                  const first = Math.max(0, Math.floor(view.start))
+                  return engine
+                    .samples(first, Math.ceil(w * view.spp) + 2)
+                    .then((data): Frame['wave'] => ({ kind: 'raw', data, first }))
+                })()
+
+      const annsPromise =
+        annK === c.annKey
+          ? null
+          : Promise.all(decRows.map((r) => engine.annotations(r.dec.id, r.row, view.start, end, view.spp * 3, 4000)))
+
+      const refPromise = !refActive
+        ? null
+        : refKey === c.refKey
+          ? null
+          : engine
+              .referenceRender(
+                view.start / status.samplerate,
+                view.spp / dpr / status.samplerate,
+                cols,
+                diff.anchor,
+                markers.a !== null ? Math.round(markers.a) : null,
+                chNames
+              )
+              .catch(() => null)
+
+      const [nextWave, nextAnns, nextRef] = await Promise.all([wavePromise, annsPromise, refPromise])
+      if (wavePromise !== null) {
+        c.wave = nextWave
+        c.waveKey = waveKey
+      }
+      if (annsPromise !== null && nextAnns !== null) {
+        c.anns = new Map(decRows.map((r, i) => [annKey(r.dec.id, r.row), nextAnns[i]]))
         c.annKey = annK
+      }
+      if (!refActive) {
+        c.ghostWave = null
+        c.refKey = 'off'
+      } else if (refPromise !== null) {
+        c.ghostWave = nextRef
+        c.refKey = refKey
       }
 
       const hl = hitTest()
@@ -136,6 +190,19 @@ export function Waveform() {
         setHighlight(hl)
       }
       updateBurst()
+
+      const ghostBounds =
+        refActive && diff.reference && diff.report
+          ? {
+              startSample: (diff.report.t0CurS - diff.report.t0RefS) * status.samplerate,
+              endSample: (diff.report.t0CurS - diff.report.t0RefS + diff.reference.durationS) * status.samplerate
+            }
+          : null
+
+      const activeCausalTrace =
+        st.pipeline.selectedTraceId !== null && st.pipeline.report
+          ? st.pipeline.report.traces.find((t) => t.id === st.pipeline.selectedTraceId) ?? null
+          : null
 
       const ctx = canvas.getContext('2d')!
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -154,7 +221,14 @@ export function Waveform() {
         measurement: st.measurement,
         hoverChannel: st.hover?.channel ?? null,
         highlight: hl,
-        burst: burstRef.current
+        burst: burstRef.current,
+        ghostWave: refActive ? c.ghostWave : null,
+        ghostBounds,
+        diffSpans: refActive && diff.report ? diff.report.divergenceSpans : null,
+        diffT0CurS: diff.report?.t0CurS ?? 0,
+        contractBracket: st.contracts.bracket,
+        causalTrace: activeCausalTrace,
+        causalBottleneckHop: st.pipeline.report?.bottleneckHopIndex ?? null
       })
     } finally {
       d.busy = false

@@ -4,25 +4,90 @@
 
 <h1 align="center">Edgewise</h1>
 
-<p align="center">A modern logic analyzer with signal intelligence. Electron + React UI, Rust core.</p>
+<p align="center">
+  A modern logic analyzer with signal intelligence. Electron + React UI, Rust core.<br>
+  <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#9-native-rust-protocol-decoders">Decoders</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
+</p>
 
-![Edgewise v0.4.0 after one-click Auto-Detect on the demo capture, decoding UART, I²C, SPI and PWM with the live serial terminal](docs/screenshot.png)
+![Edgewise after one-click Auto-Detect on the demo capture, decoding UART, I²C, SPI and PWM with the live serial terminal](docs/screenshot.png)
 
 ## Why
 
 Saleae's Logic 2 sets the bar for logic analyzer software: fast, polished, a pleasure to use. It only works with Saleae hardware.
 
-PulseView is the open alternative, and the sigrok project behind it is a huge achievement. It supports a vast range of hardware, and Edgewise builds on its work, including the open fx2lafw firmware. But the interface shows its age, and it can struggle with large captures.
+PulseView is the open alternative, and the sigrok project behind it is a huge achievement. It supports a vast range of hardware, and Edgewise builds on its work, including the open `fx2lafw` firmware. But the interface shows its age, and it can struggle with large captures.
 
-Edgewise goes beyond both: a polished, hardware-agnostic analyzer that gives a $5 FX2 board — or DSLogic, Kingst, OLS, and Sipeed SLogic — a faster, smarter workflow than proprietary tools:
+Edgewise goes beyond both: a polished, hardware-agnostic analyzer that nails the everyday fundamentals — and gives a $5 FX2 board (or DSLogic, Kingst, OLS, and Sipeed SLogic) a faster, smarter workflow than proprietary tools.
 
-- **One-click Signal Intelligence (`⌘⇧A`)**: Automatically profiles every channel and detects active protocols (UART with auto-baud & ASCII/Hex detection, I²C SCL/SDA, SPI mode & pins, CAN 2.0, 1-Wire, WS2812, PWM/Clock) in milliseconds — zero manual guesswork.
-- **9 Native Rust Protocol Decoders**: UART (with Auto-Baud), I²C, SPI, CAN 2.0A/2.0B (with CRC-15 & stuff-error verification), 1-Wire, I²S Stereo Audio, Parallel Bus (2–16 bit clocked or async), WS2812 / NeoPixel (with live RGB color swatches rendered directly on the waveform), and PWM.
-- **Searchable Protocol Table + Live Serial Terminal**: Rust-side instant substring & error filtering with match navigation, plus a live timestamped Terminal view (ASCII / Hex / Split) where clicking any line glides straight to that burst on the waveform.
-- **Per-Channel Range Stats, Anomaly Hunter & Unlimited Bookmarks**: Edge counts, frequency, duty cycle, and pulse widths across `A → B` or the full capture; automatic detection of protocol errors, NACKs, runt glitches and clock dropouts; unlimited named bookmarks (`M`) and Shift-to-edge-snap markers.
-- **Non-Destructive Glitch Filter & Pulse-Width Trigger**: Suppress narrow noise pulses without altering raw capture memory, and trigger on glitches (`< duration`) or bus timeouts (`> duration`).
-- **Full Interoperability & AI-Ready Diagnostics**: Open and save `.sr` (PulseView/sigrok), open and export `.vcd` (GTKWave/Verilator/Saleae), export decoded protocols to `.csv` and `.json`, and copy a structured Markdown diagnostic report (`⌘⇧C`) for bug reports or AI debugging.
-- **Keyboard-First UX**: Smooth van Wijk & Nuij zoom-and-pan glides (`⌘`-click packets or bursts), drag-to-reorder channels, custom channel colours, and a fuzzy-search Command Palette (`⌘K`).
+## The basics
+
+### Hardware Setup, Live Capture & Triggers
+
+Pick a device (native FX2 with bundled firmware, any `sigrok-cli` analyzer, or the built-in Demo device), set sample rate (up to 100 MS/s) and duration (fixed or **Until stopped** with configurable pre-trigger history), and arm edge or level triggers right from the TopBar or by clicking any channel's inline trigger icon to cycle `Rising ↑`, `Falling ↓`, `Any edge ↕`, `High ▔`, or `Low ▁`. Press `Space` to stream live captures straight onto the trigger marker `T`.
+
+![Configuring capture settings and pre-trigger, cycling inline per-channel triggers, and streaming a live triggered capture onto marker T](docs/media/basics-capture-triggers.gif)
+
+### Instant Pulse Measurements & Edge-Snapped `A → B` Markers
+
+Hover over any pulse on any channel to immediately read its **High/Low width, Period, Frequency, and Duty Cycle** — zero setup required. Click the timeline ruler to place `A` and `B` markers (hold `Shift` to snap cleanly to nearby signal edges) for live sub-microsecond `Δ A → B` and `1 / Δ` frequency readouts.
+
+![Annotated view of instant hover pulse measurements on PWM and edge-snapped A and B markers with live delta and frequency readouts](docs/media/basics-measure-markers.png)
+
+### Smooth Navigation & `⌘`-Click Glide Zoom
+
+Scroll to zoom, drag to pan, press `F` to fit the whole capture, or jump via the top overview strip. Hold `⌘` (or `Ctrl`) and click any signal burst or decoded packet for a silky van Wijk & Nuij camera glide from a full capture straight down to microsecond edges — backed by per-chunk 32-ary Rust summary trees so zooming across millions of samples stays at 60 fps.
+
+![Smooth van Wijk and Nuij camera glide diving from a 100 ms overview straight into decoded I²C and SPI transactions](docs/media/glide-zoom.gif)
+
+### Channel Organization & `.sr` / `.vcd` Files
+
+Keep busy captures tidy: click any channel's color bar to cycle waveform colors, double-click any label to rename it inline, hide unused pins, and drag channels to reorder them into logical groups — every customization persists across launches. Open and save `.sr` sessions (PulseView/sigrok) and import or export `.vcd` files (Verilator, GTKWave, Saleae) natively (`⌘O` / `⌘S` / `⌘E`).
+
+![Cycling channel waveform colors, renaming a channel inline, dragging to reorder channels, and opening or saving .sr and .vcd files](docs/media/basics-channels-workspace.gif)
+
+## Advanced features
+
+### One-Click Signal Intelligence (`⌘⇧A`) & Live Serial Terminal
+
+Click **Auto** (or press `⌘⇧A`) to profile every channel in Rust in milliseconds — automatically identifying UART (with auto-baud & ASCII/Hex detection), I²C (`SCL`/`SDA` pairs + clock rate), SPI (`CLK`/`MOSI`/`MISO`/`CS` + CPOL/CPHA mode), CAN 2.0, 1-Wire, WS2812, and PWM/Clock with confidence scores. **Add all** applies suggested pin names and decodes everything in parallel, while the timestamped **Live Serial Terminal** (ASCII / Hex / Split) lets you click any line to glide straight to that burst on the waveform.
+
+![One-click Auto-Detect identifying UART, I²C, SPI and PWM in milliseconds, renaming channels, and gliding from the Live Serial Terminal to decoded UART frames](docs/media/auto-detect.gif)
+
+### 9 Native Rust Protocol Decoders
+
+Every decoder runs natively in Rust with instant search and trigger-relative `.csv` / `.json` export — including **live RGB color swatches** rendered directly inside WS2812 waveform pills and table rows, and **hardware-accurate CAN 2.0 CRC-15 & bit-stuff verification**.
+
+![Multi-protocol VCD capture decoded natively in Rust showing WS2812 live RGB swatches, CAN 2.0A/2.0B with CRC-15 verification, 1-Wire Overdrive ROM commands, SPI, and PWM](docs/media/decoders-ws2812-can.png)
+
+| Protocol | Capabilities |
+|---|---|
+| **UART** | Auto-baud detection, 5–9 data bits, parity, stop bits, MSB/LSB, inverted, ASCII/Hex/Split Terminal |
+| **I²C** | 7-bit addressing, Read/Write, Repeated Start, ACK/NACK event & error highlighting |
+| **SPI** | 3/4-wire, CPOL/CPHA modes 0–3, configurable word size, dual MOSI/MISO rows |
+| **CAN 2.0A / 2.0B** | 11-bit & 29-bit extended IDs, bit-destuffing, resync, live CRC-15, ACK/NACK & stuff-error flags |
+| **1-Wire** | Standard & Overdrive speeds, Reset & Presence pulses, ROM commands (`Skip ROM`, `Match ROM`, etc.) |
+| **I²S Stereo Audio** | Philips I²S, Left- & Right-justified, 8–32 bit depth, signed/unsigned Left & Right channels |
+| **Parallel Bus** | 2–16 bit configurable bus, clocked (rising/falling/both) or async change-driven, optional Enable |
+| **WS2812 / NeoPixel** | GRB, RGB, GRBW, RGBW decoding with live inline RGB color swatches on waveform & table |
+| **PWM** | Per-cycle duty-cycle percentage and frequency annotations |
+
+### Non-Destructive Glitch Filter & Pulse-Width Trigger
+
+Suppress narrow noise spikes (`< 2` to `< 20` samples) across every channel and protocol decoder in real time without modifying raw capture memory — toggle right back to `Off` at any moment. Pair it with the **Pulse-Width / Glitch Trigger** to arm captures on pulses narrower than (`<`) or wider than (`>`) `100 ns` to `10 ms`, standalone or combined with edge/level triggers.
+
+![Non-destructive digital glitch filter removing 100 ns runt spikes on TX and CLK, realigning UART decoding, and clearing 17 detected issues without altering raw capture data](docs/media/glitch-filter.gif)
+
+### Anomaly Hunter, Scoped Range Stats (`A → B`), Bookmarks & Instant Error Filter
+
+Edgewise automatically indexes protocol errors, I²C NACKs, CAN CRC/stuff errors, runt glitches, and clock dropouts in the **Issues** tab — click any entry to glide straight to it. Switch to **Stats** for per-channel edge counts, frequency, duty cycle, and minimum pulse widths automatically scoped to `Markers A → B` (or the full capture), drop unlimited named **Bookmarks** (`M`), and filter decoded data instantaneously in Rust (`All`, `Errors`, `Addr`, `Data`, or substring).
+
+![Annotated view of edge-snapped A and B markers, named I²C NACK bookmark, automatic Issues anomaly hunter, per-channel Range Stats scoped to A to B, and instant Errors table filtering](docs/media/timing-anomalies.png)
+
+### Keyboard-First Command Palette (`⌘K`) & AI Diagnostic Reports (`⌘⇧C`)
+
+Jump to any analyzer, glitch filter, view, or export without leaving the keyboard via the fuzzy-search **Command Palette** (`⌘K`). Press `⌘⇧C` (or run **Copy AI / Diagnostic Report**) to copy a structured Markdown digest containing capture metadata, per-channel signal stats, reconstructed protocol traffic, and every detected anomaly — ready to paste straight into bug reports, PRs, or AI debugging sessions.
+
+![Command Palette fuzzy-searching for Copy AI Diagnostic Report and generating a structured Markdown summary with signal stats, reconstructed UART text, and detected I²C NACK anomalies](docs/media/command-palette.gif)
 
 ## Getting started
 
