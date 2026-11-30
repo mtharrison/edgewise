@@ -15,6 +15,7 @@ import {
   runCommandPalette,
   sampleCanvasState,
   selectDemoAndCapture,
+  waitForCanvasSettled,
   withStubbedDialogs
 } from './helpers.mjs'
 
@@ -302,8 +303,10 @@ export async function runF1DiffTests({ page, app, shot, fixtures }) {
 
   // ghostOverlay defaults to true in store.ts -> turn OFF first, sample baseline, then turn ON!
   assert(await toggleGhostUi(diffSec, false), 'F1-T1-11a0: Ghost waveform toggle OFF baseline')
+  await waitForCanvasSettled(page)
   const canvasBeforeGhost = await sampleCanvasState(page)
   assert(await toggleGhostUi(diffSec, true), 'F1-T1-11a: Ghost waveform toggle ON in DiffPanel')
+  await waitForCanvasSettled(page)
   const canvasAfterGhost = await sampleCanvasState(page)
   assertCanvasChanged(canvasBeforeGhost, canvasAfterGhost, 'F1-T1-11b: Ghost waveform overlay renders pixels on Canvas')
   await shot('f1-ghost-overlay')
@@ -317,6 +320,7 @@ export async function runF1DiffTests({ page, app, shot, fixtures }) {
 
   // #3.3 Toggle Ghost OFF restores Canvas
   assert(await toggleGhostUi(diffSec, false), 'F1-T1-13a: Ghost waveform toggle OFF')
+  await waitForCanvasSettled(page)
   const canvasGhostOff = await sampleCanvasState(page)
   assert(
     canvasGhostOff.hash === canvasBeforeGhost.hash,
@@ -549,8 +553,10 @@ export async function runF1DiffTests({ page, app, shot, fixtures }) {
   assert(await selectAnchorUi(diffSec, /first\s*edge/i), 'F1-T3-Pair1a: Select FirstEdge anchor')
   await waitForDiffSettled(page, diffSec)
   assert(await toggleGhostUi(diffSec, false), 'F1-T3-Pair1b: Toggle Ghost OFF before baseline sample')
+  await waitForCanvasSettled(page)
   const beforePair1 = await sampleCanvasState(page)
   assert(await toggleGhostUi(diffSec, true), 'F1-T3-Pair1c: Toggle Ghost ON')
+  await waitForCanvasSettled(page)
   const afterPair1 = await sampleCanvasState(page)
   assertCanvasChanged(beforePair1, afterPair1, 'F1-T3-Pair1: Pin Demo + FirstEdge + Ghost Overlay paints Canvas')
 
@@ -595,8 +601,10 @@ export async function runF1DiffTests({ page, app, shot, fixtures }) {
   assert(await selectAnchorUi(diffSec, /marker\s*a/i), 'F1-T3-Pair4a: Select MarkerA anchor')
   await waitForDiffSettled(page, diffSec)
   assert(await toggleGhostUi(diffSec, false), 'F1-T3-Pair4b: Toggle Ghost OFF before baseline sample')
+  await waitForCanvasSettled(page)
   const beforePair4 = await sampleCanvasState(page)
   assert(await toggleGhostUi(diffSec, true), 'F1-T3-Pair4c: Toggle Ghost ON')
+  await waitForCanvasSettled(page)
   const afterPair4 = await sampleCanvasState(page)
   assertCanvasChanged(beforePair4, afterPair4, 'F1-T3-Pair4: MarkerA anchor + 20MHz/10MHz cross-rate + Ghost Overlay paints Canvas')
 

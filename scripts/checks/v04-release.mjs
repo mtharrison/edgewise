@@ -89,7 +89,7 @@ export default async ({ page, app, shot }) => {
   expect(errValues.length > 0 && errValues.every((v) => v.includes('NACK')), `Errors filter shows I²C NACKs (${errValues.slice(0, 3)})`)
 
   // 6. Check Inspector tabs: Stats, Issues, Marks.
-  const timingSec = page.locator('.section', { hasText: 'Timing' })
+  const timingSec = page.locator('.section', { hasText: 'Inspector' })
   await timingSec.locator('.tab', { hasText: 'Stats' }).click()
   await page.waitForSelector('.stats-row', { timeout: 5_000 })
   const statsRows = await timingSec.locator('.stats-row').count()

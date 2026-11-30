@@ -9,12 +9,12 @@ Major release introducing three cross-capture and cross-protocol analysis capabi
 - **Ghost Waveform Overlay & Structural Divergence Spans**: Render the reference trace as a translucent ghost overlay directly behind live waveforms, highlighting edge skew, missing/extra edges, and level mismatches with configurable tolerance and optional per-burst resync.
 - **Myers Protocol Diff**: Diff decoded protocol streams between Golden and Suspect captures with collapsed unchanged runs, timing deltas (`Δµs`), and automatic status-regression flags (e.g. ACK → NACK).
 
-### Declarative Timing Contracts (`Rules` tab)
+### Declarative Timing Contracts (`Contracts` tab)
 - **Setup, Hold, Handshake & Pulse Rules**: Define cross-channel or single-channel timing assertions (`min` / `max` bounds, optional qualifier gating for SPI/I²C frames, and edge polarity).
 - **Auto-Suggest & Quantization Guardrails**: Automatically suggest sensible timing contracts from active signals and warn when sample-rate quantization makes a margin check marginal.
 - **Margin Stats, Histograms & Waveform Brackets**: View min/median/p95/max latency, 16-bin latency histograms, up to 500 click-to-glide violations, and live pass/fail timing brackets drawn directly on the waveform.
 
-### Bus Pipeline Tracer (`Flow` tab)
+### Bus Pipeline Tracer (`Pipeline` tab)
 - **Multi-Hop Causal Stitching**: Chain 2–5 stages across decoded protocols (UART burst text, I²C `S..Sr..P` transactions, SPI, CAN, 1-Wire, I²S, Parallel, WS2812), GPIO edges, and PWM duty-cycle shifts with Strict FIFO or Nearest-Preceding matching policies.
 - **End-to-End Latency & Bottleneck Attribution**: Auto-suggest multi-bus pipelines, inspect per-hop and end-to-end latency percentiles, surface stalled/unmatched hops, and render causal latency arcs directly over the waveform.
 

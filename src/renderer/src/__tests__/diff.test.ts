@@ -97,15 +97,22 @@ afterEach(() => {
 })
 
 describe('Capture Diff actions', () => {
-  it('pinReference rejects empty captures and pins + diffs ready captures', async () => {
+  it('pinReference rejects empty and decoding captures and pins + diffs ready captures', async () => {
     await pinReference()
     expect(engine.pinReference).not.toHaveBeenCalled()
     expect(useStore.getState().toast).toBe('Capture or open a trace first')
 
+    useStore.setState({
+      status: makeStatus({ state: 'done', samples: 2000, samplerate: 10_000_000, captureId: 2, decoding: true })
+    })
+    expect(await pinReference()).toBeNull()
+    expect(engine.pinReference).not.toHaveBeenCalled()
+    expect(useStore.getState().toast).toBe('Wait for protocol decoders to finish before pinning')
+
     const ref = makeRef()
     const report = makeReport()
     useStore.setState({
-      status: makeStatus({ state: 'done', samples: 2000, samplerate: 10_000_000, captureId: 2, trigger: 200 }),
+      status: makeStatus({ state: 'done', samples: 2000, samplerate: 10_000_000, captureId: 2, trigger: 200, decoding: false }),
       channels: makeChannels(2, ['TX', 'RX']),
       markers: { a: 123.6, b: null }
     })
@@ -212,11 +219,62 @@ describe('Capture Diff actions', () => {
     expect(await pending).toBeNull()
     expect(useStore.getState().diff.report).toBeNull()
 
-    // Error path
+    // Error path clears stale report & reportKey
+    const goodReport = makeReport()
+    vi.mocked(engine.computeDiff).mockResolvedValueOnce(goodReport)
+    await runCaptureDiff()
+    expect(useStore.getState().diff.report).toEqual(goodReport)
+    expect(useStore.getState().diff.reportKey).not.toBeNull()
+
+    useStore.setState({ diff: { ...useStore.getState().diff, anchor: 'trigger' } })
     vi.mocked(engine.computeDiff).mockRejectedValueOnce(new Error('Current capture has no trigger'))
     await runCaptureDiff()
     expect(useStore.getState().diff.error).toContain('no trigger')
     expect(useStore.getState().diff.computing).toBe(false)
+    expect(useStore.getState().diff.report).toBeNull()
+    expect(useStore.getState().diff.reportKey).toBeNull()
+  })
+
+  it('coalesces concurrent runCaptureDiff calls with identical reqKey without dropping newer keys', async () => {
+    const ref = makeRef()
+    useStore.setState({
+      status: makeStatus({ state: 'done', samples: 1000, captureId: 10, decodeGen: 0 }),
+      channels: makeChannels(2, ['TX', 'RX']),
+      diff: { ...useStore.getState().diff, reference: ref, anchor: 'firstEdge', tolNs: 50 }
+    })
+
+    let resolveFirst!: (r: CaptureDiffReport) => void
+    vi.mocked(engine.computeDiff).mockImplementationOnce(
+      () => new Promise<CaptureDiffReport>((r) => { resolveFirst = r })
+    )
+    const rep1 = makeReport({ tolNs: 50 })
+    const [r1, r2] = [runCaptureDiff(), runCaptureDiff()]
+    expect(engine.computeDiff).toHaveBeenCalledTimes(1)
+    resolveFirst(rep1)
+    expect(await Promise.all([r1, r2])).toEqual([rep1, rep1])
+
+    // Newer reqKey starts while older key is still in flight; older completion must not clear computing
+    let resolveOld!: (r: CaptureDiffReport) => void
+    let resolveNew!: (r: CaptureDiffReport) => void
+    vi.mocked(engine.computeDiff)
+      .mockImplementationOnce(() => new Promise<CaptureDiffReport>((r) => { resolveOld = r }))
+      .mockImplementationOnce(() => new Promise<CaptureDiffReport>((r) => { resolveNew = r }))
+
+    useStore.setState({ diff: { ...useStore.getState().diff, tolNs: 100 } })
+    const pOld = runCaptureDiff()
+    useStore.setState({ diff: { ...useStore.getState().diff, tolNs: 200 } })
+    const pNew = runCaptureDiff()
+    expect(engine.computeDiff).toHaveBeenCalledTimes(3)
+
+    resolveOld(makeReport({ tolNs: 100 }))
+    expect(await pOld).toBeNull()
+    expect(useStore.getState().diff.computing).toBe(true)
+
+    const repNew = makeReport({ tolNs: 200 })
+    resolveNew(repNew)
+    expect(await pNew).toEqual(repNew)
+    expect(useStore.getState().diff.computing).toBe(false)
+    expect(useStore.getState().diff.report).toEqual(repNew)
   })
 
   it('glideToDiffTime maps anchor-relative aligned seconds (including removed hunks) to Current samples', () => {

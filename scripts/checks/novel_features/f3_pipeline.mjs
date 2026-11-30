@@ -5,6 +5,7 @@ import {
   callEngine,
   findPipelineTraceRow,
   getChannelNames,
+  getPerDivText,
   normEnum,
   openFileViaUi,
   openInspectorTab,
@@ -15,6 +16,7 @@ import {
   sampleCanvasState,
   selectDemoAndCapture,
   waitForDecodeDone,
+  waitForPipelineSettled,
   withStubbedDialogs
 } from './helpers.mjs'
 
@@ -164,7 +166,7 @@ export async function runF3PipelineTests({ page, app, shot, fixtures }) {
   const autoTplBtn = pipeSec.locator('[data-testid="pipeline-suggest-btn"], button', { hasText: /auto|template|suggest/i }).first()
   assert((await autoTplBtn.count()) > 0, 'F3-T1-1a: Pipeline tab exposes Auto-Template / Suggest button')
   await autoTplBtn.click()
-  await page.waitForTimeout(250)
+  await waitForPipelineSettled(page, false)
 
   const shapes = await resolvePipelineShapes(page, demoNames)
   assert(
@@ -276,11 +278,13 @@ export async function runF3PipelineTests({ page, app, shot, fixtures }) {
   await runAutoDetectAndAddAll(page)
   await openInspectorTab(page, 'Pipeline')
   await autoTplBtn.click()
-  await page.waitForTimeout(200)
-  const traceBtn = pipeSec.locator('[data-testid="pipeline-trace-btn"], button', { hasText: /trace|run/i }).first()
+  await waitForPipelineSettled(page, false)
+  const traceBtn = pipeSec
+    .locator('[data-testid="pipeline-run-btn"], [data-testid="pipeline-trace-btn"], button', { hasText: /trace|run/i })
+    .first()
   assert((await traceBtn.count()) > 0, 'F3-T1-13a: Pipeline tab has Trace/Run button')
   await traceBtn.click()
-  await page.waitForTimeout(250)
+  await waitForPipelineSettled(page, true)
 
   const pipeText = await pipeSec.innerText()
   assert(
@@ -448,8 +452,28 @@ export async function runF3PipelineTests({ page, app, shot, fixtures }) {
       await page.locator('.icon-btn[title="Clear capture"]').click()
       await page.waitForSelector('.empty-title', { timeout: 5_000 })
     })
+    // With active decoders on an empty capture: tracePipeline yields 0/0/0, while decoder-derived presets remain available
+    const { report: emptyTraceReport } = await buildF3CustomSpec(page, u2, s2, p2, shapes)
+    assert(
+      emptyTraceReport.completeCount === 0 &&
+        emptyTraceReport.stalledCount === 0 &&
+        emptyTraceReport.clippedCount === 0,
+      `F3-T2-12a: tracePipeline on empty capture with active decoders yields 0/0/0 (got ${emptyTraceReport.completeCount}/${emptyTraceReport.stalledCount}/${emptyTraceReport.clippedCount})`
+    )
+    const activeDecEmptySuggest = await callEngine(page, 'suggestPipelines', f3Names)
+    assert(
+      Array.isArray(activeDecEmptySuggest) && activeDecEmptySuggest.length > 0,
+      `F3-T2-12b: suggestPipelines on empty capture with active decoders returns decoder presets (${activeDecEmptySuggest?.length})`
+    )
+
+    // Remove decoders -> empty capture with 0 decoders returns []
+    await removeDecoders(page, t2DecoderIds)
+    t2DecoderIds.length = 0
     const emptyPipeSuggest = await callEngine(page, 'suggestPipelines', f3Names)
-    assert(Array.isArray(emptyPipeSuggest) && emptyPipeSuggest.length === 0, 'F3-T2-12: suggestPipelines on empty capture returns []')
+    assert(
+      Array.isArray(emptyPipeSuggest) && emptyPipeSuggest.length === 0,
+      `F3-T2-12: suggestPipelines on empty capture with 0 decoders returns [] (got ${emptyPipeSuggest?.length})`
+    )
 
     await openInspectorTab(page, 'Pipeline')
     assert(await pipeSec.isVisible(), 'F3-T2-13: PipelinePanel remains stable after capture cleared')
@@ -463,16 +487,49 @@ export async function runF3PipelineTests({ page, app, shot, fixtures }) {
   await runAutoDetectAndAddAll(page)
   await openInspectorTab(page, 'Pipeline')
   await autoTplBtn.click()
-  await page.waitForTimeout(150)
+  await waitForPipelineSettled(page, false)
   await traceBtn.click()
-  await page.waitForTimeout(200)
+  await waitForPipelineSettled(page, true)
   const tr2 = await findPipelineTraceRow(pipeSec)
   assert((await tr2.count()) > 0, 'F3-T2-14a: PipelinePanel renders clickable trace row before zoom test')
   await tr2.click()
-  await page.waitForTimeout(300)
+  await page.waitForTimeout(550)
+  const beforePerDiv = await getPerDivText(page)
+  assert(Boolean(beforePerDiv), 'F3-T2-14pre: StatusBar reports initial / div zoom text before zooming')
   const beforeZoomArc = await sampleCanvasState(page)
-  await page.keyboard.press('+')
-  await page.waitForTimeout(150)
+  const plotBoxZoom = await page.locator('.plot').boundingBox().catch(() => null)
+  if (plotBoxZoom && typeof page.mouse?.move === 'function') {
+    await page.mouse.move(plotBoxZoom.x + plotBoxZoom.width / 2, plotBoxZoom.y + plotBoxZoom.height / 2)
+  }
+  await page.evaluate(() => document.activeElement?.blur?.())
+  const zoomFocusClean = await page.evaluate(() => !document.activeElement?.closest?.('input, select, textarea'))
+  assert(zoomFocusClean, 'F3-T2-14pre2: Active element is not an input/select/textarea before zoom shortcut')
+  await page.keyboard.press('=')
+  await page.waitForFunction(
+    ({ prevPerDiv, prevHash }) => {
+      const perDiv =
+        [...document.querySelectorAll('.statusbar .mono')].find((e) => e.textContent?.endsWith('/ div'))?.textContent ?? ''
+      if (!perDiv || perDiv === prevPerDiv) return false
+      const canvas = document.querySelector('.plot canvas')
+      const w = canvas?.width ?? 0
+      const h = canvas?.height ?? 0
+      const ctx = canvas?.getContext('2d')
+      if (!ctx || w === 0 || h === 0) return false
+      const data = ctx.getImageData(0, 0, w, h).data
+      let hash = 2166136261
+      for (let i = 0; i < data.length; i += 4) {
+        hash ^= data[i]
+        hash = Math.imul(hash, 16777619)
+        hash ^= data[i + 1]
+        hash = Math.imul(hash, 16777619)
+        hash ^= data[i + 2]
+        hash = Math.imul(hash, 16777619)
+      }
+      return (hash >>> 0) !== prevHash
+    },
+    { prevPerDiv: beforePerDiv, prevHash: beforeZoomArc.hash },
+    { timeout: 5_000 }
+  )
   const afterZoomArc = await sampleCanvasState(page)
   assertCanvasChanged(beforeZoomArc, afterZoomArc, 'F3-T2-14: Causal arcs re-render cleanly across zoom change')
 
@@ -489,14 +546,14 @@ export async function runF3PipelineTests({ page, app, shot, fixtures }) {
   await runAutoDetectAndAddAll(page)
   await openInspectorTab(page, 'Pipeline')
   await autoTplBtn.click()
-  await page.waitForTimeout(150)
+  await waitForPipelineSettled(page, false)
   await traceBtn.click()
-  await page.waitForTimeout(200)
+  await waitForPipelineSettled(page, true)
   const beforeP1 = await sampleCanvasState(page)
   const p1Trace = await findPipelineTraceRow(pipeSec)
   assert((await p1Trace.count()) > 0, 'F3-T3-Pair1a: PipelinePanel renders trace row after Auto-Template + Trace')
   await p1Trace.click()
-  await page.waitForTimeout(450)
+  await page.waitForTimeout(550)
   const afterP1 = await sampleCanvasState(page)
   assertCanvasChanged(beforeP1, afterP1, 'F3-T3-Pair1: Auto-Detect + Auto-Template + Trace Click paints Canvas arcs')
 

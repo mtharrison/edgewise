@@ -618,8 +618,14 @@ fn collect_edges(
     }
     let rate = snap.meta.samplerate.max(1) as f64;
     let mask = 1u16 << ch;
-    let s_min = ((win_start_s + t0_s) * rate).floor().max(0.0) as u64;
-    let s_max = ((win_end_s + t0_s) * rate).ceil().max(0.0) as u64;
+    let start_samples = (win_start_s + t0_s) * rate;
+    let end_samples = (win_end_s + t0_s) * rate;
+    let s_min = (start_samples + start_samples.abs().max(1.0) * 1e-11)
+        .floor()
+        .max(0.0) as u64;
+    let s_max = (end_samples - end_samples.abs().max(1.0) * 1e-11)
+        .ceil()
+        .max(0.0) as u64;
     let s_min = s_min.min(snap.len);
     let s_max = s_max.min(snap.len);
     if s_min >= snap.len || s_max <= s_min {
@@ -631,7 +637,7 @@ fn collect_edges(
     let mut pos = s_min.saturating_sub(1);
     let mut truncated = false;
     while let Some(nxt) = snap.next_change(mask, pos) {
-        if nxt > s_max {
+        if nxt >= s_max {
             break;
         }
         if nxt >= s_min {
@@ -1907,5 +1913,42 @@ mod tests {
         assert!(!report.decoder_diffs.is_empty());
         assert_eq!(report.decoder_diffs[0].paired_by, "auto-decoded");
         assert!(report.total_regressions >= 1);
+    }
+
+    #[test]
+    fn overlap_end_half_open_ignores_edge_at_exact_boundary() {
+        let rate = 10_000_000;
+        let mut ref_buf = vec![0u8; 100];
+        for b in &mut ref_buf[50..100] {
+            *b = 1;
+        }
+        let mut cur_buf = vec![0u8; 200];
+        for b in &mut cur_buf[50..100] {
+            *b = 1;
+        }
+
+        let ref_cap = make_ref(
+            make_cap(rate, &ref_buf, Some(0)),
+            vec!["D0".into()],
+            Some(0),
+            None,
+            vec![],
+        );
+        let cur_snap = make_cap(rate, &cur_buf, Some(0)).snapshot();
+
+        let report = compute_diff(
+            &ref_cap,
+            &cur_snap,
+            &[],
+            DiffAnchor::Trigger,
+            None,
+            50.0,
+            &["D0".into()],
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(report.total_divergences, 0);
+        assert!(report.divergence_spans.is_empty());
     }
 }

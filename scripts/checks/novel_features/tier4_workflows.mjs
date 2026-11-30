@@ -16,7 +16,9 @@ import {
   runCommandPalette,
   sampleCanvasState,
   selectDemoAndCapture,
-  waitForDecodeDone
+  waitForCanvasSettled,
+  waitForDecodeDone,
+  waitForPipelineSettled
 } from './helpers.mjs'
 import { buildF3CustomSpec, resolvePipelineShapes } from './f3_pipeline.mjs'
 
@@ -34,7 +36,14 @@ export async function runTier4Workflows({ page, app, shot, fixtures }) {
   const pinBtn = diffSec.locator('[data-testid="diff-pin-btn"], button', { hasText: /pin/i }).first()
   assert((await pinBtn.count()) > 0, 'T4-W1pre: Diff tab renders Pin Reference button')
   await pinBtn.click()
-  await page.waitForTimeout(250)
+  await diffSec.locator('[data-testid="diff-ref-summary"]').waitFor({ state: 'visible', timeout: 10_000 })
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[data-testid="diff-panel"] .spinner') &&
+      !document.querySelector('[data-testid="diff-panel"] .diff-status.stale'),
+    null,
+    { timeout: 10_000 }
+  )
 
   await resetSettings(page, app)
   await openFileViaUi(page, app, fixtures.f1Buggy20Vcd)
@@ -45,7 +54,14 @@ export async function runTier4Workflows({ page, app, shot, fixtures }) {
   const anchorSel = diffSec.locator('[data-testid="diff-anchor-select"]')
   assert((await anchorSel.count()) === 1, 'T4-W1pre2: DiffPanel renders anchor select')
   await anchorSel.selectOption('firstEdge')
-  await diffSec.locator('[data-testid="diff-hunk-item"]').first().waitFor({ state: 'visible', timeout: 10_000 })
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[data-testid="diff-panel"] .spinner') &&
+      !document.querySelector('[data-testid="diff-panel"] .diff-status.stale') &&
+      Boolean(document.querySelector('[data-testid="diff-panel"] [data-testid="diff-hunk-item"]')),
+    null,
+    { timeout: 10_000 }
+  )
 
   // Ghost overlay defaults to true: turn OFF first, sample baseline, then turn ON
   const ghostCb = diffSec.locator('[data-testid="diff-ghost-toggle"]')
@@ -56,7 +72,7 @@ export async function runTier4Workflows({ page, app, shot, fixtures }) {
   }
   const beforeW1 = await sampleCanvasState(page)
   await ghostCb.click()
-  await page.waitForTimeout(250)
+  await waitForCanvasSettled(page)
   const afterW1 = await sampleCanvasState(page)
   assertCanvasChanged(beforeW1, afterW1, 'T4-W1a: Ghost overlay painted Golden Reference over Buggy Suspect')
 
@@ -118,43 +134,69 @@ export async function runTier4Workflows({ page, app, shot, fixtures }) {
   const contractsSec = await openInspectorTab(page, 'Contracts')
 
   // Add & evaluate custom CS->CLK contract (100..500 ns) via UI so violations (50ns / 800ns) are guaranteed
+  const numSelector = '[data-testid="contract-min-ns"], [data-testid="contract-max-ns"], input[type="number"]'
   const addRuleBtn = contractsSec
-    .locator('[data-testid="contract-add-btn"], button', { hasText: /add|\+\s*rule|new\s*rule|custom/i })
+    .locator('[data-testid="contracts-add-btn"], [data-testid="contract-add-btn"], button', { hasText: /add|\+\s*rule|new\s*rule|custom/i })
     .first()
-  if ((await addRuleBtn.count()) > 0 && (await contractsSec.locator('input[type="number"]').count()) < 2) {
+  if ((await addRuleBtn.count()) > 0 && (await contractsSec.locator(numSelector).count()) < 2) {
     await addRuleBtn.click()
-    await page.waitForTimeout(150)
+    await contractsSec.locator(numSelector).first().waitFor({ state: 'visible', timeout: 5_000 })
   }
   const nameIn = contractsSec.locator('[data-testid="contract-name-input"], input[type="text"], input[placeholder*="name" i]').first()
   if ((await nameIn.count()) > 0) await nameIn.fill('SPI CS Setup 100-500ns')
-  const nums = contractsSec.locator('input[type="number"]')
+  const nums = contractsSec.locator(numSelector)
   assert((await nums.count()) >= 2, 'T4-W3pre1: ContractsPanel renders min/max bound inputs')
   await nums.nth(0).fill('100')
   await nums.nth(1).fill('500')
-  const sels = contractsSec.locator('select')
-  const chSels = sels.filter({ has: contractsSec.locator('option[value="3"]') })
-  if ((await chSels.count()) >= 2) {
-    await chSels.nth(0).selectOption('3').catch(() => {})
-    await chSels.nth(1).selectOption('0').catch(() => {})
+  const srcChSel = contractsSec.locator('[data-testid="contract-src-ch"]')
+  const dstChSel = contractsSec.locator('[data-testid="contract-dst-ch"]')
+  if ((await srcChSel.count()) > 0 && (await dstChSel.count()) > 0) {
+    await srcChSel.selectOption('3').catch(() => {})
+    await dstChSel.selectOption('0').catch(() => {})
+  } else {
+    const sels = contractsSec.locator('select')
+    const chSels = sels.filter({ has: contractsSec.locator('option[value="3"]') })
+    if ((await chSels.count()) >= 2) {
+      await chSels.nth(0).selectOption('3').catch(() => {})
+      await chSels.nth(1).selectOption('0').catch(() => {})
+    }
+  }
+  const srcEdgeSel = contractsSec.locator('[data-testid="contract-src-edge"]')
+  if ((await srcEdgeSel.count()) > 0) {
+    await srcEdgeSel.selectOption('falling').catch(() => {})
   }
   const saveRuleBtn = contractsSec
-    .locator('[data-testid="contract-save-btn"], [data-testid="contract-submit-btn"], form button[type="submit"], button')
-    .filter({ hasText: /save|create|submit|apply|add rule/i })
+    .locator(
+      '[data-testid="contract-save-btn"], [data-testid="contract-submit-btn"], [data-testid="contracts-rule-form"] button, form button[type="submit"]'
+    )
+    .filter({ hasText: /save|create|submit|apply/i })
     .first()
-  if ((await saveRuleBtn.count()) > 0) {
-    await saveRuleBtn.click()
-    await page.waitForTimeout(150)
-  }
-  const evalRuleBtn = contractsSec.locator('[data-testid="contract-eval-btn"], button', { hasText: /eval|run|check/i }).first()
+  assert((await saveRuleBtn.count()) > 0, 'T4-W3pre-save: ContractsPanel renders Save Rule button')
+  await saveRuleBtn.click()
+  await page.waitForSelector('[data-testid="contracts-rule-form"]', { state: 'detached', timeout: 5_000 }).catch(() => {})
+  await page.waitForTimeout(150)
+
+  const evalRuleBtn = contractsSec
+    .locator('[data-testid="contracts-run-btn"], [data-testid="contract-eval-btn"], button', { hasText: /eval|run|check/i })
+    .first()
   assert((await evalRuleBtn.count()) > 0, 'T4-W3pre2: ContractsPanel renders Evaluate button')
   await evalRuleBtn.click()
-  await page.waitForTimeout(250)
+  await page.waitForFunction(
+    () => {
+      const p = document.querySelector('[data-testid="contracts-panel"]')
+      if (!p) return false
+      const st = p.querySelector('.diff-status')?.textContent ?? ''
+      return !p.querySelector('.diff-status.stale') && !/evaluating/i.test(st)
+    },
+    null,
+    { timeout: 10_000 }
+  )
 
   const beforeW3 = await sampleCanvasState(page)
   const vRow = await findContractViolationRow(contractsSec)
   assert((await vRow.count()) > 0, 'T4-W3a-pre: ContractsPanel renders clickable SPI setup violation row')
   await vRow.click()
-  await page.waitForTimeout(500)
+  await page.waitForTimeout(550)
   const afterW3 = await sampleCanvasState(page)
   assertCanvasChanged(beforeW3, afterW3, 'T4-W3a: SPI setup violation click paints cross-channel bracket')
   await shot('t4-3-spi-margin-audit')
@@ -164,10 +206,32 @@ export async function runTier4Workflows({ page, app, shot, fixtures }) {
   await openFileViaUi(page, app, fixtures.f2CoarseVcd)
   await runAutoDetectAndAddAll(page)
   await openInspectorTab(page, 'Contracts')
-  await contractsSec.locator('[data-testid="contract-suggest-btn"], button', { hasText: /suggest|auto/i }).first().click()
-  await page.waitForTimeout(150)
+  await contractsSec
+    .locator('[data-testid="contracts-suggest-btn"], [data-testid="contract-suggest-btn"], button', { hasText: /suggest|auto/i })
+    .first()
+    .click()
+  await contractsSec.locator('[data-testid="contract-card"]').first().waitFor({ state: 'visible', timeout: 5_000 })
+  await page.waitForFunction(
+    () => {
+      const p = document.querySelector('[data-testid="contracts-panel"]')
+      if (!p) return false
+      const st = p.querySelector('.diff-status')?.textContent ?? ''
+      return !p.querySelector('.diff-status.stale') && !/evaluating/i.test(st)
+    },
+    null,
+    { timeout: 10_000 }
+  )
   await evalRuleBtn.click()
-  await page.waitForTimeout(200)
+  await page.waitForFunction(
+    () => {
+      const p = document.querySelector('[data-testid="contracts-panel"]')
+      if (!p) return false
+      const st = p.querySelector('.diff-status')?.textContent ?? ''
+      return !p.querySelector('.diff-status.stale') && !/evaluating/i.test(st)
+    },
+    null,
+    { timeout: 10_000 }
+  )
   assert(
     /500\s*ns|quantiz|±/i.test(await contractsSec.innerText()),
     'T4-W3b: Coarse 2 MHz capture triggers quantization audit warning in UI'
@@ -213,15 +277,18 @@ export async function runTier4Workflows({ page, app, shot, fixtures }) {
   await runCommandPalette(page, 'Pipeline Tracer', /pipeline/i)
   const pipeSec = await openInspectorTab(page, 'Pipeline')
   await pipeSec.locator('[data-testid="pipeline-suggest-btn"], button', { hasText: /auto|template|suggest/i }).first().click()
-  await page.waitForTimeout(200)
-  await pipeSec.locator('[data-testid="pipeline-trace-btn"], button', { hasText: /trace|run/i }).first().click()
-  await page.waitForTimeout(250)
+  await waitForPipelineSettled(page, false)
+  await pipeSec
+    .locator('[data-testid="pipeline-run-btn"], [data-testid="pipeline-trace-btn"], button', { hasText: /trace|run/i })
+    .first()
+    .click()
+  await waitForPipelineSettled(page, true)
 
   const beforeW5 = await sampleCanvasState(page)
   const demoTraceRow = await findPipelineTraceRow(pipeSec)
   assert((await demoTraceRow.count()) > 0, 'T4-W5a: Demo Auto-Template produced clickable causal trace')
   await demoTraceRow.click()
-  await page.waitForTimeout(500)
+  await page.waitForTimeout(550)
   const afterW5 = await sampleCanvasState(page)
   assertCanvasChanged(beforeW5, afterW5, 'T4-W5b: Demo multi-bus causal trace renders cross-track arcs')
   await shot('t4-5-demo-pipeline')

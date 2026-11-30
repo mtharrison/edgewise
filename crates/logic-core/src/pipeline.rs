@@ -861,6 +861,24 @@ fn build_next_by_anchor(events: &[StageEvent], kind: &StageKind) -> Option<Vec<O
 }
 
 #[inline]
+fn find_free(next_free: &mut [usize], mut i: usize) -> usize {
+    let n = next_free.len();
+    if i >= n {
+        return n;
+    }
+    let mut root = i;
+    while root < n && next_free[root] != root {
+        root = next_free[root];
+    }
+    while i < root {
+        let nxt = next_free[i];
+        next_free[i] = root;
+        i = nxt;
+    }
+    root
+}
+
+#[inline]
 fn samples_to_us(delta_samples: u64, rate: u64) -> f64 {
     (delta_samples as f64) * 1e6 / (rate as f64)
 }
@@ -1018,7 +1036,10 @@ pub fn trace_pipeline(
 
     match spec.match_policy {
         MatchPolicy::StrictFifo => {
-            let mut cursors = vec![0usize; num_stages];
+            let mut next_free: Vec<Vec<usize>> = stage_events
+                .iter()
+                .map(|evs| (0..evs.len()).collect())
+                .collect();
             for (trace_id, e0) in stage_events[0].iter().enumerate() {
                 let mut events = Vec::with_capacity(num_stages);
                 let anchor0 = source_anchor(&spec.stages[0].kind, e0);
@@ -1052,21 +1073,16 @@ pub fn trace_pipeline(
                         break;
                     }
                     let cands = &stage_events[k + 1];
-                    while cursors[k + 1] < cands.len() {
-                        let cand = &cands[cursors[k + 1]];
-                        if cand.start_sample < prev_anchor
-                            || samples_to_us(cand.start_sample - prev_anchor, rate) < hw.min_us
-                        {
-                            cursors[k + 1] += 1;
-                        } else {
-                            break;
-                        }
-                    }
+                    let start_idx = cands.partition_point(|c| {
+                        c.start_sample < prev_anchor
+                            || samples_to_us(c.start_sample - prev_anchor, rate) < hw.min_us
+                    });
+                    let probe = find_free(&mut next_free[k + 1], start_idx);
 
-                    if let Some(cand) = cands.get(cursors[k + 1]) {
+                    if let Some(cand) = cands.get(probe) {
                         let dt_us = samples_to_us(cand.start_sample - prev_anchor, rate);
                         if dt_us <= hw.max_us {
-                            cursors[k + 1] += 1;
+                            next_free[k + 1][probe] = find_free(&mut next_free[k + 1], probe + 1);
                             hop_latencies[k].push(dt_us);
                             total_us += dt_us;
                             let cand_anchor = source_anchor(&spec.stages[k + 1].kind, cand);
@@ -2760,6 +2776,126 @@ mod tests {
             assert_eq!(evs_rst.len(), 1);
             assert_eq!(evs_rst[0].row_key, RowKey::Decoder { decoder_id: 1, row: 1 });
             assert_eq!(evs_rst[0].summary, "Reset");
+        }
+    }
+
+    #[test]
+    fn strict_fifo_failed_hop_and_non_monotonic_anchors_do_not_starve_later_matches() {
+        // Probe 4b: 3-stage StrictFifo where S1[0] is a long burst [30..200] that stalls at hop 1
+        // because S2[0] = GPIO@80 < 200. Failing hop 1 must NOT discard S2[0], so S0[1] -> S1[1] -> S2[0] completes.
+        {
+            let snap = make_snap_with_edges(1_000_000, 300, &[(7, &[80, 90])]);
+            let dec0_cfg = DecoderConfig::Can(CanConfig::default());
+            let dec0_rows = vec![
+                vec![
+                    Annotation { start: 10, end: 20, row: 0, class: class::DATA, text: "T0".into() },
+                    Annotation { start: 25, end: 35, row: 0, class: class::DATA, text: "T1".into() },
+                ],
+                vec![],
+                vec![],
+            ];
+            let dec1_cfg = DecoderConfig::Can(CanConfig::default());
+            let dec1_rows = vec![
+                vec![Annotation { start: 30, end: 200, row: 0, class: class::DATA, text: "LongBurst".into() }],
+                vec![Annotation { start: 40, end: 50, row: 1, class: class::DATA, text: "ShortBurst".into() }],
+                vec![],
+            ];
+            let decs = vec![(1, dec0_cfg, dec0_rows), (2, dec1_cfg, dec1_rows)];
+            let spec = PipelineSpec {
+                id: "probe-4b".into(),
+                name: "Probe 4b".into(),
+                stages: vec![
+                    PipelineStage {
+                        id: "s0".into(),
+                        label: "S0".into(),
+                        kind: StageKind::Decoder {
+                            decoder_id: 1,
+                            row: None,
+                            class_filter: Some(class::DATA),
+                            text_contains: None,
+                            group_gap_us: None,
+                        },
+                        min_delay_us: 0.0,
+                        max_delay_us: 0.0,
+                    },
+                    PipelineStage {
+                        id: "s1".into(),
+                        label: "S1".into(),
+                        kind: StageKind::Decoder {
+                            decoder_id: 2,
+                            row: None,
+                            class_filter: Some(class::DATA),
+                            text_contains: None,
+                            group_gap_us: None,
+                        },
+                        min_delay_us: 0.0,
+                        max_delay_us: 100.0,
+                    },
+                    gpio_stage("s2", 7, EdgeKind::Rising, 0.0, 100.0),
+                ],
+                match_policy: MatchPolicy::StrictFifo,
+                start_sample: None,
+                end_sample: None,
+            };
+            let rep = trace_pipeline(&snap, &decs, &spec);
+            assert_eq!(rep.complete_count, 1);
+            assert_eq!(rep.stalled_count, 1);
+            assert_eq!(rep.clipped_count, 0);
+            assert_eq!(rep.traces[0].status, TraceStatus::Stalled);
+            assert_eq!(rep.traces[0].stalled_at_hop, Some(1));
+            assert_eq!(rep.traces[1].status, TraceStatus::Complete);
+            assert_eq!(rep.traces[1].events.len(), 3);
+            assert_eq!(rep.traces[1].events[1].summary, "ShortBurst");
+            assert_eq!(rep.traces[1].events[2].start_sample, 80);
+            assert!((rep.traces[1].total_us - 35.0).abs() < 1e-6);
+        }
+
+        // Probe 4c: 2-stage StrictFifo with overlapping multi-row annotations in S0:
+        // A = [10..200] (anchor=200) followed by B = [30..40] (anchor=40), and S1 = GPIO@80 (min=0, max=100 us).
+        // A stalls at hop 0 without discarding GPIO@80, so B completes cleanly (40 -> 80 = 40 us).
+        {
+            let snap = make_snap_with_edges(1_000_000, 300, &[(7, &[80, 90])]);
+            let dec0_cfg = DecoderConfig::Can(CanConfig::default());
+            let dec0_rows = vec![
+                vec![Annotation { start: 10, end: 200, row: 0, class: class::DATA, text: "A".into() }],
+                vec![Annotation { start: 30, end: 40, row: 1, class: class::DATA, text: "B".into() }],
+                vec![],
+            ];
+            let decs = vec![(1, dec0_cfg, dec0_rows)];
+            let spec = PipelineSpec {
+                id: "probe-4c".into(),
+                name: "Probe 4c".into(),
+                stages: vec![
+                    PipelineStage {
+                        id: "s0".into(),
+                        label: "S0".into(),
+                        kind: StageKind::Decoder {
+                            decoder_id: 1,
+                            row: None,
+                            class_filter: Some(class::DATA),
+                            text_contains: None,
+                            group_gap_us: None,
+                        },
+                        min_delay_us: 0.0,
+                        max_delay_us: 0.0,
+                    },
+                    gpio_stage("s1", 7, EdgeKind::Rising, 0.0, 100.0),
+                ],
+                match_policy: MatchPolicy::StrictFifo,
+                start_sample: None,
+                end_sample: None,
+            };
+            let rep = trace_pipeline(&snap, &decs, &spec);
+            assert_eq!(rep.complete_count, 1);
+            assert_eq!(rep.stalled_count, 1);
+            assert_eq!(rep.clipped_count, 0);
+            assert_eq!(rep.traces[0].status, TraceStatus::Stalled);
+            assert_eq!(rep.traces[0].stalled_at_hop, Some(0));
+            assert_eq!(rep.traces[0].events[0].summary, "A");
+            assert_eq!(rep.traces[1].status, TraceStatus::Complete);
+            assert_eq!(rep.traces[1].events[0].summary, "B");
+            assert_eq!(rep.traces[1].events[1].start_sample, 80);
+            assert!((rep.traces[1].total_us - 40.0).abs() < 1e-6);
         }
     }
 }

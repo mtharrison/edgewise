@@ -102,7 +102,7 @@ export function DiffPanel() {
           type="button"
           className="pill accent"
           data-testid="diff-pin-btn"
-          disabled={status.samples === 0 || busy}
+          disabled={status.samples === 0 || busy || status.decoding}
           onClick={() => void pinReference()}
           title="Freeze current capture and decoders as Golden Reference"
         >

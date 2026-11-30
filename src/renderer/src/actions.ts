@@ -130,6 +130,15 @@ export function resetSettings() {
   const { status, decoders, devices } = get()
   if (isBusy(status)) return
   pendingRestore = null
+  inFlightDiffKey = null
+  inFlightDiffPromise = null
+  inFlightDiffToken = null
+  inFlightContractsKey = null
+  inFlightContractsPromise = null
+  inFlightContractsToken = null
+  inFlightPipelineKey = null
+  inFlightPipelinePromise = null
+  inFlightPipelineToken = null
   for (const d of decoders) engine.removeDecoder(d.id)
   const { duration, pretrigger, pretriggerTime, samplerate, table, contracts, pipeline } = useStore.getInitialState()
   set({ decoders: [], table, contracts, pipeline, duration, pretrigger, pretriggerTime, samplerate, pulseTrigger: null })
@@ -681,6 +690,10 @@ export function diffInputKey(s = get()): string {
   ].join('|')
 }
 
+let inFlightDiffKey: string | null = null
+let inFlightDiffPromise: Promise<CaptureDiffReport | null> | null = null
+let inFlightDiffToken: symbol | null = null
+
 export async function pinReference(): Promise<ReferenceSummary | null> {
   const { status, markers } = get()
   if (status.samples === 0) {
@@ -689,6 +702,10 @@ export async function pinReference(): Promise<ReferenceSummary | null> {
   }
   if (isBusy(status)) {
     toast('Stop capture before pinning Golden Reference')
+    return null
+  }
+  if (status.decoding) {
+    toast('Wait for protocol decoders to finish before pinning')
     return null
   }
   try {
@@ -782,44 +799,67 @@ export async function runCaptureDiff(): Promise<CaptureDiffReport | null> {
     return null
   }
   const reqKey = diffInputKey(st)
+  if (inFlightDiffKey === reqKey && inFlightDiffPromise) {
+    return inFlightDiffPromise
+  }
+  const token = Symbol('diff')
+  inFlightDiffKey = reqKey
+  inFlightDiffToken = token
+  inFlightDiffPromise = null
   set({ diff: { ...st.diff, computing: true, error: null } })
-  try {
-    const curMarkerA = st.markers.a !== null ? Math.round(st.markers.a) : null
-    const report = await engine.computeDiff(
-      st.diff.anchor,
-      curMarkerA,
-      st.diff.tolNs,
-      hardwareChannelNames(),
-      st.diff.perBurstResync
-    )
-    if (diffInputKey() !== reqKey || !get().diff.reference) {
-      if (get().diff.computing) {
-        set({ diff: { ...get().diff, computing: false } })
+  const runPromise = (async (): Promise<CaptureDiffReport | null> => {
+    try {
+      const curMarkerA = st.markers.a !== null ? Math.round(st.markers.a) : null
+      const report = await engine.computeDiff(
+        st.diff.anchor,
+        curMarkerA,
+        st.diff.tolNs,
+        hardwareChannelNames(),
+        st.diff.perBurstResync
+      )
+      if (diffInputKey() !== reqKey || !get().diff.reference) {
+        if (inFlightDiffToken === token && get().diff.computing) {
+          set({ diff: { ...get().diff, computing: false } })
+        }
+        return null
       }
-      return null
-    }
-    set({
-      diff: {
-        ...get().diff,
-        report,
-        reportKey: reqKey,
-        computing: false,
-        error: null
-      }
-    })
-    return report
-  } catch (e) {
-    if (diffInputKey() === reqKey) {
       set({
         diff: {
           ...get().diff,
+          report,
+          reportKey: reqKey,
           computing: false,
-          error: String((e as Error).message ?? e)
+          error: null
         }
       })
+      return report
+    } catch (e) {
+      if (diffInputKey() === reqKey) {
+        set({
+          diff: {
+            ...get().diff,
+            report: null,
+            reportKey: null,
+            computing: false,
+            error: String((e as Error).message ?? e)
+          }
+        })
+      } else if (inFlightDiffToken === token && get().diff.computing) {
+        set({ diff: { ...get().diff, computing: false } })
+      }
+      return null
+    } finally {
+      if (inFlightDiffToken === token) {
+        inFlightDiffKey = null
+        inFlightDiffPromise = null
+        inFlightDiffToken = null
+      }
     }
-    return null
+  })()
+  if (inFlightDiffToken === token) {
+    inFlightDiffPromise = runPromise
   }
+  return runPromise
 }
 
 export function glideToDiffTime(curTS: number, spanS = 0): void {
@@ -976,6 +1016,10 @@ export async function suggestContractsFromDecoders(): Promise<TimingContractRule
   }
 }
 
+let inFlightContractsKey: string | null = null
+let inFlightContractsPromise: Promise<TimingContractResult[]> | null = null
+let inFlightContractsToken: symbol | null = null
+
 export async function runTimingContracts(): Promise<TimingContractResult[]> {
   const st = get()
   if (st.status.samples === 0 || isBusy(st.status) || st.contracts.rules.length === 0) {
@@ -992,41 +1036,64 @@ export async function runTimingContracts(): Promise<TimingContractResult[]> {
     return []
   }
   const reqKey = contractsInputKey(st)
+  if (inFlightContractsKey === reqKey && inFlightContractsPromise) {
+    return inFlightContractsPromise
+  }
+  const token = Symbol('contracts')
+  inFlightContractsKey = reqKey
+  inFlightContractsToken = token
+  inFlightContractsPromise = null
   set({ contracts: { ...st.contracts, running: true, error: null } })
-  try {
-    const [lo, hi] = contractBoundsSamples(st)
-    const results = await engine.evaluateTimingContracts(st.contracts.rules, lo, hi)
-    if (contractsInputKey() !== reqKey) {
-      if (get().contracts.running) {
+  const runPromise = (async (): Promise<TimingContractResult[]> => {
+    try {
+      const [lo, hi] = contractBoundsSamples(st)
+      const results = await engine.evaluateTimingContracts(st.contracts.rules, lo, hi)
+      if (contractsInputKey() !== reqKey) {
+        if (inFlightContractsToken === token && get().contracts.running) {
+          set({ contracts: { ...get().contracts, running: false } })
+        }
+        return []
+      }
+      const cur = get().contracts
+      const keepBracket = cur.bracket && cur.rules.some((r) => r.id === cur.bracket!.ruleId)
+      set({
+        contracts: {
+          ...cur,
+          results,
+          resultKey: reqKey,
+          running: false,
+          error: null,
+          ...(keepBracket ? {} : { bracket: null, selectedViolationIndex: null, selectedWorstPairRuleId: null })
+        }
+      })
+      return results
+    } catch (e) {
+      if (contractsInputKey() === reqKey) {
+        set({
+          contracts: {
+            ...get().contracts,
+            results: [],
+            resultKey: null,
+            running: false,
+            error: String((e as Error).message ?? e)
+          }
+        })
+      } else if (inFlightContractsToken === token && get().contracts.running) {
         set({ contracts: { ...get().contracts, running: false } })
       }
       return []
-    }
-    const cur = get().contracts
-    const keepBracket = cur.bracket && cur.rules.some((r) => r.id === cur.bracket!.ruleId)
-    set({
-      contracts: {
-        ...cur,
-        results,
-        resultKey: reqKey,
-        running: false,
-        error: null,
-        ...(keepBracket ? {} : { bracket: null, selectedViolationIndex: null, selectedWorstPairRuleId: null })
+    } finally {
+      if (inFlightContractsToken === token) {
+        inFlightContractsKey = null
+        inFlightContractsPromise = null
+        inFlightContractsToken = null
       }
-    })
-    return results
-  } catch (e) {
-    if (contractsInputKey() === reqKey) {
-      set({
-        contracts: {
-          ...get().contracts,
-          running: false,
-          error: String((e as Error).message ?? e)
-        }
-      })
     }
-    return []
+  })()
+  if (inFlightContractsToken === token) {
+    inFlightContractsPromise = runPromise
   }
+  return runPromise
 }
 
 export function selectContractViolation(rule: TimingContractRule, violation: TimingViolation, index: number): void {
@@ -1334,6 +1401,10 @@ export async function suggestPipelinesFromContext(): Promise<PipelineSpec[]> {
   }
 }
 
+let inFlightPipelineKey: string | null = null
+let inFlightPipelinePromise: Promise<PipelineTraceReport | null> | null = null
+let inFlightPipelineToken: symbol | null = null
+
 export async function runPipelineTrace(): Promise<PipelineTraceReport | null> {
   const st = get()
   const spec = activePipelineSpec(st)
@@ -1353,43 +1424,67 @@ export async function runPipelineTrace(): Promise<PipelineTraceReport | null> {
   }
 
   const reqKey = pipelineInputKey(st)
+  if (inFlightPipelineKey === reqKey && inFlightPipelinePromise) {
+    return inFlightPipelinePromise
+  }
+  const token = Symbol('pipeline')
+  inFlightPipelineKey = reqKey
+  inFlightPipelineToken = token
+  inFlightPipelinePromise = null
   set({ pipeline: { ...st.pipeline, running: true, error: null } })
-  try {
-    const report = await engine.tracePipeline(spec)
-    if (pipelineInputKey() !== reqKey) {
-      if (get().pipeline.running) {
+  const runPromise = (async (): Promise<PipelineTraceReport | null> => {
+    try {
+      const report = await engine.tracePipeline(spec)
+      if (pipelineInputKey() !== reqKey) {
+        if (inFlightPipelineToken === token && get().pipeline.running) {
+          set({ pipeline: { ...get().pipeline, running: false } })
+        }
+        return null
+      }
+      const cur = get().pipeline
+      const keepSelected =
+        cur.selectedTraceId !== null && report.traces.some((t) => t.id === cur.selectedTraceId)
+          ? cur.selectedTraceId
+          : null
+      set({
+        pipeline: {
+          ...cur,
+          report,
+          selectedTraceId: keepSelected,
+          reportKey: reqKey,
+          running: false,
+          error: null
+        }
+      })
+      return report
+    } catch (e) {
+      if (pipelineInputKey() === reqKey) {
+        set({
+          pipeline: {
+            ...get().pipeline,
+            report: null,
+            selectedTraceId: null,
+            reportKey: null,
+            running: false,
+            error: String((e as Error).message ?? e)
+          }
+        })
+      } else if (inFlightPipelineToken === token && get().pipeline.running) {
         set({ pipeline: { ...get().pipeline, running: false } })
       }
       return null
-    }
-    const cur = get().pipeline
-    const keepSelected =
-      cur.selectedTraceId !== null && report.traces.some((t) => t.id === cur.selectedTraceId)
-        ? cur.selectedTraceId
-        : null
-    set({
-      pipeline: {
-        ...cur,
-        report,
-        selectedTraceId: keepSelected,
-        reportKey: reqKey,
-        running: false,
-        error: null
+    } finally {
+      if (inFlightPipelineToken === token) {
+        inFlightPipelineKey = null
+        inFlightPipelinePromise = null
+        inFlightPipelineToken = null
       }
-    })
-    return report
-  } catch (e) {
-    if (pipelineInputKey() === reqKey) {
-      set({
-        pipeline: {
-          ...get().pipeline,
-          running: false,
-          error: String((e as Error).message ?? e)
-        }
-      })
     }
-    return null
+  })()
+  if (inFlightPipelineToken === token) {
+    inFlightPipelinePromise = runPromise
   }
+  return runPromise
 }
 
 export function selectCausalTrace(trace: CausalTrace): void {

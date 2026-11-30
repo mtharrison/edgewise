@@ -336,10 +336,33 @@ describe('Bus Pipeline Tracer actions & store', () => {
     expect(useStore.getState().pipeline.running).toBe(false)
     expect(useStore.getState().pipeline.report).toEqual(rep)
 
-    // Rejected RPC sets error
+    // Rejected RPC clears stale report & reportKey and sets error
     vi.mocked(engine.tracePipeline).mockRejectedValueOnce(new Error('Trace failed'))
     await runPipelineTrace()
     expect(useStore.getState().pipeline.error).toBe('Trace failed')
+    expect(useStore.getState().pipeline.running).toBe(false)
+    expect(useStore.getState().pipeline.report).toBeNull()
+    expect(useStore.getState().pipeline.selectedTraceId).toBeNull()
+    expect(useStore.getState().pipeline.reportKey).toBeNull()
+  })
+
+  it('coalesces concurrent runPipelineTrace calls with identical reqKey', async () => {
+    const spec = addPipelineSpec(makeSpec())
+    useStore.setState({
+      status: makeStatus({ state: 'done', samples: 5000, decodeGen: 7, decoding: false })
+    })
+
+    let resolvePending!: (v: PipelineTraceReport) => void
+    vi.mocked(engine.tracePipeline).mockImplementationOnce(
+      () => new Promise<PipelineTraceReport>((resolve) => { resolvePending = resolve })
+    )
+    const rep = makeReport({ specId: spec.id })
+    const p1 = runPipelineTrace()
+    const p2 = runPipelineTrace()
+    expect(engine.tracePipeline).toHaveBeenCalledTimes(1)
+    resolvePending(rep)
+    expect(await Promise.all([p1, p2])).toEqual([rep, rep])
+    expect(useStore.getState().pipeline.report).toEqual(rep)
     expect(useStore.getState().pipeline.running).toBe(false)
   })
 
