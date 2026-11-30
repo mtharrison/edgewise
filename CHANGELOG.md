@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.1 — Hardening & Reliability
+
+Patch release hardening edge cases across Capture Diff, Timing Contracts, and Bus Pipeline Tracer:
+- **Capture Diff**: Enforce half-open `[s_min, s_max)` overlap bounds with floating-point epsilon tolerance so edges sitting on exact overlap boundaries do not trigger false divergences; prevent pinning a Golden Reference while decoders are still running.
+- **Timing Contracts**: Ignore unqualified simultaneous source transitions at target sample `d` (such as SPI `CS` deassertion coinciding with a data edge) so valid qualified pairs are not flagged `Unpaired`.
+- **Bus Pipeline Tracer**: Replace monotonic `StrictFifo` cursor sweep with union-find `next_free` + `partition_point` matching so stalled long bursts or overlapping multi-row anchors never starve later pipeline matches.
+- **Renderer Stability**: Add single-flight request deduplication, generation-token gating, stale-result clearing on error, and auto-refresh error-retry guards across the `Diff`, `Contracts`, and `Pipeline` inspector tabs.
+- **E2E & Regression Coverage**: Deterministic canvas/panel settle predicates, offscreen readback helpers, and expanded Rust (99) + Vitest (90) test suites.
+
 ## v0.5.0 — Capture Diff, Timing Contracts & Bus Pipeline Tracer
 
 Major release introducing three cross-capture and cross-protocol analysis capabilities in Rust, plus a redesigned visual README showcase.
