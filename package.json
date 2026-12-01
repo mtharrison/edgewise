@@ -2,7 +2,7 @@
   "name": "edgewise",
   "productName": "Edgewise",
   "version": "0.6.0",
-  "description": "A modern logic analyzer with a Rust core",
+  "description": "A modern logic analyzer with a Rust core, signal intelligence, capture diffing, timing contracts, and bus pipeline tracing",
   "author": "Matt Harrison <hi@matt-harrison.com>",
   "main": "out/main/index.js",
   "license": "MIT",
