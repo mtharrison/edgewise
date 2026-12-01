@@ -86,15 +86,16 @@ async function chooseFirmware(file: string): Promise<boolean> {
  * agrees here. Resolves false if the user cancels or the import fails.
  */
 async function importSaleaeFirmware(): Promise<boolean> {
-  const r = await dialog.showMessageBox(win!, {
+  if (!win) return false
+  const r = await dialog.showMessageBox(win, {
     type: 'question',
     message: 'Import Saleae Logic 8 firmware from Saleae Logic 2?',
     detail:
       'The Logic 8 needs firmware that Edgewise does not include. Edgewise can copy it from ' +
       'the copy of Saleae Logic 2 installed on this computer into its own firmware folder.\n\n' +
-      'That firmware belongs to Saleae and is covered by the Saleae Software License Agreement, ' +
-      'which restricts copying the software. Check that the license allows this before you ' +
-      'continue.\n\nEdgewise is not affiliated with or endorsed by Saleae.',
+      'Those files belong to Saleae and are governed by the Saleae Software License Agreement. ' +
+      'Review the license to confirm your use is permitted before continuing.\n\n' +
+      'Edgewise is not affiliated with or endorsed by Saleae.',
     buttons: ['Import', 'Cancel', 'View License'],
     defaultId: 1,
     cancelId: 1
@@ -105,12 +106,13 @@ async function importSaleaeFirmware(): Promise<boolean> {
   }
   if (r.response !== 0) return false
   try {
+    mkdirSync(userFirmwareDir, { recursive: true })
+    engine.setFirmwareDirs(firmwareDirs())
     engine.importSaleaeFirmware()
   } catch (e) {
     dialog.showErrorBox('Could not import Saleae Logic 8 firmware', String((e as Error).message ?? e))
     return false
   }
-  engine.setFirmwareDirs(firmwareDirs())
   return true
 }
 

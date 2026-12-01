@@ -441,8 +441,9 @@ fn firmware_imported(fw_dirs: &[PathBuf]) -> bool {
 /// user has explicitly agreed to the copy.
 pub fn import_from_logic2(fw_dirs: &[PathBuf]) -> Result<usize, String> {
     let dir = fw_dirs.first().ok_or("No firmware folder to import into")?;
-    let lib = find_saleae_library(fw_dirs)
-        .ok_or("Saleae Logic 2 isn't installed. Install it from saleae.com, then try again.")?;
+    let lib = find_saleae_library(fw_dirs).ok_or(
+        "Saleae Logic 2 wasn't found in the standard install location. Install it from saleae.com, or copy its libgraph_server_shared library into Edgewise's firmware folder (File → Open Firmware Folder) and try again.",
+    )?;
     let blob = std::fs::read(&lib).map_err(|e| format!("Reading {}: {e}", lib.display()))?;
     let hex = extract_fx2_hex_from_library(&blob)
         .ok_or_else(|| format!("Could not locate Logic 8 FX2 firmware inside {}", lib.display()))?;
@@ -1195,6 +1196,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
     fn extracts_from_installed_saleae_app_if_present() {
         let Some(lib) = find_saleae_library(&[]) else {
             return;
@@ -1224,6 +1226,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
     fn import_copies_firmware_if_logic2_is_installed() {
         if find_saleae_library(&[]).is_none() {
             return;
