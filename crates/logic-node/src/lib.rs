@@ -177,6 +177,13 @@ impl Engine {
         self.inner.set_firmware_dirs(dirs.into_iter().map(PathBuf::from).collect());
     }
 
+    /// Copies Saleae Logic 8 firmware out of an installed Saleae Logic 2. Call only
+    /// after the user has agreed to it. Returns the number of files written.
+    #[napi]
+    pub fn import_saleae_firmware(&self) -> Result<u32> {
+        self.inner.import_saleae_firmware().map(|n| n as u32).map_err(Error::from_reason)
+    }
+
     #[napi]
     pub fn set_sigrok_path(&self, path: Option<String>) {
         self.inner.set_sigrok_path(path.map(PathBuf::from));

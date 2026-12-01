@@ -19,9 +19,11 @@
 //!    `0x00 = 0x01`, and transpose 16-bit-per-channel words into Edgewise's
 //!    1-byte-per-sample stream.
 //!
-//! Firmware and FPGA bitstreams are loaded from cached files in Edgewise's
-//! firmware directories or extracted automatically from an installed copy of
-//! Saleae Logic 2 (`libgraph_server_shared.*`).
+//! Firmware and FPGA bitstreams are loaded only from files in Edgewise's
+//! firmware directories. They get there through [`import_from_logic2`], which
+//! copies them out of an installed Saleae Logic 2 (`libgraph_server_shared.*`)
+//! and runs only after the user has agreed to it; nothing is extracted
+//! automatically. The files are Saleae's and are never shipped with Edgewise.
 
 use super::{DeviceInfo, Driver};
 use nusb::transfer::{Control, ControlType, Queue, Recipient, RequestBuffer};
@@ -286,11 +288,9 @@ fn find_cached_file(fw_dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     fw_dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-fn cache_file(fw_dirs: &[PathBuf], name: &str, data: &[u8]) {
-    if let Some(dir) = fw_dirs.first() {
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(dir.join(name), data);
-    }
+fn write_cache(dir: &std::path::Path, name: &str, data: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
+    std::fs::write(&path, data).map_err(|e| format!("Writing {}: {e}", path.display()))
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
@@ -421,37 +421,62 @@ fn extract_bitstream_from_library(blob: &[u8], spec: BitstreamSpec) -> Option<Ve
     }
 }
 
-fn load_fx2_hex(fw_dirs: &[PathBuf]) -> Result<String, String> {
-    if let Some(p) = find_cached_file(fw_dirs, LOGIC8_FX2_CACHE) {
-        return std::fs::read_to_string(&p).map_err(|e| format!("Reading {}: {e}", p.display()));
-    }
-    let lib = find_saleae_library(fw_dirs).ok_or_else(|| {
-        "Saleae Logic 8 firmware not found. Install Saleae Logic 2 (or place saleae-logic8-fx2.hex in the firmware folder).".to_string()
-    })?;
+/// One hardware revision per distinct bitstream.
+const IMPORT_REVS: &[u8] = &[0, 1, 3, 4, 5, 9, 11];
+
+const NOT_IMPORTED: &str = "Saleae Logic 8 firmware hasn't been imported. Start a capture from the app to import it from Saleae Logic 2.";
+
+/// True once the FX2 firmware and at least one FPGA bitstream are in a firmware folder.
+fn firmware_imported(fw_dirs: &[PathBuf]) -> bool {
+    find_cached_file(fw_dirs, LOGIC8_FX2_CACHE).is_some()
+        && IMPORT_REVS
+            .iter()
+            .filter_map(|&r| bitstream_spec(r).ok())
+            .any(|spec| find_cached_file(fw_dirs, spec.cache_name).is_some())
+}
+
+/// Copies the Logic 8 FX2 firmware and every FPGA bitstream it can find out of
+/// an installed Saleae Logic 2 into the first firmware folder, and returns how
+/// many files it wrote. Those files are Saleae's, so call this only after the
+/// user has explicitly agreed to the copy.
+pub fn import_from_logic2(fw_dirs: &[PathBuf]) -> Result<usize, String> {
+    let dir = fw_dirs.first().ok_or("No firmware folder to import into")?;
+    let lib = find_saleae_library(fw_dirs)
+        .ok_or("Saleae Logic 2 isn't installed. Install it from saleae.com, then try again.")?;
     let blob = std::fs::read(&lib).map_err(|e| format!("Reading {}: {e}", lib.display()))?;
     let hex = extract_fx2_hex_from_library(&blob)
         .ok_or_else(|| format!("Could not locate Logic 8 FX2 firmware inside {}", lib.display()))?;
-    cache_file(fw_dirs, LOGIC8_FX2_CACHE, hex.as_bytes());
-    Ok(hex)
+    std::fs::create_dir_all(dir).map_err(|e| format!("Creating {}: {e}", dir.display()))?;
+    let mut bitstreams = 0;
+    for &rev in IMPORT_REVS {
+        let spec = bitstream_spec(rev)?;
+        if let Some(bs) = extract_bitstream_from_library(&blob, spec) {
+            write_cache(dir, spec.cache_name, &bs)?;
+            bitstreams += 1;
+        }
+    }
+    if bitstreams == 0 {
+        return Err(format!("Could not locate any Logic 8 FPGA bitstream inside {}", lib.display()));
+    }
+    write_cache(dir, LOGIC8_FX2_CACHE, hex.as_bytes())?;
+    Ok(bitstreams + 1)
+}
+
+fn load_fx2_hex(fw_dirs: &[PathBuf]) -> Result<String, String> {
+    let p = find_cached_file(fw_dirs, LOGIC8_FX2_CACHE).ok_or(NOT_IMPORTED)?;
+    std::fs::read_to_string(&p).map_err(|e| format!("Reading {}: {e}", p.display()))
 }
 
 fn load_bitstream(fw_dirs: &[PathBuf], major_rev: u8) -> Result<(FpgaKind, Vec<u8>), String> {
     let spec = bitstream_spec(major_rev)?;
-    if let Some(p) = find_cached_file(fw_dirs, spec.cache_name) {
-        let bytes = std::fs::read(&p).map_err(|e| format!("Reading {}: {e}", p.display()))?;
-        return Ok((spec.kind, bytes));
-    }
-    let lib = find_saleae_library(fw_dirs).ok_or_else(|| {
+    let p = find_cached_file(fw_dirs, spec.cache_name).ok_or_else(|| {
         format!(
-            "Saleae Logic 8 FPGA bitstream ({}) not found. Install Saleae Logic 2 (or place {} in the firmware folder).",
-            spec.cache_name, spec.cache_name
+            "Saleae Logic 8 rev {major_rev} FPGA bitstream ({}) isn't in the firmware folder. Delete {LOGIC8_FX2_CACHE} from the firmware folder (File → Open Firmware Folder) and start a capture to import again.",
+            spec.cache_name
         )
     })?;
-    let blob = std::fs::read(&lib).map_err(|e| format!("Reading {}: {e}", lib.display()))?;
-    let bs = extract_bitstream_from_library(&blob, spec)
-        .ok_or_else(|| format!("Could not locate Logic 8 rev {major_rev} FPGA bitstream inside {}", lib.display()))?;
-    cache_file(fw_dirs, spec.cache_name, &bs);
-    Ok((spec.kind, bs))
+    let bytes = std::fs::read(&p).map_err(|e| format!("Reading {}: {e}", p.display()))?;
+    Ok((spec.kind, bytes))
 }
 
 // ---- Capture configuration & bulk sample unpacking ----
@@ -793,20 +818,17 @@ fn endpoint_count(dev: &nusb::Device) -> usize {
     0
 }
 
-fn has_firmware_source(fw_dirs: &[PathBuf]) -> bool {
-    find_saleae_library(fw_dirs).is_some() || find_cached_file(fw_dirs, LOGIC8_FX2_CACHE).is_some()
-}
-
 pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
     let Ok(list) = nusb::list_devices() else { return vec![] };
     list.filter_map(|d| {
         if d.vendor_id() != VID_SALEAE || d.product_id() != PID_LOGIC_8 {
             return None;
         }
-        let note = if has_firmware_source(fw_dirs) {
-            None
+        // Not imported yet: the app asks before copying anything out of Logic 2.
+        let (note, missing_firmware) = if firmware_imported(fw_dirs) {
+            (None, None)
         } else {
-            Some("Install Saleae Logic 2 (or add firmware) for Logic 8".into())
+            (Some("firmware not imported yet".to_string()), Some(LOGIC8_FX2_CACHE.to_string()))
         };
         Some(DeviceInfo {
             id: format!("saleae:{:04x}:{:04x}:{:x}", d.vendor_id(), d.product_id(), port_key(&d)),
@@ -816,7 +838,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
             samplerates: SAMPLERATES.to_vec(),
             default_samplerate: DEFAULT_SAMPLERATE,
             note,
-            missing_firmware: None,
+            missing_firmware,
         })
     })
     .collect()
@@ -1190,12 +1212,48 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_read_from_logic2_until_imported() {
+        let dir = std::env::temp_dir().join(format!("edgewise-saleae-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dirs = vec![dir.clone()];
+        assert!(!firmware_imported(&dirs));
+        assert_eq!(load_fx2_hex(&dirs).unwrap_err(), NOT_IMPORTED);
+        assert!(load_bitstream(&dirs, 11).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "loading must not write firmware");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_copies_firmware_if_logic2_is_installed() {
+        if find_saleae_library(&[]).is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("edgewise-saleae-import-{}", std::process::id()));
+        let dirs = vec![dir.clone()];
+        let n = import_from_logic2(&dirs).expect("import");
+        assert!(n >= 2);
+        assert!(firmware_imported(&dirs));
+        parse_ihex(&load_fx2_hex(&dirs).unwrap()).expect("valid ihex");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hardware tests are run by hand by someone who has Logic 2 installed.
+    fn hardware_test_firmware_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join("edgewise-saleae-hardware-test");
+        if !firmware_imported(&[dir.clone()]) {
+            import_from_logic2(&[dir.clone()]).expect("import from Saleae Logic 2");
+        }
+        dir
+    }
+
+    #[test]
     #[ignore]
     fn live_hardware_capture_smoke() {
         let devs = scan(&[]);
         eprintln!("Scanned Saleae devices: {devs:#?}");
         assert!(!devs.is_empty(), "No Saleae Logic 8 detected via nusb::list_devices()");
-        let mut drv = Saleae::new(&devs[0].id, vec![]).unwrap();
+        let fw = vec![hardware_test_firmware_dir()];
+        let mut drv = Saleae::new(&devs[0].id, fw).unwrap();
         let stop = AtomicBool::new(false);
         let mut total = 0usize;
         let mut edges = [0u64; 8];
@@ -1257,6 +1315,7 @@ mod tests {
     #[ignore]
     fn live_hardware_autodetect_and_decode() {
         let e = crate::engine::Engine::new();
+        e.set_firmware_dirs(vec![hardware_test_firmware_dir()]);
         let devs = e.list_devices();
         let dev = devs.iter().find(|d| d.id.starts_with("saleae:")).expect("No Saleae Logic 8 connected");
         let rate = 25_000_000u64;
