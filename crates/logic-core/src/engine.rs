@@ -144,6 +144,12 @@ impl Engine {
         *self.fw_dirs.lock() = dirs;
     }
 
+    /// Copies Saleae Logic 8 firmware out of an installed Saleae Logic 2 into the
+    /// first firmware folder. Call only after the user has agreed to the copy.
+    pub fn import_saleae_firmware(&self) -> Result<usize, String> {
+        devices::saleae::import_from_logic2(&self.fw_dirs.lock())
+    }
+
     /// Path to use for `sigrok-cli` instead of searching for it.
     pub fn set_sigrok_path(&self, path: Option<PathBuf>) {
         *self.sigrok_path.lock() = path;
@@ -885,7 +891,7 @@ esac"#,
         let ids: Vec<String> = list.iter().map(|d| d.id.clone()).collect();
         let n = ids.len();
         assert_eq!(ids[n - 2..], ["sigrok:ols:/dev/ttyACM0", devices::demo::ID]);
-        assert!(ids[..n - 2].iter().all(|i| i.starts_with("fx2:")));
+        assert!(ids[..n - 2].iter().all(|i| i.starts_with("fx2:") || i.starts_with("saleae:")));
         assert_eq!(list[n - 2].default_samplerate, 20_000_000);
 
         for _ in 0..3 {

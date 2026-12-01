@@ -215,6 +215,13 @@ impl Fx2 {
                 Ok(iface) => return Ok(iface),
                 Err(e) => e,
             };
+            let err_low = err.to_string().to_ascii_lowercase();
+            if err_low.contains("exclusive") || err_low.contains("busy") || err_low.contains("in use") {
+                return Err(format!(
+                    "{} is in use by another app. Close Saleae Logic 2 (or PulseView) and try again.",
+                    self.profile.name
+                ));
+            }
             let set = dev.set_configuration(1);
             if set.is_ok() {
                 std::thread::sleep(Duration::from_millis(100));

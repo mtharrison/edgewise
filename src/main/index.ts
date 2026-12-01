@@ -53,6 +53,7 @@ let win: BrowserWindow | null = null
  * the user cancels.
  */
 async function chooseFirmware(file: string): Promise<boolean> {
+  if (file.startsWith('saleae-logic8')) return importSaleaeFirmware()
   let detail = 'Download sigrok-firmware-fx2lafw, then choose the folder that contains the .fw files.'
   for (;;) {
     const r = await dialog.showMessageBox(win!, {
@@ -77,6 +78,42 @@ async function chooseFirmware(file: string): Promise<boolean> {
     engine.setFirmwareDirs(firmwareDirs())
     return true
   }
+}
+
+/**
+ * Asks before copying Saleae's Logic 8 firmware out of an installed Saleae Logic 2
+ * into the user firmware folder. Nothing is read from Logic 2 unless the user
+ * agrees here. Resolves false if the user cancels or the import fails.
+ */
+async function importSaleaeFirmware(): Promise<boolean> {
+  if (!win) return false
+  const r = await dialog.showMessageBox(win, {
+    type: 'question',
+    message: 'Import Saleae Logic 8 firmware from Saleae Logic 2?',
+    detail:
+      'The Logic 8 needs firmware that Edgewise does not include. Edgewise can copy it from ' +
+      'the copy of Saleae Logic 2 installed on this computer into its own firmware folder.\n\n' +
+      'Those files belong to Saleae and are governed by the Saleae Software License Agreement. ' +
+      'Review the license to confirm your use is permitted before continuing.\n\n' +
+      'Edgewise is not affiliated with or endorsed by Saleae.',
+    buttons: ['Import', 'Cancel', 'View License'],
+    defaultId: 1,
+    cancelId: 1
+  })
+  if (r.response === 2) {
+    shell.openExternal('https://www.saleae.com/support/community-contact/license')
+    return importSaleaeFirmware()
+  }
+  if (r.response !== 0) return false
+  try {
+    mkdirSync(userFirmwareDir, { recursive: true })
+    engine.setFirmwareDirs(firmwareDirs())
+    engine.importSaleaeFirmware()
+  } catch (e) {
+    dialog.showErrorBox('Could not import Saleae Logic 8 firmware', String((e as Error).message ?? e))
+    return false
+  }
+  return true
 }
 
 function send(cmd: string) {

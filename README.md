@@ -114,8 +114,12 @@ Needs Rust (rustup) and Node 20+.
 
 FX2-based boards running sigrok's `fx2lafw` firmware. If the board has no firmware yet, Edgewise uploads it. The installers ship the firmware in a bundled firmware folder, with its license (GPL-2.0-or-later) and source tarball, so a bare board works with no setup. Edgewise looks for the `.fw` files first in the app's firmware folder (File → Open Firmware Folder), then in the bundled copy, installed PulseView bundles and the usual `sigrok-firmware` locations, so a file in the app's firmware folder takes precedence.
 
+Genuine **Saleae Logic 8** (2nd gen, `21a9:1004`) is driven natively too. Edgewise does not include Saleae's FX2 firmware or FPGA bitstreams (Xilinx Spartan-6 or Lattice ECP5, chosen by the hardware revision in the board's EEPROM). The first time you capture, it asks before copying them from your installed copy of Saleae Logic 2 into the app's firmware folder; nothing is copied unless you agree. Those files remain Saleae's and are covered by the [Saleae Software License Agreement](https://www.saleae.com/support/community-contact/license), so check that it allows this. Saleae Logic 2 itself must be closed while Edgewise captures, because macOS gives one app exclusive access to the device. Digital capture runs at up to 25 MS/s on all 8 channels; analog capture is not supported.
+
 With [sigrok-cli](https://sigrok.org/wiki/Downloads) installed, Edgewise also lists the logic analyzers it finds through sigrok's own drivers (DSLogic, Kingst, OLS, Sipeed SLogic and others) and captures through `sigrok-cli`. An FX2 board is offered both ways, "via sigrok-cli" in the picker, so the two paths can be compared.
 
 ## License
 
 MIT
+
+Edgewise is an independent project. It is not affiliated with, sponsored by or endorsed by Saleae, Inc. "Saleae" and "Logic" are trademarks of Saleae, Inc., used here only to identify compatible hardware and software.
