@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.0 — Native Saleae Logic 8 Support
+
+Adds native Rust USB driver support for the genuine **Saleae Logic 8** (2nd gen, `21a9:1004`):
+- **Native Logic 8 Capture**: Uploads FX2LP firmware on cold boot, runs the encrypted LFSR command handshake, reads the hardware revision from EEPROM, programs the matching Xilinx Spartan-6 or Lattice ECP5 FPGA bitstream, and streams 8-channel digital captures at up to 25 MS/s directly into Edgewise's triggers, decoders, and Auto-Detect pipeline.
+- **Opt-In Firmware Import**: Edgewise does not include Saleae's firmware or bitstreams. Starting a capture with an unconfigured Logic 8 prompts before copying firmware from an installed copy of Saleae Logic 2 (or a user-supplied `libgraph_server_shared` library in the firmware folder) with a link to the Saleae Software License Agreement.
+- **Exclusive-Access Guidance**: Both the Saleae and `fx2lafw` drivers now instruct closing Saleae Logic 2 when the device is already claimed by another process.
+
 ## v0.5.1 — Hardening & Reliability
 
 Patch release hardening edge cases across Capture Diff, Timing Contracts, and Bus Pipeline Tracer:
