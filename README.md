@@ -5,7 +5,7 @@
 <h1 align="center">Edgewise</h1>
 
 <p align="center">
-  A modern logic analyzer with signal intelligence. Electron + React UI, Rust core.<br>
+  A modern logic analyzer with signal intelligence, capture diffing, timing contracts, and bus pipeline tracing. Electron + React UI, Rust core.<br>
   <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#9-native-rust-protocol-decoders">Decoders</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
 </p>
 
@@ -17,13 +17,13 @@ Saleae's Logic 2 sets the bar for logic analyzer software: fast, polished, a ple
 
 PulseView is the open alternative, and the sigrok project behind it is a huge achievement. It supports a vast range of hardware, and Edgewise builds on its work, including the open `fx2lafw` firmware. But the interface shows its age, and it can struggle with large captures.
 
-Edgewise goes beyond both: a polished, hardware-agnostic analyzer that nails the everyday fundamentals — and gives a $5 FX2 board (or DSLogic, Kingst, OLS, and Sipeed SLogic) a faster, smarter workflow than proprietary tools.
+Edgewise goes beyond both: a polished, hardware-agnostic analyzer that nails the everyday fundamentals — bringing a faster, smarter workflow to a $5 FX2 board, a genuine Saleae Logic 8, or any `sigrok-cli` analyzer (DSLogic, Kingst, OLS, Sipeed SLogic, and more).
 
 ## The basics
 
 ### Hardware Setup, Live Capture & Triggers
 
-Pick a device (native FX2 with bundled firmware, any `sigrok-cli` analyzer, or the built-in Demo device), set sample rate (up to 100 MS/s) and duration (fixed or **Until stopped** with configurable pre-trigger history), and arm edge or level triggers right from the TopBar or by clicking any channel's inline trigger icon to cycle `Rising ↑`, `Falling ↓`, `Any edge ↕`, `High ▔`, or `Low ▁`. Press `Space` to stream live captures straight onto the trigger marker `T`.
+Pick a device (native FX2 with bundled firmware, native Saleae Logic 8, any `sigrok-cli` analyzer, or the built-in Demo device), set sample rate (up to 100 MS/s) and duration (fixed or **Until stopped** with configurable pre-trigger history), and arm edge or level triggers right from the TopBar or by clicking any channel's inline trigger icon to cycle `Rising ↑`, `Falling ↓`, `Any edge ↕`, `High ▔`, or `Low ▁`. Press `Space` to stream live captures straight onto the trigger marker `T`.
 
 ![Configuring capture settings and pre-trigger, cycling inline per-channel triggers, and streaming a live triggered capture onto marker T](docs/media/basics-capture-triggers.gif)
 
@@ -71,6 +71,24 @@ Every decoder runs natively in Rust with instant search and trigger-relative `.c
 | **WS2812 / NeoPixel** | GRB, RGB, GRBW, RGBW decoding with live inline RGB color swatches on waveform & table |
 | **PWM** | Per-cycle duty-cycle percentage and frequency annotations |
 
+### Cross-Capture Diff & Ghost Waveform Overlay
+
+Pin the current capture — or load any `.sr` / `.vcd` file — as a **Golden Reference** in the **Diff** tab without replacing your active trace. Edgewise aligns captures by Trigger, First Edge, or Marker `A` across matching channel names or indices (even across different sample rates), renders the reference as a translucent **Ghost Overlay** behind live waveforms, flags edge skew, missing/extra edges, and level mismatches with configurable tolerance and optional per-burst resync, and runs a **Myers Protocol Diff** on decoded streams with collapsed unchanged runs, timing deltas (`Δµs`), and automatic status-regression flags (such as `ACK → NACK`).
+
+![Cross-Capture Diff showing translucent ghost waveform overlays on I²C SCL/SDA and Myers protocol diff highlighting an ACK to NACK regression](docs/media/capture-diff.png)
+
+### Declarative Timing Contracts & Margin Audits
+
+Define cross-channel or single-channel **setup, hold, handshake, and pulse-width** contracts in the **Contracts** tab — with `min`/`max` bounds, edge polarity, optional qualifier gating (such as `CS ↓ → CLK ↑` while `CS` is low), and full-capture or `Markers A → B` scoping. Click **Auto-Suggest** to generate contracts straight from active decoders, get automatic **quantization guardrails** when sample-rate resolution (`±1 sample`) makes a margin check marginal, and inspect min/p5/median/p95/max latency, histograms, click-to-glide violations, and live pass/fail **timing brackets** drawn directly on the waveform.
+
+![Declarative Timing Contracts showing a failing 50 ns SPI CS-to-CLK setup bracket on the waveform, sample-rate quantization warning, margin stats, and latency histogram](docs/media/timing-contracts.png)
+
+### Multi-Bus Pipeline Tracer
+
+Trace end-to-end causality across an entire board in the **Pipeline** tab by chaining 2–5 stages across decoded protocols (UART bursts, I²C `S..Sr..P` transactions, SPI, CAN, 1-Wire, I²S, Parallel, WS2812), GPIO edges, and PWM duty-cycle shifts with **Strict FIFO** or **Nearest-Preceding** matching. Use **Auto-Template** to build pipelines from active analyzers, inspect per-hop and end-to-end latency percentiles (`p50`/`p95`/`p99`), surface stalled or clipped hops, and visualize **causal latency arcs** directly across channels with automatic bottleneck highlighting (`★`).
+
+![Multi-Bus Pipeline Tracer rendering causal latency arcs across UART, I²C, SPI, and PWM with per-hop deltas, bottleneck highlighting, and complete vs stalled chains](docs/media/bus-pipeline.png)
+
 ### Non-Destructive Glitch Filter & Pulse-Width Trigger
 
 Suppress narrow noise spikes (`< 2` to `< 20` samples) across every channel and protocol decoder in real time without modifying raw capture memory — toggle right back to `Off` at any moment. Pair it with the **Pulse-Width / Glitch Trigger** to arm captures on pulses narrower than (`<`) or wider than (`>`) `100 ns` to `10 ms`, standalone or combined with edge/level triggers.
@@ -91,6 +109,8 @@ Jump to any analyzer, glitch filter, view, or export without leaving the keyboar
 
 ## Getting started
 
+Download prebuilt installers for macOS (Apple Silicon & Intel `.dmg`), Linux (`AppImage` / `.deb`), and Windows (`.exe`) from [GitHub Releases](https://github.com/mtharrison/edgewise/releases), or build from source:
+
 ```bash
 npm install
 npm run dev      # builds the Rust addon, then launches the app
@@ -105,7 +125,7 @@ Needs Rust (rustup) and Node 20+.
 
 ## Layout
 
-- `crates/logic-core`: sample storage with per-chunk 32-ary summary trees, edge/burst search, signal intelligence (`analyze`), 9 native decoders (UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM), edge/level & pulse-width triggers, `.sr` & `.vcd` load/export, decoded CSV/JSON export, devices (demo generator, native fx2lafw USB driver via `nusb`, `sigrok-cli` fallback)
+- `crates/logic-core`: sample storage with per-chunk 32-ary summary trees, edge/burst search, signal intelligence (`analyze`), cross-capture diff (`diff`), timing contracts (`contracts`), bus pipeline tracer (`pipeline`), 9 native decoders (UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM), edge/level & pulse-width triggers, `.sr` & `.vcd` load/export, decoded CSV/JSON export, and devices (demo generator, native `fx2lafw` & Saleae Logic 8 USB drivers via `nusb`, `sigrok-cli` fallback)
 - `crates/logic-node`: N-API binding, copied to `native/logic.node` by `scripts/build-native.mjs`
 - `src/main`: Electron main process; owns the engine, exposes a whitelisted IPC surface
 - `src/renderer`: React UI; canvas waveform fed by per-pixel (first, toggle-mask) data from Rust
