@@ -885,7 +885,7 @@ esac"#,
         let ids: Vec<String> = list.iter().map(|d| d.id.clone()).collect();
         let n = ids.len();
         assert_eq!(ids[n - 2..], ["sigrok:ols:/dev/ttyACM0", devices::demo::ID]);
-        assert!(ids[..n - 2].iter().all(|i| i.starts_with("fx2:")));
+        assert!(ids[..n - 2].iter().all(|i| i.starts_with("fx2:") || i.starts_with("saleae:")));
         assert_eq!(list[n - 2].default_samplerate, 20_000_000);
 
         for _ in 0..3 {

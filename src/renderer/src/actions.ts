@@ -50,7 +50,7 @@ export function toast(msg: string) {
 export function sameFx2Model(idA: string, idB: string): boolean {
   const vidPid = (id: string) => {
     const [driver, vid, pid] = id.split(':')
-    return driver === 'fx2' && vid && pid ? `${vid}:${pid}` : null
+    return (driver === 'fx2' || driver === 'saleae') && vid && pid ? `${driver}:${vid}:${pid}` : null
   }
   const a = vidPid(idA)
   return a !== null && a === vidPid(idB)

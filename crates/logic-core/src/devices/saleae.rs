@@ -1,0 +1,1330 @@
+//! Native USB driver for Saleae Logic 8 (2nd generation, `21a9:1004`).
+//!
+//! Hardware architecture: Cypress EZ-USB FX2LP (`CY7C68013A`) paired with an
+//! onboard FPGA (Xilinx Spartan-6 on early revisions; Lattice ECP5 on newer
+//! revisions such as rev 4–6, 9, 11–12).
+//!
+//! Protocol:
+//! 1. If the FX2 has not yet been loaded (< 4 endpoints on interface 0), upload
+//!    the Intel HEX firmware into FX2 RAM via vendor request `0xA0` and wait
+//!    for re-enumeration with 4 endpoints (`0x01`, `0x81`, `0x82`, `0x06`).
+//! 2. Claim interface 0, initialize the 32-bit LFSR stream cipher via a 5-byte
+//!    reseed packet on EP1 OUT, and verify the link with Ping (`0x7d 0x55` -> `0xaa`).
+//! 3. Read hardware revision from EEPROM (`0x07 0x33 0x81 0x20 0x06`).
+//! 4. Check FPGA scratch register `0x7f`; if not responding, reset FPGA (`0x7e`)
+//!    and stream the matching FPGA bitstream in 62-byte chunks (`0x7f`, control
+//!    mode), then verify `0x7f == 0xaa`.
+//! 5. Write digital capture registers (`0x80`), flush (`0x02`), submit bulk IN
+//!    transfers on EP2 IN (`0x82`), send `START_READ` (`0x01`) + FPGA reg
+//!    `0x00 = 0x01`, and transpose 16-bit-per-channel words into Edgewise's
+//!    1-byte-per-sample stream.
+//!
+//! Firmware and FPGA bitstreams are loaded from cached files in Edgewise's
+//! firmware directories or extracted automatically from an installed copy of
+//! Saleae Logic 2 (`libgraph_server_shared.*`).
+
+use super::{DeviceInfo, Driver};
+use nusb::transfer::{Control, ControlType, Queue, Recipient, RequestBuffer};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
+
+const VID_SALEAE: u16 = 0x21a9;
+const PID_LOGIC_8: u16 = 0x1004;
+
+const EP_CMD_OUT: u8 = 0x01;
+const EP_CMD_IN: u8 = 0x81;
+const EP_DATA_IN: u8 = 0x82;
+
+const CPUCS: u16 = 0xe600;
+const MASTER_CLOCK_HZ: u64 = 200_000_000;
+
+/// Digital sample rates that divide Logic 8's 200 MHz FPGA clock cleanly.
+/// USB 2.0 High Speed sustains up to 25 MS/s across all 8 channels (25 MB/s)
+/// reliably; 50 MS/s is offered for short bursts on fast hosts.
+const SAMPLERATES: &[u64] = &[
+    25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000, 2_500_000, 4_000_000, 5_000_000, 10_000_000,
+    12_500_000, 20_000_000, 25_000_000, 50_000_000,
+];
+
+const DEFAULT_SAMPLERATE: u64 = 25_000_000;
+
+const CMD_START_READ: u8 = 0x01;
+const CMD_STOP_STREAM: u8 = 0x02;
+const CMD_EEPROM_OP: u8 = 0x07;
+const CMD_PING: u8 = 0x7d;
+const CMD_FPGA_RESET: u8 = 0x7e;
+const CMD_FPGA_UPLOAD: u8 = 0x7f;
+const CMD_WRITE_REGS: u8 = 0x80;
+const CMD_READ_REGS: u8 = 0x81;
+
+const FPGA_CHUNK_MAX: usize = 62;
+const INITIAL_SEED: u32 = 0x354b_248e;
+
+// Lattice ECP5 bitstreams end with ISC_DISABLE (0x5e000000) + 0xffffffff.
+const LATTICE_MAGIC: &[u8] = b"\xff\x00Lattice Semiconductor Corporation Bitstream\x00";
+const LATTICE_TAIL: &[u8] = &[
+    0xc2, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x88, 0x5e, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+];
+
+// Xilinx Spartan-6 bitstreams start with 16x 0xff + sync word 0xaa995566.
+const XILINX_SPARTAN6_HEAD: &[u8] = &[
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xaa, 0x99, 0x55,
+    0x66,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FpgaKind {
+    Xilinx,
+    Lattice,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BitstreamSpec {
+    kind: FpgaKind,
+    cache_name: &'static str,
+    /// For Lattice ECP5 bitstreams: substring of the ASCII `.bit` header `Part:` field.
+    lattice_part: Option<&'static str>,
+    /// For Xilinx Spartan-6 bitstreams: expected image size in bytes.
+    xilinx_len: usize,
+    /// Index among matching-length Xilinx Spartan-6 bitstreams in Saleae's binary.
+    xilinx_index: usize,
+}
+
+fn bitstream_spec(major_rev: u8) -> Result<BitstreamSpec, String> {
+    match major_rev {
+        0 => Ok(BitstreamSpec {
+            kind: FpgaKind::Xilinx,
+            cache_name: "saleae-logic8-rev0.bitstream",
+            lattice_part: None,
+            xilinx_len: 340_884,
+            xilinx_index: 0,
+        }),
+        1 | 7 => Ok(BitstreamSpec {
+            kind: FpgaKind::Xilinx,
+            cache_name: "saleae-logic8-rev1.bitstream",
+            lattice_part: None,
+            xilinx_len: 340_604,
+            xilinx_index: 0,
+        }),
+        3 | 8 => Ok(BitstreamSpec {
+            kind: FpgaKind::Xilinx,
+            cache_name: "saleae-logic8-rev3.bitstream",
+            lattice_part: None,
+            xilinx_len: 340_604,
+            xilinx_index: 3,
+        }),
+        4 => Ok(BitstreamSpec {
+            kind: FpgaKind::Lattice,
+            cache_name: "saleae-logic8-rev4-lfe5um25f.bitstream",
+            lattice_part: Some("Part: LFE5UM-25F-8CSFBGA285"),
+            xilinx_len: 0,
+            xilinx_index: 0,
+        }),
+        2 | 5 | 6 => Ok(BitstreamSpec {
+            kind: FpgaKind::Lattice,
+            cache_name: "saleae-logic8-rev5-lfe5um5g45f.bitstream",
+            lattice_part: Some("Part: LFE5UM5G-45F-8CSFBGA285"),
+            xilinx_len: 0,
+            xilinx_index: 0,
+        }),
+        9 | 12 => Ok(BitstreamSpec {
+            kind: FpgaKind::Lattice,
+            cache_name: "saleae-logic8-rev9-lfe5u45f.bitstream",
+            lattice_part: Some("Part: LFE5U-45F-6CSFBGA285"),
+            xilinx_len: 0,
+            xilinx_index: 0,
+        }),
+        11 => Ok(BitstreamSpec {
+            kind: FpgaKind::Lattice,
+            cache_name: "saleae-logic8-rev11-lfe5u12f.bitstream",
+            lattice_part: Some("Part: LFE5U-12F-7CSFBGA285"),
+            xilinx_len: 0,
+            xilinx_index: 0,
+        }),
+        other => Err(format!("Unsupported Saleae Logic 8 hardware revision {other}")),
+    }
+}
+
+/// Stable-ish physical port identity, matching `fx2lafw.rs`.
+fn port_key(d: &nusb::DeviceInfo) -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        d.location_id() as u64
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        d.bus_number() as u64
+    }
+}
+
+#[cfg(not(windows))]
+fn control_handle(dev: &nusb::Device) -> Result<nusb::Device, nusb::Error> {
+    Ok(dev.clone())
+}
+#[cfg(windows)]
+fn control_handle(dev: &nusb::Device) -> Result<nusb::Interface, nusb::Error> {
+    dev.claim_interface(0)
+}
+
+fn vendor() -> Control {
+    Control { control_type: ControlType::Vendor, recipient: Recipient::Device, request: 0, value: 0, index: 0 }
+}
+
+// ---- SimpleEncryption (Logic 8 LFSR stream cipher) ----
+
+/// Advance Saleae's 32-bit LFSR state by `(seed & 0x1f) + 35` steps.
+pub(crate) fn iterate_seed(mut seed: u32) -> u32 {
+    let steps = (seed & 0x1f) + 0x23;
+    for _ in 0..steps {
+        let bit = (seed ^ (seed >> 1) ^ (seed >> 21) ^ (seed >> 31)) & 1;
+        seed = (seed >> 1) | (bit << 31);
+    }
+    seed
+}
+
+/// Build the 5-byte reseed packet sent on EP1 OUT, encrypted with the fixed
+/// hardware reseed key (`INITIAL_SEED = 0x354b248e`).
+pub(crate) fn build_reseed_packet(seed: u32) -> [u8; 5] {
+    let b = seed.to_le_bytes();
+    let k = INITIAL_SEED.to_le_bytes();
+    let mut out = [(b[0] & !0x08) | 0x20, b[0], b[1], b[2], b[3]];
+    out[0] ^= k[0] & 0xd7;
+    out[1] ^= k[1];
+    out[2] ^= k[2];
+    out[3] ^= k[3];
+    out[4] ^= k[0];
+    out
+}
+
+/// Frame and (for normal commands) encrypt an outbound EP1 OUT command for Logic 8.
+///
+/// For Logic 8 (`DeviceType == 5`):
+/// - Normal commands (`is_control = false`): prepend control byte `(data[0] & 0xd7)`,
+///   XOR byte 0 with `(seed as u8) & 0xd7`, XOR byte `i >= 1` with byte `(i & 3)` of
+///   `seed`, then advance `seed`.
+/// - Control/bitstream chunks (`is_control = true`): prepend `(data[0] & 0xd7) | 0x08`,
+///   leave payload unencrypted, and do NOT advance `seed`.
+pub(crate) fn encrypt_command(data: &[u8], seed: &mut u32, is_control: bool) -> Vec<u8> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(data.len() + 1);
+    let hdr = (data[0] & 0xd7) | if is_control { 0x08 } else { 0x00 };
+    out.push(hdr);
+    out.extend_from_slice(data);
+    if is_control {
+        return out;
+    }
+    let s = *seed;
+    out[0] ^= (s as u8) & 0xd7;
+    for (i, byte) in out.iter_mut().enumerate().skip(1) {
+        *byte ^= (s >> ((i & 3) * 8)) as u8;
+    }
+    *seed = iterate_seed(s);
+    out
+}
+
+/// Decrypt an inbound EP1 IN reply in place and advance `seed`.
+pub(crate) fn decrypt_response(buf: &mut [u8], seed: &mut u32) {
+    let s = *seed;
+    for (i, byte) in buf.iter_mut().enumerate() {
+        *byte ^= (s >> ((i & 3) * 8)) as u8;
+    }
+    *seed = iterate_seed(s);
+}
+
+// ---- Firmware & bitstream discovery/extraction ----
+
+const LOGIC8_FX2_CACHE: &str = "saleae-logic8-fx2.hex";
+
+/// Candidate paths for Saleae Logic 2's native backend library containing the
+/// embedded FX2 firmware and FPGA bitstreams.
+fn saleae_library_candidates(fw_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut cands = Vec::new();
+    for d in fw_dirs {
+        for name in ["libgraph_server_shared.dylib", "libgraph_server_shared.so", "graph_server_shared.dll"] {
+            cands.push(d.join(name));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for app_dir in ["/Applications/Saleae Logic.app", "/Applications/Logic.app"] {
+            let res = PathBuf::from(app_dir).join("Contents/Resources");
+            cands.push(res.join("macos-arm64/libgraph_server_shared.dylib"));
+            cands.push(res.join("macos-x64/libgraph_server_shared.dylib"));
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let res = PathBuf::from(home).join("Applications/Saleae Logic.app/Contents/Resources");
+            cands.push(res.join("macos-arm64/libgraph_server_shared.dylib"));
+            cands.push(res.join("macos-x64/libgraph_server_shared.dylib"));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for base in ["/opt/Logic", "/opt/saleae-logic", "/usr/share/saleae-logic"] {
+            cands.push(PathBuf::from(base).join("resources/linux-x64/libgraph_server_shared.so"));
+            cands.push(PathBuf::from(base).join("resources/linux-arm64/libgraph_server_shared.so"));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            cands.push(PathBuf::from(pf).join("Logic/resources/windows-x64/graph_server_shared.dll"));
+        }
+    }
+    cands
+}
+
+fn find_saleae_library(fw_dirs: &[PathBuf]) -> Option<PathBuf> {
+    saleae_library_candidates(fw_dirs).into_iter().find(|p| p.is_file())
+}
+
+fn find_cached_file(fw_dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    fw_dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+fn cache_file(fw_dirs: &[PathBuf], name: &str, data: &[u8]) {
+    if let Some(dir) = fw_dirs.first() {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join(name), data);
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+    if needle.is_empty() || start + needle.len() > haystack.len() {
+        return None;
+    }
+    haystack[start..].windows(needle.len()).position(|w| w == needle).map(|i| start + i)
+}
+
+/// Parse Intel HEX into `(address, bytes)` data segments.
+pub(crate) fn parse_ihex(text: &str) -> Result<Vec<(u16, Vec<u8>)>, String> {
+    let mut segments: Vec<(u16, Vec<u8>)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let hex = line.strip_prefix(':').ok_or_else(|| "Invalid Intel HEX line (missing ':')".to_string())?;
+        if hex.len() < 10 || hex.len() % 2 != 0 {
+            return Err("Truncated Intel HEX record".into());
+        }
+        let mut bytes = Vec::with_capacity(hex.len() / 2);
+        for pair in hex.as_bytes().chunks_exact(2) {
+            let s = std::str::from_utf8(pair).map_err(|_| "Non-ASCII Intel HEX".to_string())?;
+            bytes.push(u8::from_str_radix(s, 16).map_err(|_| "Invalid hex digit in Intel HEX".to_string())?);
+        }
+        let sum: u8 = bytes.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        if sum != 0 {
+            return Err("Intel HEX checksum mismatch".into());
+        }
+        let count = bytes[0] as usize;
+        let addr = u16::from_be_bytes([bytes[1], bytes[2]]);
+        let rtype = bytes[3];
+        if bytes.len() != count + 5 {
+            return Err("Intel HEX record length mismatch".into());
+        }
+        match rtype {
+            0x00 => {
+                let data = &bytes[4..4 + count];
+                if let Some((last_addr, last_data)) = segments.last_mut() {
+                    if last_addr.checked_add(last_data.len() as u16) == Some(addr) {
+                        last_data.extend_from_slice(data);
+                        continue;
+                    }
+                }
+                segments.push((addr, data.to_vec()));
+            }
+            0x01 => break,
+            _ => {}
+        }
+    }
+    if segments.is_empty() {
+        return Err("Intel HEX image contains no data records".into());
+    }
+    Ok(segments)
+}
+
+/// Extract the Saleae Logic 8 FX2 Intel HEX firmware from Saleae Logic 2's
+/// backend library by matching the decoded USB VID/PID (`21a9:1004`).
+fn extract_fx2_hex_from_library(blob: &[u8]) -> Option<String> {
+    // FX2 Intel HEX firmware strings end with the standard EOF record ":00000001FF".
+    let eof_marker = b":00000001FF";
+    let mut pos = 0;
+    while let Some(eof_idx) = find_subslice(blob, eof_marker, pos) {
+        pos = eof_idx + eof_marker.len();
+        // Walk backwards to the NUL byte starting this C-string.
+        let start = blob[..eof_idx].iter().rposition(|&b| b == 0).map_or(0, |i| i + 1);
+        let end = eof_idx + eof_marker.len();
+        if end <= start || end - start > 64 * 1024 || blob[start] != b':' {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&blob[start..end]) else { continue };
+        let Ok(segs) = parse_ihex(text) else { continue };
+        // Reconstruct FX2 RAM and look for USB descriptor VID=0x21a9 PID=0x1004 (a9 21 04 10).
+        let mut ram = vec![0u8; 0x10000];
+        for (addr, data) in &segs {
+            let a = *addr as usize;
+            if a + data.len() <= ram.len() {
+                ram[a..a + data.len()].copy_from_slice(data);
+            }
+        }
+        if find_subslice(&ram, &[0xa9, 0x21, 0x04, 0x10], 0).is_some() {
+            return Some(text.to_string());
+        }
+    }
+    None
+}
+
+/// Extract a Logic 8 FPGA bitstream matching `spec` from Saleae Logic 2's
+/// backend library.
+fn extract_bitstream_from_library(blob: &[u8], spec: BitstreamSpec) -> Option<Vec<u8>> {
+    match spec.kind {
+        FpgaKind::Lattice => {
+            let part = spec.lattice_part?.as_bytes();
+            let design = b"Design name: Logic8_Top";
+            let mut pos = 0;
+            while let Some(start) = find_subslice(blob, LATTICE_MAGIC, pos) {
+                pos = start + LATTICE_MAGIC.len();
+                let hdr_end = (start + 512).min(blob.len());
+                let hdr = &blob[start..hdr_end];
+                if find_subslice(hdr, design, 0).is_some() && find_subslice(hdr, part, 0).is_some() {
+                    let tail_idx = find_subslice(blob, LATTICE_TAIL, hdr_end)?;
+                    let end = tail_idx + LATTICE_TAIL.len();
+                    return Some(blob[start..end].to_vec());
+                }
+            }
+            None
+        }
+        FpgaKind::Xilinx => {
+            let mut pos = 0;
+            let mut seen = 0usize;
+            while let Some(start) = find_subslice(blob, XILINX_SPARTAN6_HEAD, pos) {
+                pos = start + XILINX_SPARTAN6_HEAD.len();
+                if start + spec.xilinx_len > blob.len() {
+                    continue;
+                }
+                // Check Spartan-6 trailing NOOPs (0x2000 repeated) at the expected end.
+                let end = start + spec.xilinx_len;
+                if &blob[end - 8..end] == [0x20, 0x00, 0x20, 0x00, 0x20, 0x00, 0x20, 0x00] {
+                    if seen == spec.xilinx_index {
+                        return Some(blob[start..end].to_vec());
+                    }
+                    seen += 1;
+                }
+            }
+            None
+        }
+    }
+}
+
+fn load_fx2_hex(fw_dirs: &[PathBuf]) -> Result<String, String> {
+    if let Some(p) = find_cached_file(fw_dirs, LOGIC8_FX2_CACHE) {
+        return std::fs::read_to_string(&p).map_err(|e| format!("Reading {}: {e}", p.display()));
+    }
+    let lib = find_saleae_library(fw_dirs).ok_or_else(|| {
+        "Saleae Logic 8 firmware not found. Install Saleae Logic 2 (or place saleae-logic8-fx2.hex in the firmware folder).".to_string()
+    })?;
+    let blob = std::fs::read(&lib).map_err(|e| format!("Reading {}: {e}", lib.display()))?;
+    let hex = extract_fx2_hex_from_library(&blob)
+        .ok_or_else(|| format!("Could not locate Logic 8 FX2 firmware inside {}", lib.display()))?;
+    cache_file(fw_dirs, LOGIC8_FX2_CACHE, hex.as_bytes());
+    Ok(hex)
+}
+
+fn load_bitstream(fw_dirs: &[PathBuf], major_rev: u8) -> Result<(FpgaKind, Vec<u8>), String> {
+    let spec = bitstream_spec(major_rev)?;
+    if let Some(p) = find_cached_file(fw_dirs, spec.cache_name) {
+        let bytes = std::fs::read(&p).map_err(|e| format!("Reading {}: {e}", p.display()))?;
+        return Ok((spec.kind, bytes));
+    }
+    let lib = find_saleae_library(fw_dirs).ok_or_else(|| {
+        format!(
+            "Saleae Logic 8 FPGA bitstream ({}) not found. Install Saleae Logic 2 (or place {} in the firmware folder).",
+            spec.cache_name, spec.cache_name
+        )
+    })?;
+    let blob = std::fs::read(&lib).map_err(|e| format!("Reading {}: {e}", lib.display()))?;
+    let bs = extract_bitstream_from_library(&blob, spec)
+        .ok_or_else(|| format!("Could not locate Logic 8 rev {major_rev} FPGA bitstream inside {}", lib.display()))?;
+    cache_file(fw_dirs, spec.cache_name, &bs);
+    Ok((spec.kind, bs))
+}
+
+// ---- Capture configuration & bulk sample unpacking ----
+
+/// Build the FPGA register `(addr, val)` sequence for 8-channel digital-only capture
+/// on Saleae Logic 8, matching `Logic2FpgaDevice::SetCaptureParameters`.
+pub(crate) fn capture_registers(samplerate: u64, fpga: FpgaKind, transfer_size: usize) -> Result<Vec<(u8, u8)>, String> {
+    if samplerate == 0 || MASTER_CLOCK_HZ % samplerate != 0 {
+        return Err(format!("Unsupported Saleae Logic 8 sample rate {samplerate}"));
+    }
+    let div_full = MASTER_CLOCK_HZ / samplerate - 1;
+    if div_full > 0xffff {
+        return Err(format!("Unsupported Saleae Logic 8 sample rate {samplerate}"));
+    }
+    let div = div_full as u16;
+    let words = (transfer_size >> 4).max(1) as u64;
+    let reg14 = ((40_000_000u64 - 1 + words) / words).min(255) as u8;
+
+    let mut regs = vec![
+        (0x00, 0x00), // stop capture
+        (0x08, 0x00), // analog channels 0..7 disabled
+        (0x06, 0xff), // digital channels 0..7 enabled
+        (0x0a, 0x00), // analog divider lo
+    ];
+    if fpga == FpgaKind::Lattice {
+        regs.push((0x1b, 0x00)); // analog divider hi (Lattice FPGA)
+    }
+    regs.extend_from_slice(&[
+        (0x0b, (div & 0xff) as u8),
+        (0x0c, (div >> 8) as u8),
+        (0x0d, 0x00), // analog mix = 0
+        (0x0e, 0x08), // digital mix = 8 channels
+        (0x13, 0x00), // normal capture (no test pattern)
+        (0x14, reg14),
+    ]);
+    Ok(regs)
+}
+
+/// Transpose Logic 8 digital bulk data from channel-major 16-bit LE words into
+/// sample-major bytes (1 byte per sample, bit `c` = channel `c`).
+///
+/// With 8 digital channels enabled, each 16-byte block contains 8 × `u16` LE
+/// words: word `c` holds 16 consecutive samples for channel `c` shifted in
+/// MSB-first (`bit 15` = earliest sample, `bit 0` = latest sample).
+pub(crate) fn unpack_16bit_8ch(input: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    let blocks = input.len() / 16;
+    out.reserve(blocks * 16);
+    for blk in input.chunks_exact(16) {
+        let mut ch = [0u16; 8];
+        for c in 0..8 {
+            ch[c] = u16::from_le_bytes([blk[c * 2], blk[c * 2 + 1]]);
+        }
+        // Transpose 8 channels × 16 time steps (MSB-first) -> 16 bytes (bit c = channel c).
+        for t in 0..16 {
+            let shift = 15 - t;
+            let mut s = 0u8;
+            s |= (((ch[0] >> shift) & 1) as u8) << 0;
+            s |= (((ch[1] >> shift) & 1) as u8) << 1;
+            s |= (((ch[2] >> shift) & 1) as u8) << 2;
+            s |= (((ch[3] >> shift) & 1) as u8) << 3;
+            s |= (((ch[4] >> shift) & 1) as u8) << 4;
+            s |= (((ch[5] >> shift) & 1) as u8) << 5;
+            s |= (((ch[6] >> shift) & 1) as u8) << 6;
+            s |= (((ch[7] >> shift) & 1) as u8) << 7;
+            out.push(s);
+        }
+    }
+}
+
+// ---- USB transfer helpers ----
+
+struct ThreadWaker(std::thread::Thread);
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+enum Next<T> {
+    Done(nusb::transfer::Completion<T>),
+    Stopped,
+    TimedOut,
+}
+
+fn next_in_or_stop(
+    q: &mut Queue<RequestBuffer>,
+    stop: &AtomicBool,
+    timeout: Duration,
+) -> Next<Vec<u8>> {
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Poll::Ready(c) = q.poll_next(&mut cx) {
+            return Next::Done(c);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Next::Stopped;
+        }
+        if Instant::now() > deadline {
+            return Next::TimedOut;
+        }
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+}
+
+fn next_out_or_stop(
+    q: &mut Queue<Vec<u8>>,
+    stop: &AtomicBool,
+    timeout: Duration,
+) -> Next<nusb::transfer::ResponseBuffer> {
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Poll::Ready(c) = q.poll_next(&mut cx) {
+            return Next::Done(c);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Next::Stopped;
+        }
+        if Instant::now() > deadline {
+            return Next::TimedOut;
+        }
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+}
+
+fn bulk_out_blocking(iface: &nusb::Interface, ep: u8, data: Vec<u8>, timeout: Duration) -> Result<(), String> {
+    let mut q = iface.bulk_out_queue(ep);
+    q.submit(data);
+    let never = AtomicBool::new(false);
+    match next_out_or_stop(&mut q, &never, timeout) {
+        Next::Done(c) => c.status.map_err(|e| format!("USB bulk OUT 0x{ep:02x}: {e}")),
+        Next::TimedOut => {
+            q.cancel_all();
+            let _ = next_out_or_stop(&mut q, &never, Duration::from_millis(200));
+            Err(format!("USB bulk OUT 0x{ep:02x} timed out"))
+        }
+        Next::Stopped => Err("Cancelled".into()),
+    }
+}
+
+fn bulk_in_blocking(iface: &nusb::Interface, ep: u8, len: usize, timeout: Duration) -> Result<Vec<u8>, String> {
+    let mut q = iface.bulk_in_queue(ep);
+    // Request a multiple of USB 2.0 HS max packet size (512) to avoid babble/overrun.
+    let req = len.div_ceil(512).max(1) * 512;
+    q.submit(RequestBuffer::new(req));
+    let never = AtomicBool::new(false);
+    match next_in_or_stop(&mut q, &never, timeout) {
+        Next::Done(c) => {
+            c.status.map_err(|e| format!("USB bulk IN 0x{ep:02x}: {e}"))?;
+            if c.data.len() < len {
+                return Err(format!("Short reply on EP 0x{ep:02x}: got {} bytes, expected {len}", c.data.len()));
+            }
+            Ok(c.data[..len].to_vec())
+        }
+        Next::TimedOut => {
+            q.cancel_all();
+            let _ = next_in_or_stop(&mut q, &never, Duration::from_millis(200));
+            Err(format!("USB bulk IN 0x{ep:02x} timed out"))
+        }
+        Next::Stopped => Err("Cancelled".into()),
+    }
+}
+
+// ---- Command session over EP1 OUT / EP1 IN ----
+
+struct Session<'a> {
+    iface: &'a nusb::Interface,
+    seed: u32,
+}
+
+impl<'a> Session<'a> {
+    fn new(iface: &'a nusb::Interface) -> Self {
+        Self { iface, seed: INITIAL_SEED }
+    }
+
+    fn send_cmd(&mut self, data: &[u8], is_control: bool) -> Result<(), String> {
+        let pkt = encrypt_command(data, &mut self.seed, is_control);
+        bulk_out_blocking(self.iface, EP_CMD_OUT, pkt, Duration::from_millis(1000))
+    }
+
+    fn recv_reply(&mut self, len: usize) -> Result<Vec<u8>, String> {
+        let mut buf = bulk_in_blocking(self.iface, EP_CMD_IN, len, Duration::from_millis(1000))?;
+        decrypt_response(&mut buf, &mut self.seed);
+        Ok(buf)
+    }
+
+    fn reseed_and_ping(&mut self) -> Result<(), String> {
+        let mut last_err = String::new();
+        for attempt in 0..3 {
+            let new_seed = INITIAL_SEED.wrapping_add(attempt * 0x10203);
+            let pkt = build_reseed_packet(new_seed).to_vec();
+            bulk_out_blocking(self.iface, EP_CMD_OUT, pkt, Duration::from_millis(500))?;
+            self.seed = new_seed;
+            self.send_cmd(&[CMD_PING, 0x55], false)?;
+            match self.recv_reply(1) {
+                Ok(r) if r[0] == 0xaa => return Ok(()),
+                Ok(r) => last_err = format!("Unexpected ping reply 0x{:02x} (expected 0xaa)", r[0]),
+                Err(e) => last_err = e,
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(format!("Saleae Logic 8 handshake failed: {last_err}"))
+    }
+
+    fn read_eeprom(&mut self, offset: u8, count: u8) -> Result<Vec<u8>, String> {
+        self.send_cmd(&[CMD_EEPROM_OP, 0x33, 0x81, offset, count], false)?;
+        self.recv_reply(count as usize)
+    }
+
+    fn read_hw_revision(&mut self) -> Result<u8, String> {
+        let buf = self.read_eeprom(0x20, 6)?;
+        if &buf[0..3] == b"REV" {
+            Ok(buf[3])
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn write_registers(&mut self, regs: &[(u8, u8)]) -> Result<(), String> {
+        for chunk in regs.chunks(30) {
+            let mut cmd = Vec::with_capacity(2 + chunk.len() * 2);
+            cmd.push(CMD_WRITE_REGS);
+            cmd.push(chunk.len() as u8);
+            for &(r, v) in chunk {
+                cmd.push(r);
+                cmd.push(v);
+            }
+            self.send_cmd(&cmd, false)?;
+        }
+        Ok(())
+    }
+
+    fn write_reg(&mut self, reg: u8, val: u8) -> Result<(), String> {
+        self.write_registers(&[(reg, val)])
+    }
+
+    fn read_registers(&mut self, regs: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::with_capacity(regs.len());
+        for chunk in regs.chunks(30) {
+            let mut cmd = Vec::with_capacity(2 + chunk.len());
+            cmd.push(CMD_READ_REGS);
+            cmd.push(chunk.len() as u8);
+            cmd.extend_from_slice(chunk);
+            self.send_cmd(&cmd, false)?;
+            out.extend_from_slice(&self.recv_reply(chunk.len())?);
+        }
+        Ok(out)
+    }
+
+    fn read_reg(&mut self, reg: u8) -> Result<u8, String> {
+        Ok(self.read_registers(&[reg])?[0])
+    }
+
+    fn fpga_alive(&mut self) -> bool {
+        if self.write_reg(0x7f, 0xaa).is_err() {
+            return false;
+        }
+        if self.write_reg(0x7f, 0xaa).is_err() {
+            return false;
+        }
+        matches!(self.read_reg(0x7f), Ok(0xaa))
+    }
+
+    fn init_fpga_clocks(&mut self, kind: FpgaKind) -> Result<(), String> {
+        match kind {
+            FpgaKind::Lattice => {
+                // Reset Lattice ECP5 PLLs and wait for lock bits (0xa0) in status reg 0x40.
+                self.write_reg(0x00, 0x04)?;
+                std::thread::sleep(Duration::from_millis(1));
+                self.write_reg(0x00, 0x00)?;
+                let deadline = Instant::now() + Duration::from_millis(50);
+                loop {
+                    std::thread::sleep(Duration::from_millis(1));
+                    let st = self.read_reg(0x40)?;
+                    if (st & 0xa0) == 0xa0 {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!("Saleae Logic 8 Lattice PLL failed to lock (reg 0x40 = 0x{st:02x})"));
+                    }
+                }
+                self.write_reg(0x00, 0x08)?;
+                std::thread::sleep(Duration::from_millis(1));
+                self.write_reg(0x00, 0x00)?;
+            }
+            FpgaKind::Xilinx => {
+                for val in [0x1e, 0x1c, 0x18, 0x08, 0x00] {
+                    self.write_reg(0x00, val)?;
+                }
+                self.write_reg(0x00, 0x40)?;
+                std::thread::sleep(Duration::from_millis(10));
+                self.write_reg(0x00, 0x00)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn program_fpga(&mut self, bitstream: &[u8], kind: FpgaKind, progress: &dyn Fn(&str)) -> Result<(), String> {
+        progress("Programming Logic 8 FPGA…");
+        self.send_cmd(&[CMD_FPGA_RESET], false)?;
+        let total = bitstream.len();
+        let mut sent = 0usize;
+        let mut last_pct = 0usize;
+        let mut pkt = Vec::with_capacity(2 + FPGA_CHUNK_MAX);
+        for chunk in bitstream.chunks(FPGA_CHUNK_MAX) {
+            pkt.clear();
+            pkt.push(CMD_FPGA_UPLOAD);
+            pkt.push(chunk.len() as u8);
+            pkt.extend_from_slice(chunk);
+            self.send_cmd(&pkt, true)?;
+            sent += chunk.len();
+            let pct = (sent * 100) / total.max(1);
+            if pct >= last_pct + 10 {
+                last_pct = pct;
+                progress(&format!("Programming Logic 8 FPGA ({pct}%)…"));
+            }
+        }
+        if !self.fpga_alive() {
+            return Err("Saleae Logic 8 FPGA did not respond after bitstream upload".into());
+        }
+        self.init_fpga_clocks(kind)
+    }
+}
+
+// ---- Public Driver interface ----
+
+fn endpoint_count(dev: &nusb::Device) -> usize {
+    for cfg in dev.configurations() {
+        for iface in cfg.interfaces() {
+            if let Some(alt) = iface.alt_settings().next() {
+                return alt.endpoints().count();
+            }
+        }
+    }
+    0
+}
+
+fn has_firmware_source(fw_dirs: &[PathBuf]) -> bool {
+    find_saleae_library(fw_dirs).is_some() || find_cached_file(fw_dirs, LOGIC8_FX2_CACHE).is_some()
+}
+
+pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
+    let Ok(list) = nusb::list_devices() else { return vec![] };
+    list.filter_map(|d| {
+        if d.vendor_id() != VID_SALEAE || d.product_id() != PID_LOGIC_8 {
+            return None;
+        }
+        let note = if has_firmware_source(fw_dirs) {
+            None
+        } else {
+            Some("Install Saleae Logic 2 (or add firmware) for Logic 8".into())
+        };
+        Some(DeviceInfo {
+            id: format!("saleae:{:04x}:{:04x}:{:x}", d.vendor_id(), d.product_id(), port_key(&d)),
+            name: "Saleae Logic 8".into(),
+            driver: "saleae".into(),
+            channels: 8,
+            samplerates: SAMPLERATES.to_vec(),
+            default_samplerate: DEFAULT_SAMPLERATE,
+            note,
+            missing_firmware: None,
+        })
+    })
+    .collect()
+}
+
+pub struct Saleae {
+    vid: u16,
+    pid: u16,
+    port: u64,
+    fw_dirs: Vec<PathBuf>,
+}
+
+impl Saleae {
+    pub fn new(id: &str, fw_dirs: Vec<PathBuf>) -> Result<Saleae, String> {
+        let parts: Vec<&str> = id.split(':').collect();
+        let bad = || format!("Bad Saleae device id {id}");
+        if parts.len() != 4 || parts[0] != "saleae" {
+            return Err(bad());
+        }
+        let vid = u16::from_str_radix(parts[1], 16).map_err(|_| bad())?;
+        let pid = u16::from_str_radix(parts[2], 16).map_err(|_| bad())?;
+        let port = u64::from_str_radix(parts[3], 16).map_err(|_| bad())?;
+        if vid != VID_SALEAE || pid != PID_LOGIC_8 {
+            return Err(bad());
+        }
+        Ok(Saleae { vid, pid, port, fw_dirs })
+    }
+
+    fn find(&self) -> Option<nusb::DeviceInfo> {
+        nusb::list_devices()
+            .ok()?
+            .find(|d| d.vendor_id() == self.vid && d.product_id() == self.pid && port_key(d) == self.port)
+    }
+
+    fn upload_fx2_firmware(&self, dev: &nusb::Device) -> Result<(), String> {
+        let hex = load_fx2_hex(&self.fw_dirs)?;
+        let segs = parse_ihex(&hex)?;
+        let t = Duration::from_millis(1000);
+        let h = control_handle(dev).map_err(|e| format!("Claiming interface for FX2 upload: {e}"))?;
+        let write = |addr: u16, data: &[u8]| {
+            h.control_out_blocking(Control { request: 0xa0, value: addr, ..vendor() }, data, t)
+                .map_err(|e| format!("FX2 firmware upload failed at 0x{addr:04x}: {e}"))
+        };
+        write(CPUCS, &[1])?;
+        for (base, data) in segs {
+            for (i, chunk) in data.chunks(4096).enumerate() {
+                write(base.wrapping_add((i * 4096) as u16), chunk)?;
+            }
+        }
+        write(CPUCS, &[0])?;
+        Ok(())
+    }
+
+    fn open_with_fx2_firmware(&self, progress: &dyn Fn(&str)) -> Result<nusb::Device, String> {
+        let info = self.find().ok_or("Saleae Logic 8 not connected")?;
+        let dev = info.open().map_err(|e| format_open_error("Opening Saleae Logic 8", e))?;
+        if endpoint_count(&dev) >= 4 {
+            return Ok(dev);
+        }
+        progress("Uploading Logic 8 FX2 firmware…");
+        self.upload_fx2_firmware(&dev)?;
+        drop(dev);
+        std::thread::sleep(Duration::from_millis(300));
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if let Some(info) = self.find() {
+                if let Ok(dev) = info.open() {
+                    if endpoint_count(&dev) >= 4 {
+                        std::thread::sleep(Duration::from_millis(100));
+                        return Ok(dev);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err("Saleae Logic 8 did not re-enumerate after FX2 firmware upload".into())
+    }
+
+    fn claim(&self, mut dev: nusb::Device) -> Result<nusb::Interface, String> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut attempts = 0u32;
+        loop {
+            attempts += 1;
+            let err = match dev.claim_interface(0) {
+                Ok(iface) => return Ok(iface),
+                Err(e) => e,
+            };
+            // On macOS/Linux, exclusive ownership by Saleae Logic 2 returns busy/access denied.
+            let err_s = err.to_string().to_ascii_lowercase();
+            if err_s.contains("exclusive") || err_s.contains("busy") || err_s.contains("in use") {
+                return Err(
+                    "Saleae Logic 8 is in use by another app. Close Saleae Logic 2 and try again.".into(),
+                );
+            }
+            let set = dev.set_configuration(1);
+            if set.is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+                if let Ok(iface) = dev.claim_interface(0) {
+                    return Ok(iface);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(format_open_error(
+                    &format!("Claiming Saleae Logic 8 interface (after {attempts} attempts)"),
+                    err,
+                ));
+            }
+            drop(dev);
+            std::thread::sleep(Duration::from_millis(200));
+            let info = self.find().ok_or("Saleae Logic 8 disconnected while claiming interface")?;
+            dev = info.open().map_err(|e| format_open_error("Reopening Saleae Logic 8", e))?;
+        }
+    }
+}
+
+fn format_open_error(ctx: &str, err: nusb::Error) -> String {
+    let s = err.to_string();
+    let low = s.to_ascii_lowercase();
+    if low.contains("exclusive") || low.contains("busy") || low.contains("access") || low.contains("in use") {
+        format!("{ctx}: device is held by another app (close Saleae Logic 2 and try again): {s}")
+    } else {
+        format!("{ctx}: {s}")
+    }
+}
+
+impl Driver for Saleae {
+    fn channels(&self) -> usize {
+        8
+    }
+
+    fn acquire(
+        &mut self,
+        samplerate: u64,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
+        stop: &AtomicBool,
+        progress: &dyn Fn(&str),
+    ) -> Result<(), String> {
+        // Validate sample rate early before touching hardware.
+        let size = ((samplerate / 50) as usize).div_ceil(512).clamp(32, 2048) * 512;
+        let _ = capture_registers(samplerate, FpgaKind::Lattice, size)?;
+
+        let dev = self.open_with_fx2_firmware(progress)?;
+        let iface = self.claim(dev)?;
+
+        let mut sess = Session::new(&iface);
+        sess.reseed_and_ping()?;
+
+        let hw_rev = sess.read_hw_revision()?;
+        let spec = bitstream_spec(hw_rev)?;
+        if !sess.fpga_alive() {
+            let (kind, bs) = load_bitstream(&self.fw_dirs, hw_rev)?;
+            sess.program_fpga(&bs, kind, progress)?;
+        } else {
+            if spec.kind == FpgaKind::Lattice && (sess.read_reg(0x40)? & 0xa0) != 0xa0 {
+                sess.init_fpga_clocks(spec.kind)?;
+            } else {
+                sess.write_reg(0x00, 0x00)?;
+            }
+        }
+
+        let regs = capture_registers(samplerate, spec.kind, size)?;
+        sess.write_registers(&regs)?;
+        let addrs: Vec<u8> = regs.iter().map(|&(r, _)| r).collect();
+        let readback = sess.read_registers(&addrs)?;
+        for (&(r, expected), &got) in regs.iter().zip(readback.iter()) {
+            if got != expected {
+                return Err(format!(
+                    "Saleae Logic 8 register 0x{r:02x} verify failed: wrote 0x{expected:02x}, read 0x{got:02x}"
+                ));
+            }
+        }
+
+        // Flush any stale FX2 FIFO data before arming bulk IN transfers.
+        sess.send_cmd(&[CMD_STOP_STREAM], false)?;
+
+        const INFLIGHT: usize = 32;
+        let mut q = iface.bulk_in_queue(EP_DATA_IN);
+        for _ in 0..INFLIGHT {
+            q.submit(RequestBuffer::new(size));
+        }
+
+        // Start FX2 streaming, then enable FPGA capture.
+        sess.send_cmd(&[CMD_START_READ], false)?;
+        sess.write_reg(0x00, 0x01)?;
+        progress("");
+
+        let stall = Duration::from_millis(1500);
+        let mut received = 0u64;
+        let mut error: Option<String> = None;
+        let mut result = Ok(());
+        let mut carry = Vec::<u8>::with_capacity(16);
+        let mut aligned = Vec::<u8>::with_capacity(size + 16);
+        let mut unpacked = Vec::<u8>::with_capacity(size + 16);
+
+        loop {
+            match next_in_or_stop(&mut q, stop, stall) {
+                Next::Stopped => break,
+                Next::TimedOut => {
+                    let why = error.take().map(|e| format!(" ({e})")).unwrap_or_default();
+                    result = Err(super::stall_message(received, &why));
+                    break;
+                }
+                Next::Done(c) => {
+                    match c.status {
+                        Err(nusb::transfer::TransferError::Disconnected) => {
+                            result = Err("Saleae Logic 8 disconnected".into());
+                            break;
+                        }
+                        Err(e) => error = Some(format!("USB {e}")),
+                        Ok(()) => {
+                            if !c.data.is_empty() {
+                                let src: &[u8] = if carry.is_empty() && c.data.len() % 16 == 0 {
+                                    &c.data
+                                } else {
+                                    aligned.clear();
+                                    aligned.extend_from_slice(&carry);
+                                    aligned.extend_from_slice(&c.data);
+                                    carry.clear();
+                                    let rem = aligned.len() % 16;
+                                    if rem != 0 {
+                                        carry.extend_from_slice(&aligned[aligned.len() - rem..]);
+                                        aligned.truncate(aligned.len() - rem);
+                                    }
+                                    &aligned
+                                };
+                                if !src.is_empty() {
+                                    unpack_16bit_8ch(src, &mut unpacked);
+                                    received += unpacked.len() as u64;
+                                    if !sink(&unpacked) {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    q.submit(RequestBuffer::reuse(c.data, size));
+                }
+            }
+        }
+
+        // Stop FPGA and FX2 streaming cleanly before draining in-flight URBs.
+        let _ = sess.write_reg(0x00, 0x00);
+        let _ = sess.send_cmd(&[CMD_STOP_STREAM], false);
+        q.cancel_all();
+        let never = AtomicBool::new(false);
+        while q.pending() > 0 {
+            if !matches!(next_in_or_stop(&mut q, &never, Duration::from_millis(500)), Next::Done(_)) {
+                break;
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lfsr_iterate_seed_is_deterministic_and_nonzero() {
+        let s1 = iterate_seed(INITIAL_SEED);
+        let s2 = iterate_seed(s1);
+        assert_ne!(s1, INITIAL_SEED);
+        assert_ne!(s2, s1);
+        assert_ne!(s1, 0);
+        // Verify single-step equation matches known Saleae LFSR taps (0, 1, 21, 31).
+        let mut s = 1u32;
+        let expected_steps = (s & 0x1f) + 0x23;
+        for _ in 0..expected_steps {
+            let bit = (s ^ (s >> 1) ^ (s >> 21) ^ (s >> 31)) & 1;
+            s = (s >> 1) | (bit << 31);
+        }
+        assert_eq!(iterate_seed(1), s);
+    }
+
+    #[test]
+    fn reseed_and_encrypt_match_protocol() {
+        let seed = 0x1234_5678u32;
+        let k = INITIAL_SEED.to_le_bytes();
+        let reseed = build_reseed_packet(seed);
+        assert_eq!(
+            reseed,
+            [
+                ((0x78 & !0x08) | 0x20) ^ (k[0] & 0xd7),
+                0x78 ^ k[1],
+                0x56 ^ k[2],
+                0x34 ^ k[3],
+                0x12 ^ k[0],
+            ]
+        );
+
+        // Control packet (FPGA bitstream chunk): unencrypted, bit 3 set, seed unchanged.
+        let mut s = seed;
+        let ctl = encrypt_command(&[0x7f, 0x02, 0xaa, 0xbb], &mut s, true);
+        assert_eq!(ctl, vec![(0x7f & 0xd7) | 0x08, 0x7f, 0x02, 0xaa, 0xbb]);
+        assert_eq!(s, seed);
+
+        // Normal packet (Ping 0x7d 0x55): encrypted with seed, seed advances.
+        let enc = encrypt_command(&[0x7d, 0x55], &mut s, false);
+        assert_eq!(enc.len(), 3);
+        assert_eq!(enc[0], (0x7d & 0xd7) ^ (0x78 & 0xd7));
+        assert_eq!(enc[1], 0x7d ^ 0x56);
+        assert_eq!(enc[2], 0x55 ^ 0x34);
+        assert_eq!(s, iterate_seed(seed));
+
+        // Decrypt round-trip.
+        let mut s_rx = seed;
+        let mut reply = [0xaa ^ 0x78, 0xbb ^ 0x56, 0xcc ^ 0x34, 0xdd ^ 0x12, 0xee ^ 0x78];
+        decrypt_response(&mut reply, &mut s_rx);
+        assert_eq!(reply, [0xaa, 0xbb, 0xcc, 0xdd, 0xee]);
+        assert_eq!(s_rx, iterate_seed(seed));
+    }
+
+    #[test]
+    fn parse_ihex_coalesces_adjacent_records() {
+        let hex = ":0401000001020304F1\n:020104000506EE\n:00000001FF\n";
+        let segs = parse_ihex(hex).unwrap();
+        assert_eq!(segs, vec![(0x0100, vec![1, 2, 3, 4, 5, 6])]);
+    }
+
+    #[test]
+    fn capture_registers_validate_and_encode_divider() {
+        let regs = capture_registers(25_000_000, FpgaKind::Lattice, 16384).unwrap();
+        // 200 MHz / 25 MHz - 1 = 7 -> reg 0x0b = 7, reg 0x0c = 0.
+        assert!(regs.contains(&(0x06, 0xff)));
+        assert!(regs.contains(&(0x08, 0x00)));
+        assert!(regs.contains(&(0x0b, 7)));
+        assert!(regs.contains(&(0x0c, 0)));
+        assert!(regs.contains(&(0x0e, 8)));
+        assert!(regs.contains(&(0x1b, 0)));
+        assert!(capture_registers(7_000_000, FpgaKind::Lattice, 16384).is_err());
+    }
+
+    #[test]
+    fn unpack_16bit_8ch_transposes_correctly() {
+        // MSB-first within each u16 LE channel word (bit 15 = t=0, bit 0 = t=15):
+        // Channel 0 = 0b1010_0000_0000_0000 (high at t=0, t=2)
+        // Channel 3 = 0b0100_0000_0000_0000 (high at t=1)
+        // Channel 7 = 0b1000_0000_0000_0001 (high at t=0, t=15)
+        let mut raw = [0u8; 16];
+        raw[0..2].copy_from_slice(&0xa000u16.to_le_bytes());
+        raw[6..8].copy_from_slice(&0x4000u16.to_le_bytes());
+        raw[14..16].copy_from_slice(&0x8001u16.to_le_bytes());
+        let mut out = Vec::new();
+        unpack_16bit_8ch(&raw, &mut out);
+        assert_eq!(out.len(), 16);
+        assert_eq!(out[0], 0b1000_0001); // CH0 + CH7
+        assert_eq!(out[1], 0b0000_1000); // CH3
+        assert_eq!(out[2], 0b0000_0001); // CH0
+        assert_eq!(out[15], 0b1000_0000); // CH7
+        for t in 3..15 {
+            assert_eq!(out[t], 0);
+        }
+    }
+
+    #[test]
+    fn extracts_from_installed_saleae_app_if_present() {
+        let Some(lib) = find_saleae_library(&[]) else {
+            return;
+        };
+        let blob = std::fs::read(&lib).unwrap();
+        let hex = extract_fx2_hex_from_library(&blob).expect("Logic 8 FX2 hex");
+        let segs = parse_ihex(&hex).expect("valid ihex");
+        assert!(!segs.is_empty());
+        for rev in [0u8, 1, 3, 4, 5, 9, 11] {
+            let spec = bitstream_spec(rev).unwrap();
+            let bs = extract_bitstream_from_library(&blob, spec)
+                .unwrap_or_else(|| panic!("missing bitstream for rev {rev}"));
+            assert!(bs.len() > 200_000, "rev {rev} bitstream too small: {}", bs.len());
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_hardware_capture_smoke() {
+        let devs = scan(&[]);
+        eprintln!("Scanned Saleae devices: {devs:#?}");
+        assert!(!devs.is_empty(), "No Saleae Logic 8 detected via nusb::list_devices()");
+        let mut drv = Saleae::new(&devs[0].id, vec![]).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut total = 0usize;
+        let mut edges = [0u64; 8];
+        let mut highs = [0u64; 8];
+        let mut prev: Option<u8> = None;
+        let mut first32 = Vec::new();
+        let rate: u64 = std::env::var("SALEAE_RATE").ok().and_then(|s| s.parse().ok()).unwrap_or(25_000_000);
+        let target = (rate / 4) as usize; // 250 ms of samples
+        let t0 = Instant::now();
+        let mut t_first: Option<Instant> = None;
+        let mut first_len = 0usize;
+        drv.acquire(
+            rate,
+            &mut |chunk| {
+                if t_first.is_none() {
+                    t_first = Some(Instant::now());
+                    first_len = chunk.len();
+                }
+                for &b in chunk {
+                    if first32.len() < 32 {
+                        first32.push(b);
+                    }
+                    if let Some(p) = prev {
+                        let diff = p ^ b;
+                        for c in 0..8 {
+                            if (diff >> c) & 1 != 0 {
+                                edges[c] += 1;
+                            }
+                        }
+                    }
+                    for c in 0..8 {
+                        if (b >> c) & 1 != 0 {
+                            highs[c] += 1;
+                        }
+                    }
+                    prev = Some(b);
+                }
+                total += chunk.len();
+                total < target
+            },
+            &stop,
+            &|msg| if !msg.is_empty() { eprintln!("[progress] {msg}"); },
+        )
+        .expect("live capture failed");
+        let stream = t_first.map(|t| t.elapsed()).unwrap_or_default();
+        eprintln!(
+            "Requested {rate} S/s. Captured {total} samples in {:?} total; streaming {:?} -> measured {:.3} MS/s",
+            t0.elapsed(),
+            stream,
+            (total - first_len) as f64 / stream.as_secs_f64() / 1e6
+        );
+        eprintln!("High counts: {highs:?}");
+        eprintln!("Edge counts: {edges:?}");
+        eprintln!("First 32 bytes: {:02x?}", first32);
+        assert!(total >= target);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_hardware_autodetect_and_decode() {
+        let e = crate::engine::Engine::new();
+        let devs = e.list_devices();
+        let dev = devs.iter().find(|d| d.id.starts_with("saleae:")).expect("No Saleae Logic 8 connected");
+        let rate = 25_000_000u64;
+        let opts = crate::engine::StartOptions {
+            device_id: dev.id.clone(),
+            samplerate: rate,
+            sample_limit: rate, // 1.0 s
+            trigger: vec![],
+            pulse_trigger: None,
+            pretrigger: 0.1,
+            pretrigger_time: 0.1,
+        };
+        e.start(opts).expect("engine.start failed");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let st = e.status();
+            if st.state == crate::engine::AcqState::Done {
+                eprintln!("Capture Done: {} samples @ {} Hz", st.samples, st.samplerate);
+                break;
+            }
+            if st.state == crate::engine::AcqState::Error {
+                panic!("Capture Error: {}", st.message);
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for capture");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let detected = e.auto_detect();
+        eprintln!("Auto-detect protocols ({}): {:#?}", detected.protocols.len(), detected.protocols);
+        let snap = e.snapshot();
+        // Print channel stats and first 25 edges on active channels to verify bit/word order.
+        let mut ch_edges: [Vec<(u64, u8)>; 8] = Default::default();
+        let mut prev = snap.get(0);
+        for i in 1..snap.len {
+            let v = snap.get(i);
+            let diff = v ^ prev;
+            if diff != 0 {
+                for ch in 0..8usize {
+                    if ((diff >> ch) & 1) != 0 && ch_edges[ch].len() < 30 {
+                        ch_edges[ch].push((i, ((v >> ch) & 1) as u8));
+                    }
+                }
+                prev = v;
+            }
+        }
+        for ch in 0..8usize {
+            if !ch_edges[ch].is_empty() {
+                eprintln!("CH{ch} first {} edges:", ch_edges[ch].len());
+                for w in ch_edges[ch].windows(2).take(20) {
+                    let dt = w[1].0 - w[0].0;
+                    eprintln!("  @{:>9} val={} -> dt={:>6} samples ({:.2} us)", w[0].0, w[0].1, dt, dt as f64 / 25.0);
+                }
+            }
+        }
+        let cancel = AtomicBool::new(false);
+        for p in &detected.protocols {
+            let rows = p.config.decode(&snap, &cancel);
+            let total_ann: usize = rows.iter().map(|r| r.len()).sum();
+            let err_ann: usize = rows
+                .iter()
+                .flat_map(|r| r.iter())
+                .filter(|a| a.class == crate::decoders::class::ERROR)
+                .count();
+            eprintln!("Decoded {} -> {} annotations ({} errors)", p.label, total_ann, err_ann);
+            if let Some(first_row) = rows.first() {
+                for a in first_row.iter().take(25) {
+                    eprintln!("  [{:>9}..{:>9}] {:?} class={}", a.start, a.end, a.text, a.class);
+                }
+            }
+        }
+    }
+}
