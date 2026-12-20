@@ -6,7 +6,7 @@ Provides the desktop app around the engine: the window, menus, keyboard shortcut
 ## Requirements
 
 ### Requirement: Restricted engine bridge
-The UI SHALL reach the engine only through an allow-list of methods: list devices, rescan devices, `sigrok-cli` status, start, stop, clear, set glitch filter, status, render, samples, measure, find edge, burst at, channel stats, auto detect, detect UART baud, find anomalies, diagnostic report, add, update and remove decoders, decode, decoder rows, annotations, annotation page, filtered annotation page, annotation terminal, annotation index, export annotations, load, save and export VCD. Any other method name SHALL be rejected with "Unknown engine method <name>". File dialogs, clipboard copy, opening the firmware folder and confirming a clear SHALL be separate, dedicated calls.
+The UI SHALL reach the engine only through an allow-list of methods: list devices, rescan devices, `sigrok-cli` status, start, stop, clear, set glitch filter, status, render, samples, measure, find edge, burst at, channel stats, auto detect, detect UART baud, find anomalies, diagnostic report, add, update and remove decoders, decode, decoder rows, annotations, annotation page, filtered annotation page, annotation terminal, annotation index, segment page, segment detail, export annotations, load, save and export VCD. Any other method name SHALL be rejected with "Unknown engine method <name>". File dialogs, clipboard copy, opening the firmware folder and confirming a clear SHALL be separate, dedicated calls.
 
 #### Scenario: Disallowed call
 - **WHEN** the UI calls an engine method that is not on the allow-list

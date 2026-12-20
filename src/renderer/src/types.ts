@@ -88,6 +88,46 @@ export interface TerminalLine {
   hasError: boolean
 }
 
+export interface PacketField {
+  row: number
+  rowLabel: string
+  start: number
+  end: number
+  class: number
+  text: string
+  byte: number | null
+}
+
+export interface DecodedSegment {
+  index: number
+  decoderId: number
+  protocol: string
+  start: number
+  end: number
+  durationS: number
+  gapBeforeS: number | null
+  byteCount: number
+  itemCount: number
+  hasError: boolean
+  summary: string
+  bytes: number[]
+  bytesTruncated: boolean
+  hexPreview: string
+  asciiPreview: string
+}
+
+export interface SegmentPage {
+  total: number
+  totalAll: number
+  items: DecodedSegment[]
+}
+
+export interface SegmentDetail {
+  segment: DecodedSegment
+  fields: PacketField[]
+  fieldsTruncated: boolean
+}
+
 export interface Measurement {
   high: boolean
   start: number

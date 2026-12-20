@@ -1,4 +1,5 @@
 pub mod analyze;
+pub mod bursts;
 pub mod capture;
 pub mod contracts;
 pub mod decoders;

@@ -3,6 +3,7 @@
 //! work runs on background threads.
 
 use crate::analyze::{self, Anomaly, AutoDetectResult, ChannelStats};
+use crate::bursts::{self, SegmentDetail, SegmentPage};
 use crate::capture::{channel_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::contracts::{self, TimingContractResult, TimingContractRule};
 use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, TerminalLine};
@@ -11,7 +12,7 @@ use crate::diff::{
     self, CaptureDiffReport, DiffAnchor, ReferenceCapture, ReferenceDecoder, ReferenceSummary,
 };
 use crate::pipeline::{self, PipelineSpec, PipelineTraceReport};
-use crate::session::EdgewiseSession;
+use crate::session::{EdgewiseSession, SegmentRuleMode};
 use crate::sim::{self, BusFormat, BusSpan, SimInspectResult, SimulationData, SimulationMeta, StateSpan};
 use crate::trigger::{pretrigger_samples, Feeder, PulseTrigger, TriggerTerm};
 use parking_lot::{Mutex, RwLock};
@@ -1002,6 +1003,50 @@ impl Engine {
         };
         let rows = rows.read();
         rows.get(row).map_or(0, |r| r.partition_point(|a| a.end < sample))
+    }
+
+    /// Page and filter a decoder's segmented packets according to `rule`.
+    pub fn segment_page(
+        &self,
+        id: u32,
+        rule: &SegmentRuleMode,
+        offset: usize,
+        limit: usize,
+        query: &str,
+    ) -> SegmentPage {
+        let rate = self.snapshot().meta.samplerate;
+        let (config, rows_arc) = match self.decoders.lock().get(&id) {
+            Some(d) => match &d.source {
+                DecoderSource::Native(cfg) => (cfg.clone(), d.rows.clone()),
+                DecoderSource::External { .. } => {
+                    return SegmentPage { total: 0, total_all: 0, items: vec![] }
+                }
+            },
+            None => return SegmentPage { total: 0, total_all: 0, items: vec![] },
+        };
+        let rows = rows_arc.read();
+        let segs = bursts::segment_decoder(id, &config, &rows, rate, rule);
+        bursts::segment_page(&segs, offset, limit, query)
+    }
+
+    /// Return detailed fields and hex/ASCII metadata for a single 1-based segment index.
+    pub fn segment_detail(
+        &self,
+        id: u32,
+        rule: &SegmentRuleMode,
+        index: usize,
+    ) -> Option<SegmentDetail> {
+        let rate = self.snapshot().meta.samplerate;
+        let (config, rows_arc) = match self.decoders.lock().get(&id) {
+            Some(d) => match &d.source {
+                DecoderSource::Native(cfg) => (cfg.clone(), d.rows.clone()),
+                DecoderSource::External { .. } => return None,
+            },
+            None => return None,
+        };
+        let rows = rows_arc.read();
+        let segs = bursts::segment_decoder(id, &config, &rows, rate, rule);
+        bursts::segment_detail(&segs, index, &config, &rows)
     }
 }
 

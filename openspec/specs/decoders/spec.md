@@ -107,3 +107,14 @@ The system SHALL run sigrok Python protocol decoders (API v3) inside an isolated
 #### Scenario: Preemptive cancellation on settings or capture change
 - **WHEN** a sigrok decoder is decoding a capture and the user changes an option or replaces the capture
 - **THEN** the in-flight worker decode is cancelled cleanly so stale annotations never overwrite the new run
+
+### Requirement: Configurable packet segmentation and Wireshark-style inspector
+The Decoded data panel SHALL offer a first-class Packets / Segments mode powered deterministically by the Rust engine (with no external AI or API key dependency). Users SHALL be able to configure segmentation rules per decoder: Auto (protocol framing such as I²C `S…P` transactions, SPI transfers, UART bursts/lines, CAN frames, 1-Wire reset sequences, and WS2812 frames), Idle gap (`> duration` in µs or ms), or Delimiter byte / hex sequence (single or multi-byte sequence configured as Start or End boundary). A navigation bar SHALL display `Segment N of M` with Previous / Next controls, direct segment-number jump, and `{` / `}` keyboard shortcuts that glide the waveform to the selected segment. Selecting a segment in the master list SHALL immediately synchronize a detail pane showing Start, Duration, Gap, and Byte count metadata, a Wireshark-style raw Hex + ASCII dump, and individual decoded fields/annotations that glide the waveform when clicked.
+
+#### Scenario: Step and jump through UART packets
+- **WHEN** the user switches a decoded UART analyzer to Packets / Segments mode and steps via Next, `{` / `}`, or direct segment jump
+- **THEN** the navigation bar updates `Segment N of M`, the waveform glides to that segment, and the synchronized detail pane updates its Hex + ASCII dump, timing metadata, and decoded fields
+
+#### Scenario: Re-segment with idle gap and hex delimiter rules
+- **WHEN** the user switches a decoder's split rule from Auto to Idle gap or Delimiter (Start or End hex sequence)
+- **THEN** the engine deterministically re-segments the decoded stream and updates the packet list and `Segment N of M` count immediately

@@ -27,7 +27,9 @@ vi.mock('./api', () => ({
     status: vi.fn(),
     autoDetect: vi.fn(),
     diagnosticReport: vi.fn(),
-    exportAnnotations: vi.fn()
+    exportAnnotations: vi.fn(),
+    segmentPage: vi.fn(),
+    segmentDetail: vi.fn()
   }
 }))
 
@@ -46,6 +48,7 @@ import {
   exportDecoded,
   initSigrokHost,
   installUsbDriver,
+  jumpToSegment,
   jumpToTrigger,
   moveMarker,
   pageBy,
@@ -70,6 +73,8 @@ import {
   setMarkerRange,
   setNamedMarker,
   setPulseTrigger,
+  setSegmentRule,
+  stepSegment,
   setReverseChannels,
   setTrigger,
   startCapture,
@@ -970,5 +975,77 @@ describe('SLogic16U3 voltage threshold', () => {
     selectDevice(demo.id)
     await startCapture()
     expect(vi.mocked(engine.start).mock.calls[1][0].voltageThreshold).toBeUndefined()
+  })
+})
+
+describe('packet segment navigation and per-decoder rules', () => {
+  it('steps and jumps between segments, clamps bounds, and glides the waveform', async () => {
+    useStore.setState({
+      status: status({ state: 'done', samples: 200_000, samplerate: 20_000_000 }),
+      plotWidth: 1000,
+      decoders: [
+        {
+          id: 7,
+          name: 'UART',
+          color: '#7c6cff',
+          rows: ['Data', 'Errors'],
+          visible: true,
+          config: { ...DECODER_DEFAULTS.uart }
+        }
+      ]
+    })
+
+    setSegmentRule(7, { mode: 'idleGap', gapUs: 500 })
+    expect(useStore.getState().segmentRules).toEqual([{ decoderId: 7, rule: { mode: 'idleGap', gapUs: 500 } }])
+
+    vi.mocked(engine.segmentPage).mockResolvedValue({ total: 5, totalAll: 5, items: [] })
+    vi.mocked(engine.segmentDetail).mockImplementation(async (_id, _rule, idx) => ({
+      segment: {
+        index: idx,
+        decoderId: 7,
+        protocol: 'UART',
+        start: idx * 20_000,
+        end: idx * 20_000 + 2_000,
+        durationS: 0.0001,
+        gapBeforeS: idx > 1 ? 0.0009 : null,
+        byteCount: 4,
+        itemCount: 4,
+        hasError: false,
+        summary: `seg-${idx}`,
+        bytes: [0x41, 0x42, 0x43, 0x44],
+        bytesTruncated: false,
+        hexPreview: '41 42 43 44',
+        asciiPreview: 'ABCD'
+      },
+      fields: [],
+      fieldsTruncated: false
+    }))
+
+    // Stepping from table mode switches into packets mode at segment 1.
+    expect(await stepSegment(1)).toBe(true)
+    expect(useStore.getState().table).toMatchObject({
+      decoder: 7,
+      mode: 'packets',
+      segmentIndex: 1,
+      segmentTotal: 5
+    })
+    const view1 = useStore.getState().view
+
+    // Next segment advances to 2 and moves the viewport.
+    expect(await stepSegment(1)).toBe(true)
+    expect(useStore.getState().table.segmentIndex).toBe(2)
+    expect(useStore.getState().view.start).toBeGreaterThan(view1.start)
+
+    // Direct jump clamps out-of-range numbers to [1, totalAll].
+    expect(await jumpToSegment(99)).toBe(true)
+    expect(useStore.getState().table.segmentIndex).toBe(5)
+
+    // Previous segment steps back to 4.
+    expect(await stepSegment(-1)).toBe(true)
+    expect(useStore.getState().table.segmentIndex).toBe(4)
+
+    // Changing rule resets active segment back to 1.
+    setSegmentRule(7, { mode: 'delimiter', bytes: [0x0a], position: 'end' })
+    expect(useStore.getState().table.segmentIndex).toBe(1)
   })
 })

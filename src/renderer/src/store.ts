@@ -136,9 +136,13 @@ export interface TableState {
   decoder: number | null
   row: number
   focus: number | null
-  mode: 'table' | 'terminal'
+  mode: 'table' | 'packets' | 'terminal'
   query: string
   classFilter: ClassFilter
+  /** 1-based selected segment number in Packets / Segments mode. */
+  segmentIndex: number
+  /** Total segments (`M`) currently known for the active decoder. */
+  segmentTotal: number
 }
 
 export interface State {
@@ -253,7 +257,16 @@ export const useStore = create<State>(() => ({
   autoDetect: null,
   detecting: false,
   paletteOpen: false,
-  table: { decoder: null, row: 0, focus: null, mode: 'table', query: '', classFilter: 'all' },
+  table: {
+    decoder: null,
+    row: 0,
+    focus: null,
+    mode: 'table',
+    query: '',
+    classFilter: 'all',
+    segmentIndex: 1,
+    segmentTotal: 0
+  },
   toast: null,
   diff: {
     reference: null,

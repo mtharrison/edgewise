@@ -27,6 +27,7 @@ import {
   setDecoderPlacement,
   setGlitchFilter,
   showAllChannels,
+  stepSegment,
   suggestContractsFromDecoders,
   suggestPipelinesFromContext,
   toast,
@@ -152,6 +153,9 @@ export function CommandPalette() {
           set({ inspectorTab: 'timing' })
         }
       },
+      { id: 'packets-view', category: 'Decoded Data', title: 'Switch to Packets / Segments Inspector', run: () => set({ table: { ...get().table, mode: 'packets' } }) },
+      { id: 'packet-prev', category: 'Decoded Data', title: 'Previous Packet / Segment', hint: '{', run: () => void stepSegment(-1) },
+      { id: 'packet-next', category: 'Decoded Data', title: 'Next Packet / Segment', hint: '}', run: () => void stepSegment(1) },
       { id: 'term-view', category: 'Decoded Data', title: 'Switch to Live Serial Terminal View', run: () => set({ table: { ...get().table, mode: 'terminal' } }) },
       { id: 'table-view', category: 'Decoded Data', title: 'Switch to Decoded Data Table View', run: () => set({ table: { ...get().table, mode: 'table' } }) },
       ...DECODERS.map((k) => ({

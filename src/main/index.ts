@@ -21,7 +21,7 @@ const ENGINE_METHODS = new Set([
   'render', 'samples', 'measure', 'findEdge', 'burstAt',
   'channelStats', 'autoDetect', 'detectUartBaud', 'findAnomalies', 'diagnosticReport',
   'addDecoder', 'updateDecoder', 'removeDecoder', 'decode', 'decoderRows',
-  'annotations', 'annotationPage', 'annotationPageFiltered', 'annotationTerminal', 'annotationIndex', 'exportAnnotations',
+  'annotations', 'annotationPage', 'annotationPageFiltered', 'annotationTerminal', 'annotationIndex', 'segmentPage', 'segmentDetail', 'exportAnnotations',
   'pinReference', 'loadReferenceFile', 'clearReference', 'referenceStatus', 'referenceRender', 'computeDiff',
   'suggestTimingContracts', 'evaluateTimingContracts',
   'suggestPipelines', 'tracePipeline',

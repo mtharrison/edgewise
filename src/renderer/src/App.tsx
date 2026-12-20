@@ -20,6 +20,7 @@ import {
   runAutoDetect,
   saveFile,
   setNamedMarker,
+  stepSegment,
   toggleCapture,
   zoomAt
 } from './actions'
@@ -131,6 +132,14 @@ function onKey(e: KeyboardEvent) {
       break
     case ']':
       jumpEdge(true)
+      break
+    case '{':
+      e.preventDefault()
+      void stepSegment(-1)
+      break
+    case '}':
+      e.preventDefault()
+      void stepSegment(1)
       break
   }
 }

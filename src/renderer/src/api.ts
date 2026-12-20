@@ -18,6 +18,9 @@ import type {
   PulseTrigger,
   ReferenceSummary,
   ScalarStateSpan,
+  SegmentDetail,
+  SegmentPage,
+  SegmentRuleMode,
   SigrokDecoderConfig,
   SigrokDecoderInfo,
   SigrokHostStatus,
@@ -115,6 +118,15 @@ export const engine = {
   annotationTerminal: (id: number, row: number, maxLines: number): Promise<TerminalLine[]> =>
     call('annotationTerminal', id, row, maxLines),
   annotationIndex: (id: number, row: number, sample: number): Promise<number> => call('annotationIndex', id, row, sample),
+  segmentPage: (
+    id: number,
+    rule: SegmentRuleMode | null,
+    offset: number,
+    limit: number,
+    query: string
+  ): Promise<SegmentPage> => call('segmentPage', id, rule, offset, limit, query),
+  segmentDetail: (id: number, rule: SegmentRuleMode | null, index: number): Promise<SegmentDetail | null> =>
+    call('segmentDetail', id, rule, index),
   exportAnnotations: (decoderId: number | null, format: 'csv' | 'json', path: string): Promise<number> =>
     call('exportAnnotations', decoderId, format, path),
   pinReference: (markerA: number | null, channelNames: string[]): Promise<ReferenceSummary> =>
