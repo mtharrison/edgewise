@@ -1,9 +1,27 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Circle, ClipboardCheck, Command, Filter, FolderOpen, Monitor, Moon, Play, RefreshCw, Square, Sun, Trash2, Zap } from 'lucide-react'
+import {
+  AlertTriangle,
+  Check,
+  Circle,
+  ClipboardCheck,
+  Command,
+  Filter,
+  FolderOpen,
+  Monitor,
+  Moon,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  Square,
+  Sun,
+  Trash2,
+  Zap
+} from 'lucide-react'
 import { bridge } from '../api'
 import {
   clearCapture,
   copyDiagnosticReport,
+  installUsbDriver,
   isBusy,
   openFile,
   refreshDevices,
@@ -90,7 +108,7 @@ export function TopBar() {
       </div>
 
       <div className="spacer" />
-      {dev?.note && (
+      {dev?.note && !dev.needsWinusbDriver && (
         <div className="device-note" title={dev.note}>
           {dev.note}
         </div>
@@ -115,6 +133,37 @@ export function TopBar() {
       </button>
       <CaptureButton busy={busy} deviceConnected={deviceConnected} />
     </header>
+  )
+}
+
+export function WinUsbDriverBanner() {
+  const devices = useStore((s) => s.devices)
+  const deviceId = useStore((s) => s.deviceId)
+  const deviceConnected = useStore((s) => s.deviceConnected)
+  const installingDriver = useStore((s) => s.installingDriver)
+  const driverPromptDeviceId = useStore((s) => s.driverPromptDeviceId)
+  const busy = isBusy(useStore((s) => s.status))
+  const dev = devices.find((d) => d.id === deviceId)
+  const needsDriver = Boolean(deviceConnected && dev && (dev.needsWinusbDriver || driverPromptDeviceId === dev.id))
+
+  if (!needsDriver || !dev) return null
+
+  return (
+    <div className="winusb-banner" role="alert">
+      <AlertTriangle size={15} className="winusb-banner-icon" />
+      <div className="winusb-banner-text">
+        <strong>{dev.name}</strong> needs the Windows WinUSB driver before Edgewise can capture from it (no Zadig
+        needed).
+      </div>
+      <button
+        className="winusb-install-btn"
+        onClick={() => installUsbDriver(dev)}
+        disabled={installingDriver || busy}
+      >
+        <ShieldCheck size={13} />
+        {installingDriver ? 'Installing USB driver…' : 'Install USB driver'}
+      </button>
+    </div>
   )
 }
 

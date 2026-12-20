@@ -196,3 +196,22 @@ Every installer (macOS, Linux and Windows) SHALL ship, in the app's bundled firm
 #### Scenario: Download does not match the pinned release
 - **WHEN** an installer is built and the downloaded firmware binary release or source release does not match the pinned release
 - **THEN** the build fails and no installer is produced
+
+### Requirement: Automated Windows WinUSB driver setup
+On Windows, Edgewise SHALL bundle a `libwdi`-based WinUSB provisioning helper (`edgewise-winusb.exe`) scoped strictly to Edgewise's supported FX2 and Saleae analyzer VID:PIDs, and the Windows NSIS installer SHALL offer an opt-in checkbox to provision WinUSB for those analyzers during installation. When Edgewise detects a supported FX2 or Saleae board on Windows that lacks a WinUSB driver binding, the UI SHALL display a clear prompt with a one-click "Install USB driver" action (requesting UAC elevation) instead of a raw OS error, rescan automatically after installation, and allow capturing without restarting the app or running Zadig. Attempting driver installation for a board already bound to WinUSB SHALL be a safe no-op, and unknown or non-analyzer USB devices SHALL be refused.
+
+#### Scenario: Missing WinUSB driver on Windows
+- **WHEN** a supported FX2 or Saleae board is connected on Windows without a WinUSB driver binding
+- **THEN** the device entry reports that it needs the WinUSB driver and the UI displays an "Install USB driver" prompt instead of a raw OS error
+
+#### Scenario: One-click driver installation and automatic rescan
+- **WHEN** the user clicks "Install USB driver" and approves UAC elevation
+- **THEN** Edgewise binds WinUSB for that supported VID:PID, automatically rescans devices until the board is ready, and allows capturing without restarting the app
+
+#### Scenario: Already bound to WinUSB is a safe no-op
+- **WHEN** driver installation is requested for a supported board that is already bound to WinUSB
+- **THEN** the helper makes no driver changes and exits cleanly
+
+#### Scenario: Non-analyzer USB device refused
+- **WHEN** driver installation is requested for a VID:PID not in Edgewise's supported analyzer list
+- **THEN** the helper refuses the request without modifying any driver

@@ -35,5 +35,14 @@ for (const dir of resources) {
   } else {
     console.log(`check-bundle: ${fw} ok (${firmware.length} firmware files, COPYING, README.txt, source tarball)`)
   }
+  if (/win[^/\\]*unpacked/i.test(dir)) {
+    const helper = join(dir, 'native', 'edgewise-winusb.exe')
+    if (!existsSync(helper)) {
+      failed = true
+      console.error(`check-bundle: ${helper} is missing`)
+    } else {
+      console.log(`check-bundle: ${helper} ok`)
+    }
+  }
 }
 if (failed) process.exit(1)

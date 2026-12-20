@@ -22,6 +22,9 @@ pub struct DeviceInfo {
     pub note: Option<String>,
     /// Firmware file the board needs but none of the firmware folders has.
     pub missing_firmware: Option<String>,
+    /// On Windows, true when a supported USB analyzer is not bound to WinUSB
+    /// and needs driver provisioning before Edgewise can open it.
+    pub needs_winusb_driver: bool,
 }
 
 pub trait Driver: Send {
@@ -79,6 +82,50 @@ pub(crate) fn usb_port_key(d: &nusb::DeviceInfo) -> u64 {
     }
 }
 
+/// True when a Windows USB service name is compatible with `nusb`'s WinUSB backend.
+///
+/// `WinUSB` binds directly; `usbccgp` is Windows' composite parent driver whose
+/// child interface may be bound to WinUSB. Anything else (no driver, `CyUSB3`,
+/// `libusbK`, `libusb0`, vendor drivers) cannot be opened by `nusb` until WinUSB
+/// is installed.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn driver_is_winusb_compatible(driver: Option<&str>) -> bool {
+    matches!(
+        driver.map(str::trim),
+        Some(s) if s.eq_ignore_ascii_case("winusb") || s.eq_ignore_ascii_case("usbccgp")
+    )
+}
+
+/// On Windows, true when `d` is bound to a non-WinUSB driver (or has no driver).
+pub(crate) fn usb_needs_winusb_driver(d: &nusb::DeviceInfo) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        !driver_is_winusb_compatible(d.driver())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = d;
+        false
+    }
+}
+
+/// True when a `nusb::Error` indicates that Windows lacks a WinUSB driver binding.
+pub(crate) fn is_missing_winusb_error(err: &nusb::Error) -> bool {
+    if err.kind() == nusb::ErrorKind::Unsupported {
+        return true;
+    }
+    let low = err.to_string().to_ascii_lowercase();
+    low.contains("incompatible driver") || low.contains("winusb driver")
+}
+
+/// Clear user-facing message when a Windows board lacks a WinUSB driver binding.
+pub(crate) fn missing_winusb_message(name: &str) -> String {
+    format!(
+        "{name} needs the Windows WinUSB driver before Edgewise can capture from it. \
+         Click \"Install USB driver\" to set it up automatically."
+    )
+}
+
 /// Native USB boards (FX2, Saleae), then devices from the last sigrok scan, then Demo.
 pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceInfo> {
     let mut v = fx2lafw::scan(fw_dirs);
@@ -103,4 +150,31 @@ pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> R
         return Ok(Box::new(sigrok::Sigrok::new(dev.clone())));
     }
     Err(format!("Unknown device {id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winusb_driver_compatibility_checks_service_names() {
+        assert!(driver_is_winusb_compatible(Some("WinUSB")));
+        assert!(driver_is_winusb_compatible(Some("winusb")));
+        assert!(driver_is_winusb_compatible(Some(" WINUSB ")));
+        assert!(driver_is_winusb_compatible(Some("usbccgp")));
+        assert!(driver_is_winusb_compatible(Some("USBCCGP")));
+        assert!(!driver_is_winusb_compatible(None));
+        assert!(!driver_is_winusb_compatible(Some("")));
+        assert!(!driver_is_winusb_compatible(Some("libusbK")));
+        assert!(!driver_is_winusb_compatible(Some("libusb0")));
+        assert!(!driver_is_winusb_compatible(Some("CyUSB3")));
+        assert!(!driver_is_winusb_compatible(Some("SaleaeLogic")));
+    }
+
+    #[test]
+    fn missing_winusb_message_is_clear_and_actionable() {
+        let msg = missing_winusb_message("Saleae Logic (FX2 clone)");
+        assert!(msg.contains("WinUSB driver"));
+        assert!(msg.contains("Install USB driver"));
+    }
 }

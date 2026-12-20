@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceInfo, Status } from './types'
 
 vi.mock('./api', () => ({
-  bridge: { chooseFirmware: vi.fn(), confirmClear: vi.fn(), copyText: vi.fn(), saveDialog: vi.fn() },
+  bridge: {
+    chooseFirmware: vi.fn(),
+    installUsbDriver: vi.fn(),
+    confirmClear: vi.fn(),
+    copyText: vi.fn(),
+    saveDialog: vi.fn()
+  },
   engine: {
     clear: vi.fn(),
     setGlitchFilter: vi.fn(),
@@ -30,6 +36,7 @@ import {
   cycleTrigger,
   DECODER_DEFAULTS,
   exportDecoded,
+  installUsbDriver,
   jumpToTrigger,
   pageBy,
   pollStatus,
@@ -79,6 +86,9 @@ beforeEach(() => {
   useStore.setState(useStore.getInitialState(), true)
   vi.mocked(engine.listDevices).mockReset()
   vi.mocked(engine.rescanDevices).mockReset()
+  vi.mocked(engine.start).mockReset()
+  vi.mocked(engine.status).mockReset()
+  vi.mocked(bridge.installUsbDriver).mockReset()
   vi.mocked(engine.removeDecoder).mockReset()
   let nextId = 1
   vi.mocked(engine.addDecoder).mockImplementation(async () => nextId++)
@@ -688,5 +698,73 @@ describe('decoder row placement and custom track order', () => {
 
     resetTrackOrder()
     expect(useStore.getState().trackOrder).toEqual([])
+  })
+})
+
+describe('Windows WinUSB driver provisioning', () => {
+  const needsDriverBoard = device('fx2:0925:3881:1', {
+    name: 'Saleae Logic (FX2 clone)',
+    note: 'Needs Windows WinUSB driver',
+    needsWinusbDriver: true
+  })
+  const readyBoard = device('fx2:0925:3881:1', {
+    name: 'Saleae Logic (FX2 clone)',
+    note: null,
+    needsWinusbDriver: false
+  })
+
+  it('installs WinUSB, rescans automatically, and starts capture without restart', async () => {
+    vi.mocked(engine.listDevices)
+      .mockResolvedValueOnce([needsDriverBoard, demo])
+      .mockResolvedValueOnce([readyBoard, demo])
+    vi.mocked(bridge.installUsbDriver).mockResolvedValueOnce({
+      status: 'installed',
+      message: 'Installed WinUSB driver for Saleae Logic (FX2 clone).'
+    })
+    vi.mocked(engine.start).mockResolvedValueOnce(undefined)
+    vi.mocked(engine.status).mockResolvedValueOnce(status({ state: 'running', samples: 100 }))
+
+    await refreshDevices()
+    selectDevice(needsDriverBoard.id)
+    await startCapture()
+
+    expect(bridge.installUsbDriver).toHaveBeenCalledWith(needsDriverBoard.id, needsDriverBoard.name, true)
+    expect(engine.listDevices).toHaveBeenCalledTimes(2)
+    expect(engine.start).toHaveBeenCalledWith(expect.objectContaining({ deviceId: readyBoard.id }))
+    expect(useStore.getState().devices[0].needsWinusbDriver).toBe(false)
+    expect(useStore.getState().installingDriver).toBe(false)
+  })
+
+  it('leaves capture stopped without error when UAC prompt is cancelled', async () => {
+    vi.mocked(engine.listDevices).mockResolvedValueOnce([needsDriverBoard, demo])
+    vi.mocked(bridge.installUsbDriver).mockResolvedValueOnce({
+      status: 'cancelled',
+      message: 'USB driver installation was cancelled.'
+    })
+
+    await refreshDevices()
+    selectDevice(needsDriverBoard.id)
+    await startCapture()
+
+    expect(engine.start).not.toHaveBeenCalled()
+    expect(useStore.getState().toast).toBeNull()
+  })
+
+  it('treats already-bound WinUSB as a safe no-op and rescans cleanly', async () => {
+    vi.mocked(engine.listDevices)
+      .mockResolvedValueOnce([needsDriverBoard, demo])
+      .mockResolvedValueOnce([readyBoard, demo])
+    vi.mocked(bridge.installUsbDriver).mockResolvedValueOnce({
+      status: 'already_installed',
+      message: 'Already bound to WinUSB.'
+    })
+
+    await refreshDevices()
+    selectDevice(needsDriverBoard.id)
+    const ok = await installUsbDriver(needsDriverBoard, { rescanDelayMs: 0 })
+
+    expect(ok).toBe(true)
+    expect(useStore.getState().toast).toContain('already using the WinUSB driver')
+    expect(useStore.getState().driverPromptDeviceId).toBeNull()
   })
 })

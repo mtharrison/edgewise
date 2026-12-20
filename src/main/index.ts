@@ -3,6 +3,7 @@ import { createRequire } from 'module'
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
+import { resolveWinusbHelperPath, runElevatedWinusbInstall, type WinUsbInstallResult } from './winusb'
 
 // Dev hook: expose the DevTools protocol for automated UI checks.
 if (process.env.EDGEWISE_CDP_PORT) app.commandLine.appendSwitch('remote-debugging-port', process.env.EDGEWISE_CDP_PORT)
@@ -116,6 +117,30 @@ async function importSaleaeFirmware(): Promise<boolean> {
   return true
 }
 
+async function installWinusbDriver(
+  deviceId: string,
+  deviceName: string,
+  confirmPrompt = false
+): Promise<WinUsbInstallResult> {
+  if (confirmPrompt && win) {
+    const r = await dialog.showMessageBox(win, {
+      type: 'question',
+      message: `Install Windows USB driver for ${deviceName}?`,
+      detail:
+        'Edgewise needs Windows\' built-in WinUSB driver to open this logic analyzer.\n\n' +
+        'Edgewise will run its bundled WinUSB helper with administrator approval (UAC) strictly for this supported analyzer — no Zadig required. Devices already bound to WinUSB are skipped safely.',
+      buttons: ['Install USB driver', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1
+    })
+    if (r.response !== 0) {
+      return { status: 'cancelled', message: 'USB driver installation was cancelled.' }
+    }
+  }
+  const helperPath = resolveWinusbHelperPath(app.isPackaged, process.resourcesPath ?? '', app.getAppPath())
+  return runElevatedWinusbInstall(deviceId, { helperPath })
+}
+
 function send(cmd: string) {
   win?.webContents.send('menu', cmd)
 }
@@ -215,6 +240,9 @@ app.whenReady().then(() => {
   ipcMain.handle('clipboard:write', (_e, text: string) => clipboard.writeText(text))
   ipcMain.handle('firmware:open', () => shell.openPath(userFirmwareDir))
   ipcMain.handle('firmware:missing', (_e, file: string) => chooseFirmware(file))
+  ipcMain.handle('winusb:install', (_e, deviceId: string, deviceName: string, confirm?: boolean) =>
+    installWinusbDriver(deviceId, deviceName, Boolean(confirm))
+  )
   ipcMain.handle('clear:confirm', async () => {
     const r = await dialog.showMessageBox(win!, {
       type: 'question',

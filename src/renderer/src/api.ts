@@ -19,7 +19,8 @@ import type {
   Status,
   TerminalLine,
   TimingContractResult,
-  TimingContractRule
+  TimingContractRule,
+  WinUsbInstallResult
 } from './types'
 
 interface Bridge {
@@ -29,6 +30,7 @@ interface Bridge {
   copyText: (text: string) => Promise<void>
   openFirmwareFolder: () => Promise<void>
   chooseFirmware: (file: string) => Promise<boolean>
+  installUsbDriver: (deviceId: string, deviceName: string, confirm?: boolean) => Promise<WinUsbInstallResult>
   confirmClear: () => Promise<boolean>
   onMenu: (cb: (cmd: string) => void) => () => void
   platform: string

@@ -24,7 +24,7 @@ import { CommandPalette } from './components/CommandPalette'
 import { Overview } from './components/Overview'
 import { RightPanel } from './components/RightPanel'
 import { StatusBar } from './components/StatusBar'
-import { TopBar } from './components/TopBar'
+import { TopBar, WinUsbDriverBanner } from './components/TopBar'
 import { Waveform } from './components/Waveform'
 import { load, save, toSaved } from './settings'
 import { get, set, syncSystemTheme, useStore } from './store'
@@ -188,7 +188,10 @@ export function App() {
 
   return (
     <div className="app">
-      <TopBar />
+      <div className="app-header">
+        <TopBar />
+        <WinUsbDriverBanner />
+      </div>
       <Overview />
       <main className="main">
         <Waveform />

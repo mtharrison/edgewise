@@ -194,6 +194,58 @@ kbd {
   -webkit-app-region: no-drag;
 }
 
+.app-header {
+  display: flex;
+  flex-direction: column;
+}
+
+.winusb-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  background: rgba(255, 176, 32, 0.11);
+  border-bottom: 1px solid rgba(255, 176, 32, 0.32);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.winusb-banner-icon {
+  color: var(--warn);
+  flex-shrink: 0;
+}
+
+.winusb-banner-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+}
+
+.winusb-install-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 176, 32, 0.55);
+  background: rgba(255, 176, 32, 0.22);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 12px;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.winusb-install-btn:hover:not(:disabled) {
+  background: rgba(255, 176, 32, 0.34);
+  border-color: var(--warn);
+}
+
+.winusb-install-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .brand {
   display: flex;
   align-items: center;
