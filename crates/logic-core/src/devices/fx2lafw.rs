@@ -7,12 +7,12 @@
 //! 2. Claim interface 0, send CMD_START with clock source and divider.
 //! 3. Read samples from bulk endpoint 0x82 until stopped.
 
-use super::{DeviceInfo, Driver};
-use nusb::transfer::{Control, ControlType, Queue, Recipient, RequestBuffer};
+use super::{usb_port_key, DeviceInfo, Driver};
+use nusb::transfer::{Buffer, Bulk, Completion, ControlIn, ControlOut, ControlType, In, Recipient, TransferError};
+use nusb::{Endpoint, MaybeFuture};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::sync::mpsc::{self, TrySendError};
 use std::time::{Duration, Instant};
 
 struct Profile {
@@ -47,6 +47,40 @@ const MAX_SAMPLE_DELAY: u32 = 6 * 256;
 const EP_IN: u8 = 0x82;
 const CPUCS: u16 = 0xe600;
 
+/// USB 2.0 High Speed bulk max packet size; FX2 auto-commits 512-byte packets.
+const PACKET_ALIGN: usize = 512;
+/// Cap single bulk IN transfers at 256 KiB (512 × 512) so 32 in-flight buffers
+/// stay ≤ 8 MiB — comfortably under Linux's default 16 MiB `usbfs_memory_mb`
+/// limit and WinUSB transfer caps — while matching libsigrok's exact 10 ms
+/// sizing for every 8-channel FX2 rate up to 24 MHz (240,128 bytes).
+const MAX_TRANSFER_BYTES: usize = 256 * 1024;
+const MIN_INFLIGHT_TRANSFERS: usize = 4;
+const MAX_INFLIGHT_TRANSFERS: usize = 32;
+/// Bounded channel depth decoupling the USB reader thread from `Feeder::push`
+/// / `Capture::append` (~640 ms extra buffering at 24 MHz on top of ~320 ms in
+/// flight in the OS USB queue).
+const INGEST_CHANNEL_CAPACITY: usize = 64;
+/// Spare buffers pre-seeded in the recycle pool so steady-state streaming does
+/// zero heap allocations.
+const SPARE_BUFFERS: usize = 4;
+
+/// Compute `(transfer_size, inflight_transfers)` for FX2 bulk IN streaming,
+/// matching libsigrok's `fx2lafw` tuning:
+/// - Each transfer holds ~10 ms of data, rounded up to a multiple of 512 bytes.
+/// - Enough simultaneous transfers are kept in flight to buffer ~500 ms of
+///   data, clamped to `4..=32`.
+pub(crate) fn transfer_params(samplerate: u64, wide: bool) -> (usize, usize) {
+    let unit: u64 = if wide { 2 } else { 1 };
+    let bytes_per_sec = samplerate.saturating_mul(unit);
+    // ~10 ms per transfer, aligned up to 512 bytes (USB 2.0 HS max packet size).
+    let target_10ms = (bytes_per_sec / 100) as usize;
+    let size = (target_10ms.div_ceil(PACKET_ALIGN).max(1) * PACKET_ALIGN).min(MAX_TRANSFER_BYTES);
+    // ~500 ms total in flight, capped at 32 (matching libsigrok's NUM_SIMUL_TRANSFERS).
+    let half_sec_bytes = (bytes_per_sec / 2) as usize;
+    let inflight = (half_sec_bytes / size).clamp(MIN_INFLIGHT_TRANSFERS, MAX_INFLIGHT_TRANSFERS);
+    (size, inflight)
+}
+
 /// Handle for blocking control transfers on the default endpoint. nusb offers
 /// them on the device on Unix; WinUSB needs a claimed interface.
 #[cfg(not(windows))]
@@ -55,22 +89,28 @@ fn control_handle(dev: &nusb::Device) -> Result<nusb::Device, nusb::Error> {
 }
 #[cfg(windows)]
 fn control_handle(dev: &nusb::Device) -> Result<nusb::Interface, nusb::Error> {
-    dev.claim_interface(0)
+    dev.claim_interface(0).wait()
 }
 
-fn vendor() -> Control {
-    Control { control_type: ControlType::Vendor, recipient: Recipient::Device, request: 0, value: 0, index: 0 }
-}
-
-/// Stable-ish physical port identity, unchanged across re-enumeration.
-fn port_key(d: &nusb::DeviceInfo) -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        d.location_id() as u64
+fn vendor_in(request: u8, value: u16, length: u16) -> ControlIn {
+    ControlIn {
+        control_type: ControlType::Vendor,
+        recipient: Recipient::Device,
+        request,
+        value,
+        index: 0,
+        length,
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        d.bus_number() as u64
+}
+
+fn vendor_out(request: u8, value: u16, data: &[u8]) -> ControlOut<'_> {
+    ControlOut {
+        control_type: ControlType::Vendor,
+        recipient: Recipient::Device,
+        request,
+        value,
+        index: 0,
+        data,
     }
 }
 
@@ -79,7 +119,19 @@ fn profile_of(d: &nusb::DeviceInfo) -> Option<&'static Profile> {
 }
 
 fn has_fx2lafw_strings(d: &nusb::DeviceInfo) -> bool {
-    d.manufacturer_string() == Some("sigrok") && d.product_string() == Some("fx2lafw")
+    let prod_ok = match d.product_string() {
+        Some(s) => s == "fx2lafw",
+        None => d.get_product_string().wait().ok().flatten().as_deref() == Some("fx2lafw"),
+    };
+    if !prod_ok {
+        return false;
+    }
+    // On Windows, nusb 0.2 does not cache the manufacturer string descriptor, so
+    // fall back to fetching it from the hub without needing to open the device.
+    match d.manufacturer_string() {
+        Some(s) => s == "sigrok",
+        None => d.get_manufacturer_string().wait().ok().flatten().as_deref() == Some("sigrok"),
+    }
 }
 
 fn find_firmware(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -104,12 +156,12 @@ fn readiness(loaded: bool, fw_dirs: &[PathBuf], file: &str) -> (Option<String>, 
 }
 
 pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
-    let Ok(list) = nusb::list_devices() else { return vec![] };
+    let Ok(list) = nusb::list_devices().wait() else { return vec![] };
     list.filter_map(|d| {
         let p = profile_of(&d)?;
         let (note, missing_firmware) = readiness(has_fx2lafw_strings(&d), fw_dirs, p.firmware);
         Some(DeviceInfo {
-            id: format!("fx2:{:04x}:{:04x}:{:x}", p.vid, p.pid, port_key(&d)),
+            id: format!("fx2:{:04x}:{:04x}:{:x}", p.vid, p.pid, usb_port_key(&d)),
             name: p.name.into(),
             driver: "fx2lafw".into(),
             channels: p.channels,
@@ -146,15 +198,15 @@ impl Fx2 {
 
     fn find(&self) -> Option<nusb::DeviceInfo> {
         nusb::list_devices()
+            .wait()
             .ok()?
-            .find(|d| d.vendor_id() == self.vid && d.product_id() == self.pid && port_key(d) == self.port)
+            .find(|d| d.vendor_id() == self.vid && d.product_id() == self.pid && usb_port_key(d) == self.port)
     }
 
     fn fw_version(dev: &nusb::Device) -> Option<(u8, u8)> {
-        let mut buf = [0u8; 2];
-        let ctl = Control { request: CMD_GET_FW_VERSION, ..vendor() };
-        match control_handle(dev).ok()?.control_in_blocking(ctl, &mut buf, Duration::from_millis(300)) {
-            Ok(2) => Some((buf[0], buf[1])),
+        let ctl = vendor_in(CMD_GET_FW_VERSION, 0, 2);
+        match control_handle(dev).ok()?.control_in(ctl, Duration::from_millis(300)).wait() {
+            Ok(buf) if buf.len() == 2 => Some((buf[0], buf[1])),
             _ => None,
         }
     }
@@ -166,7 +218,8 @@ impl Fx2 {
         let t = Duration::from_millis(1000);
         let h = control_handle(dev).map_err(|e| format!("Claiming interface for firmware upload: {e}"))?;
         let write = |addr: u16, data: &[u8]| {
-            h.control_out_blocking(Control { request: 0xa0, value: addr, ..vendor() }, data, t)
+            h.control_out(vendor_out(0xa0, addr, data), t)
+                .wait()
                 .map_err(|e| format!("Firmware upload failed at 0x{addr:04x}: {e}"))
         };
         write(CPUCS, &[1])?; // hold 8051 in reset
@@ -179,7 +232,7 @@ impl Fx2 {
 
     fn open_with_firmware(&self, progress: &dyn Fn(&str)) -> Result<nusb::Device, String> {
         let info = self.find().ok_or("Device not connected")?;
-        let dev = info.open().map_err(|e| format!("Opening device: {e}"))?;
+        let dev = info.open().wait().map_err(|e| format!("Opening device: {e}"))?;
         if has_fx2lafw_strings(&info) || Self::fw_version(&dev).is_some() {
             return Ok(dev);
         }
@@ -191,7 +244,7 @@ impl Fx2 {
         while Instant::now() < deadline {
             if let Some(info) = self.find().filter(has_fx2lafw_strings) {
                 std::thread::sleep(Duration::from_millis(100));
-                return info.open().map_err(|e| format!("Opening device after firmware upload: {e}"));
+                return info.open().wait().map_err(|e| format!("Opening device after firmware upload: {e}"));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -211,21 +264,25 @@ impl Fx2 {
         let mut attempts = 0u32;
         loop {
             attempts += 1;
-            let err = match dev.claim_interface(0) {
+            let err = match dev.claim_interface(0).wait() {
                 Ok(iface) => return Ok(iface),
                 Err(e) => e,
             };
             let err_low = err.to_string().to_ascii_lowercase();
-            if err_low.contains("exclusive") || err_low.contains("busy") || err_low.contains("in use") {
+            if err.kind() == nusb::ErrorKind::Busy
+                || err_low.contains("exclusive")
+                || err_low.contains("busy")
+                || err_low.contains("in use")
+            {
                 return Err(format!(
                     "{} is in use by another app. Close Saleae Logic 2 (or PulseView) and try again.",
                     self.profile.name
                 ));
             }
-            let set = dev.set_configuration(1);
+            let set = dev.set_configuration(1).wait();
             if set.is_ok() {
                 std::thread::sleep(Duration::from_millis(100));
-                if let Ok(iface) = dev.claim_interface(0) {
+                if let Ok(iface) = dev.claim_interface(0).wait() {
                     return Ok(iface);
                 }
             }
@@ -236,7 +293,7 @@ impl Fx2 {
             drop(dev);
             std::thread::sleep(Duration::from_millis(250));
             let info = self.find().ok_or("Device disconnected while claiming interface")?;
-            dev = info.open().map_err(|e| format!("Reopening device: {e}"))?;
+            dev = info.open().wait().map_err(|e| format!("Reopening device: {e}"))?;
         }
     }
 }
@@ -265,37 +322,192 @@ fn start_command(samplerate: u64, wide: bool) -> Result<[u8; 3], String> {
     Ok([flags, (delay >> 8) as u8, delay as u8])
 }
 
-struct ThreadWaker(std::thread::Thread);
-impl Wake for ThreadWaker {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
+/// Abstraction over a queued bulk IN endpoint so the decoupled reader/ingest
+/// pipeline can be unit-tested deterministically without USB hardware.
+trait BulkInStream: Send {
+    fn submit(&mut self, buf: Buffer);
+    fn pending(&self) -> usize;
+    fn wait_next_complete(&mut self, timeout: Duration) -> Option<Completion>;
+    fn cancel_all(&mut self);
+}
+
+impl BulkInStream for Endpoint<Bulk, In> {
+    fn submit(&mut self, buf: Buffer) {
+        Endpoint::submit(self, buf);
+    }
+
+    fn pending(&self) -> usize {
+        Endpoint::pending(self)
+    }
+
+    fn wait_next_complete(&mut self, timeout: Duration) -> Option<Completion> {
+        Endpoint::wait_next_complete(self, timeout)
+    }
+
+    fn cancel_all(&mut self) {
+        Endpoint::cancel_all(self);
     }
 }
 
 enum Next {
-    Done(nusb::transfer::Completion<Vec<u8>>),
+    Done(Completion),
     Stopped,
     TimedOut,
 }
 
-/// Wait for the next completed transfer, bailing out if `stop` is set or
-/// nothing arrives within `timeout`.
-fn next_or_stop(q: &mut Queue<RequestBuffer>, stop: &AtomicBool, timeout: Duration) -> Next {
-    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
+/// Wait for the next completed transfer, bailing out if `stop` or `reader_stop`
+/// is set or nothing arrives within `timeout`.
+fn wait_next_or_stop<S: BulkInStream>(
+    stream: &mut S,
+    stop: &AtomicBool,
+    reader_stop: &AtomicBool,
+    timeout: Duration,
+) -> Next {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Poll::Ready(c) = q.poll_next(&mut cx) {
-            return Next::Done(c);
-        }
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed) || reader_stop.load(Ordering::Relaxed) {
             return Next::Stopped;
         }
-        if Instant::now() > deadline {
+        if stream.pending() == 0 {
             return Next::TimedOut;
         }
-        std::thread::park_timeout(Duration::from_millis(50));
+        let now = Instant::now();
+        if now >= deadline {
+            return Next::TimedOut;
+        }
+        let wait = (deadline - now).min(Duration::from_millis(25));
+        if let Some(c) = stream.wait_next_complete(wait) {
+            return Next::Done(c);
+        }
     }
+}
+
+/// Decoupled USB reader + ingest loop.
+///
+/// The caller owns `stream` with initial buffers already queued (and `CMD_START`
+/// already issued). A dedicated reader thread immediately re-submits bulk IN
+/// transfers using recycled buffers and forwards completed payloads to the
+/// calling ingest thread over a bounded channel so `Feeder::push` /
+/// `Capture::append` never stalls USB polling.
+fn stream_bulk_in<S: BulkInStream>(
+    mut stream: S,
+    size: usize,
+    unit: u64,
+    stall: Duration,
+    channel_cap: usize,
+    sink: &mut dyn FnMut(&[u8]) -> bool,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let (data_tx, data_rx) = mpsc::sync_channel::<Buffer>(channel_cap);
+    let (recycle_tx, recycle_rx) = mpsc::sync_channel::<Buffer>(channel_cap + SPARE_BUFFERS);
+    for _ in 0..SPARE_BUFFERS {
+        let _ = recycle_tx.try_send(Buffer::new(size));
+    }
+    let reader_stop = AtomicBool::new(false);
+
+    std::thread::scope(|scope| {
+        let reader_stop_ref = &reader_stop;
+        let reader = std::thread::Builder::new()
+            .name("fx2-usb-reader".into())
+            .spawn_scoped(scope, move || -> Result<(), String> {
+                let mut received = 0u64;
+                let mut error: Option<String> = None;
+                let mut result = Ok(());
+
+                loop {
+                    match wait_next_or_stop(&mut stream, stop, reader_stop_ref, stall) {
+                        Next::Stopped => break,
+                        Next::TimedOut => {
+                            let why = error.take().map(|e| format!(" ({e})")).unwrap_or_default();
+                            result = Err(super::stall_message(received / unit, &why));
+                            break;
+                        }
+                        Next::Done(mut c) => match c.status {
+                            Err(TransferError::Disconnected) => {
+                                result = Err("Device disconnected".into());
+                                break;
+                            }
+                            Err(e) => {
+                                error = Some(format!("USB {e}"));
+                                c.buffer.clear();
+                                stream.submit(c.buffer);
+                            }
+                            Ok(()) => {
+                                if c.buffer.is_empty() {
+                                    c.buffer.clear();
+                                    stream.submit(c.buffer);
+                                    continue;
+                                }
+                                received += c.buffer.len() as u64;
+                                // Re-submit a replacement buffer immediately before
+                                // handing the completed payload to the ingest thread
+                                // so the OS USB queue never goes hungry.
+                                if !stop.load(Ordering::Relaxed) && !reader_stop_ref.load(Ordering::Relaxed) {
+                                    let next = recycle_rx.try_recv().unwrap_or_else(|_| Buffer::new(size));
+                                    debug_assert_eq!(next.requested_len(), size);
+                                    stream.submit(next);
+                                }
+                                match data_tx.try_send(c.buffer) {
+                                    Ok(()) => {}
+                                    Err(TrySendError::Disconnected(_)) => break,
+                                    Err(TrySendError::Full(buf)) => {
+                                        // The USB queue already has all in-flight URBs
+                                        // armed; apply bounded backpressure rather than
+                                        // silently dropping samples. If ingest stops or
+                                        // hits its limit, dropping `data_rx` unblocks us.
+                                        if data_tx.send(buf).is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+
+                // Close the data channel first so the ingest thread drains any
+                // buffered chunks and finishes while we reap cancelled URBs.
+                drop(data_tx);
+                stream.cancel_all();
+                let drain_deadline = Instant::now() + Duration::from_millis(500);
+                while stream.pending() > 0 {
+                    let Some(rem) = drain_deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    if stream.wait_next_complete(rem).is_none() {
+                        break;
+                    }
+                }
+                result
+            })
+            .map_err(|e| format!("Spawning USB reader thread: {e}"))?;
+
+        let mut sink_done = false;
+        while let Ok(mut buf) = data_rx.recv() {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if !sink(&buf) {
+                sink_done = true;
+                break;
+            }
+            buf.clear();
+            let _ = recycle_tx.try_send(buf);
+        }
+
+        // Signal the reader to stop and drop `data_rx` so a blocked backpressure
+        // send unblocks immediately.
+        reader_stop.store(true, Ordering::Relaxed);
+        drop(data_rx);
+        drop(recycle_tx);
+
+        let reader_res = reader.join().unwrap_or_else(|_| Err("USB reader thread panicked".into()));
+        if sink_done || stop.load(Ordering::Relaxed) {
+            Ok(())
+        } else {
+            reader_res
+        }
+    })
 }
 
 impl Driver for Fx2 {
@@ -320,65 +532,46 @@ impl Driver for Fx2 {
         }
         let iface = self.claim(dev)?;
 
-        // ~20 ms per transfer keeps stop latency low; 32 in flight rides out host hiccups.
-        const INFLIGHT: usize = 32;
-        let unit = if wide { 2 } else { 1 };
-        let size = ((samplerate * unit / 50) as usize).div_ceil(512).clamp(1, 2048) * 512;
-        let mut q = iface.bulk_in_queue(EP_IN);
-        for _ in 0..INFLIGHT {
-            q.submit(RequestBuffer::new(size));
+        // Opening the bulk IN endpoint in nusb 0.2 enables WinUSB RAW_IO on
+        // Windows automatically, avoiding WinUSB's per-transfer serialization.
+        let mut ep_in = iface
+            .endpoint::<Bulk, In>(EP_IN)
+            .map_err(|e| format!("Opening bulk IN endpoint 0x{EP_IN:02x}: {e}"))?;
+
+        let unit: u64 = if wide { 2 } else { 1 };
+        let (base_size, inflight) = transfer_params(samplerate, wide);
+        let align = ep_in.max_packet_size().max(PACKET_ALIGN);
+        let size = base_size.div_ceil(align) * align;
+
+        for _ in 0..inflight {
+            ep_in.submit(Buffer::new(size));
         }
         iface
-            .control_out_blocking(Control { request: CMD_START, ..vendor() }, &cmd, Duration::from_millis(500))
+            .control_out(vendor_out(CMD_START, 0, &cmd), Duration::from_millis(500))
+            .wait()
             .map_err(|e| format!("Start command failed: {e}"))?;
         progress("");
 
         // The FX2 buffers only ~85 us at 24 MHz. If the host misses a beat the
         // device overruns and stops streaming (libsigrok hangs here). Keep what
         // was captured and report it instead.
-        let stall = Duration::from_millis(1000);
-        let mut received = 0u64;
-        let mut error: Option<String> = None;
-        let mut result = Ok(());
-        loop {
-            match next_or_stop(&mut q, stop, stall) {
-                Next::Stopped => break,
-                Next::TimedOut => {
-                    let why = error.take().map(|e| format!(" ({e})")).unwrap_or_default();
-                    result = Err(super::stall_message(received / unit, &why));
-                    break;
-                }
-                Next::Done(c) => {
-                    match c.status {
-                        Err(nusb::transfer::TransferError::Disconnected) => {
-                            result = Err("Device disconnected".into());
-                            break;
-                        }
-                        Err(e) => error = Some(format!("USB {e}")),
-                        Ok(()) => {
-                            received += c.data.len() as u64;
-                            if !sink(&c.data) {
-                                break;
-                            }
-                        }
-                    }
-                    q.submit(RequestBuffer::reuse(c.data, size));
-                }
-            }
-        }
-        q.cancel_all();
-        while q.pending() > 0 {
-            if !matches!(next_or_stop(&mut q, &AtomicBool::new(false), stall), Next::Done(_)) {
-                break;
-            }
-        }
-        result
+        stream_bulk_in(
+            ep_in,
+            size,
+            unit,
+            Duration::from_millis(1000),
+            INGEST_CHANNEL_CAPACITY,
+            sink,
+            stop,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn start_commands_match_libsigrok() {
@@ -387,6 +580,39 @@ mod tests {
         // 48 MHz / 20 kHz - 1 = 2399 > MAX, so the 30 MHz clock is used.
         assert_eq!(start_command(20_000, false).unwrap(), [0, (1499u32 >> 8) as u8, 1499u32 as u8]);
         assert!(start_command(7_000_000, false).is_err());
+    }
+
+    #[test]
+    fn transfer_params_match_libsigrok_and_stay_512_aligned() {
+        // Exact libsigrok 10 ms 512-byte-aligned values for 8-channel rates.
+        assert_eq!(transfer_params(20_000, false), (512, 19));
+        assert_eq!(transfer_params(25_000, false), (512, 24));
+        assert_eq!(transfer_params(50_000, false), (512, 32));
+        assert_eq!(transfer_params(100_000, false), (1024, 32));
+        assert_eq!(transfer_params(1_000_000, false), (10_240, 32));
+        assert_eq!(transfer_params(12_000_000, false), (120_320, 32));
+        assert_eq!(transfer_params(16_000_000, false), (160_256, 32));
+        assert_eq!(transfer_params(24_000_000, false), (240_128, 32));
+
+        // 16-channel rates double throughput and cap cleanly at 256 KiB per URB.
+        assert_eq!(transfer_params(12_000_000, true), (240_128, 32));
+        assert_eq!(transfer_params(16_000_000, true), (MAX_TRANSFER_BYTES, 32));
+        assert_eq!(transfer_params(24_000_000, true), (MAX_TRANSFER_BYTES, 32));
+
+        // Monotonic scaling, 512-byte alignment, and total in-flight cap (<= 8 MiB)
+        // across every advertised FX2 sample rate.
+        for wide in [false, true] {
+            let mut prev_size = 0;
+            for &rate in SAMPLERATES {
+                let (size, inflight) = transfer_params(rate, wide);
+                assert!(size >= PACKET_ALIGN);
+                assert_eq!(size % PACKET_ALIGN, 0, "rate {rate} wide={wide} size={size}");
+                assert!(size >= prev_size, "size must scale monotonically");
+                assert!((MIN_INFLIGHT_TRANSFERS..=MAX_INFLIGHT_TRANSFERS).contains(&inflight));
+                assert!(size * inflight <= MAX_TRANSFER_BYTES * MAX_INFLIGHT_TRANSFERS);
+                prev_size = size;
+            }
+        }
     }
 
     #[test]
@@ -423,5 +649,327 @@ mod tests {
         let found = find_firmware(&[user.clone(), bundled.clone()], "fx2lafw-saleae-logic.fw");
         assert_eq!(found, Some(user.join("fx2lafw-saleae-logic.fw")));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn port_key_hash_is_deterministic_and_distinguishes_ports() {
+        let a1 = super::super::port_key_from_parts("PCIROOT(0)#USBROOT(0)", &[1, 3]);
+        let a2 = super::super::port_key_from_parts("PCIROOT(0)#USBROOT(0)", &[1, 3]);
+        let b = super::super::port_key_from_parts("PCIROOT(0)#USBROOT(0)", &[1, 4]);
+        let c = super::super::port_key_from_parts("PCIROOT(0)#USBROOT(1)", &[1, 3]);
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b);
+        assert_ne!(a1, c);
+    }
+
+    // ---- Decoupled streaming pipeline unit tests ----
+
+    enum ScriptedEvent {
+        Data(Vec<u8>),
+        Error(TransferError),
+        /// Never complete again (simulate device stall until cancelled).
+        Stall,
+    }
+
+    struct MockStats {
+        submit_count: usize,
+        min_pending_after_complete: usize,
+        cancelled: bool,
+        distinct_ptrs: std::collections::HashSet<usize>,
+    }
+
+    struct MockBulkIn {
+        pending_bufs: VecDeque<Buffer>,
+        script: VecDeque<ScriptedEvent>,
+        cancelled: bool,
+        stats: Arc<Mutex<MockStats>>,
+    }
+
+    impl MockBulkIn {
+        fn new(size: usize, inflight: usize, script: Vec<ScriptedEvent>) -> (Self, Arc<Mutex<MockStats>>) {
+            let mut distinct_ptrs = std::collections::HashSet::new();
+            let mut pending_bufs = VecDeque::with_capacity(inflight);
+            for _ in 0..inflight {
+                let b = Buffer::new(size);
+                distinct_ptrs.insert(b.as_ptr() as usize);
+                pending_bufs.push_back(b);
+            }
+            let stats = Arc::new(Mutex::new(MockStats {
+                submit_count: 0,
+                min_pending_after_complete: usize::MAX,
+                cancelled: false,
+                distinct_ptrs,
+            }));
+            (
+                Self {
+                    pending_bufs,
+                    script: script.into(),
+                    cancelled: false,
+                    stats: stats.clone(),
+                },
+                stats,
+            )
+        }
+    }
+
+    impl BulkInStream for MockBulkIn {
+        fn submit(&mut self, buf: Buffer) {
+            let mut st = self.stats.lock().unwrap();
+            st.submit_count += 1;
+            st.distinct_ptrs.insert(buf.as_ptr() as usize);
+            self.pending_bufs.push_back(buf);
+        }
+
+        fn pending(&self) -> usize {
+            self.pending_bufs.len()
+        }
+
+        fn wait_next_complete(&mut self, timeout: Duration) -> Option<Completion> {
+            if self.cancelled {
+                let buf = self.pending_bufs.pop_front()?;
+                return Some(Completion {
+                    buffer: buf,
+                    actual_len: 0,
+                    status: Err(TransferError::Cancelled),
+                });
+            }
+            match self.script.front() {
+                None | Some(ScriptedEvent::Stall) => {
+                    std::thread::sleep(timeout.min(Duration::from_millis(10)));
+                    None
+                }
+                Some(_) => {
+                    let ev = self.script.pop_front().unwrap();
+                    let mut buf = self.pending_bufs.pop_front().expect("no pending buffer");
+                    let mut st = self.stats.lock().unwrap();
+                    st.min_pending_after_complete = st.min_pending_after_complete.min(self.pending_bufs.len());
+                    drop(st);
+                    match ev {
+                        ScriptedEvent::Data(bytes) => {
+                            buf.clear();
+                            buf.extend_from_slice(&bytes);
+                            let len = bytes.len();
+                            Some(Completion { buffer: buf, actual_len: len, status: Ok(()) })
+                        }
+                        ScriptedEvent::Error(err) => Some(Completion {
+                            buffer: buf,
+                            actual_len: 0,
+                            status: Err(err),
+                        }),
+                        ScriptedEvent::Stall => unreachable!(),
+                    }
+                }
+            }
+        }
+
+        fn cancel_all(&mut self) {
+            self.cancelled = true;
+            self.stats.lock().unwrap().cancelled = true;
+        }
+    }
+
+    #[test]
+    fn reader_resubmits_immediately_while_sink_is_stalled() {
+        let size = 512;
+        let inflight = 8;
+        let chunks: usize = 20;
+        let mut script: Vec<ScriptedEvent> = (0..chunks)
+            .map(|i| ScriptedEvent::Data(vec![i as u8; size]))
+            .collect();
+        script.push(ScriptedEvent::Stall);
+
+        let (mock, stats) = MockBulkIn::new(size, inflight, script);
+        let stop = AtomicBool::new(false);
+        let mut received_chunks = Vec::new();
+        let stats_for_sink = stats.clone();
+        let mut resubmits_during_pause = 0usize;
+
+        let res = stream_bulk_in(
+            mock,
+            size,
+            1,
+            Duration::from_secs(2),
+            32,
+            &mut |data| {
+                if received_chunks.is_empty() {
+                    // Simulate a slow Feeder::push / pre-trigger backlog copy on the
+                    // ingest thread. The reader thread must keep draining and
+                    // re-submitting transfers without blocking on us.
+                    std::thread::sleep(Duration::from_millis(40));
+                    resubmits_during_pause = stats_for_sink.lock().unwrap().submit_count;
+                }
+                received_chunks.push(data.to_vec());
+                received_chunks.len() < chunks
+            },
+            &stop,
+        );
+
+        assert!(res.is_ok(), "unexpected error: {res:?}");
+        assert_eq!(received_chunks.len(), chunks);
+        for (i, chunk) in received_chunks.iter().enumerate() {
+            assert_eq!(chunk.len(), size);
+            assert!(chunk.iter().all(|&b| b == i as u8), "chunk {i} corrupted or out of order");
+        }
+        let st = stats.lock().unwrap();
+        assert!(st.cancelled, "stream should cancel pending URBs on exit");
+        assert!(
+            resubmits_during_pause >= chunks - 1,
+            "reader thread should have kept re-submitting during sink stall (got {resubmits_during_pause} of {chunks})"
+        );
+        assert_eq!(st.min_pending_after_complete, inflight - 1);
+    }
+
+    #[test]
+    fn buffer_pool_reuses_allocations_in_steady_state() {
+        let size = 512;
+        let inflight = 4;
+        let chunks = 60;
+        let mut script: Vec<ScriptedEvent> = (0..chunks)
+            .map(|i| ScriptedEvent::Data(vec![(i & 0xff) as u8; size]))
+            .collect();
+        script.push(ScriptedEvent::Stall);
+
+        let (mock, stats) = MockBulkIn::new(size, inflight, script);
+        let stop = AtomicBool::new(false);
+        let mut count = 0usize;
+
+        let res = stream_bulk_in(
+            mock,
+            size,
+            1,
+            Duration::from_secs(2),
+            16,
+            &mut |_| {
+                count += 1;
+                count < chunks
+            },
+            &stop,
+        );
+
+        assert!(res.is_ok());
+        assert_eq!(count, chunks);
+        let st = stats.lock().unwrap();
+        // Total unique buffers ever seen must be far smaller than total chunks
+        // (at most inflight + channel_cap + spares + 2 in transit).
+        assert!(
+            st.distinct_ptrs.len() <= inflight + 16 + SPARE_BUFFERS + 2,
+            "expected buffer reuse, saw {} distinct allocations for {chunks} chunks",
+            st.distinct_ptrs.len()
+        );
+    }
+
+    #[test]
+    fn disconnect_preserves_buffered_samples_and_reports_error() {
+        let size = 512;
+        let script = vec![
+            ScriptedEvent::Data(vec![0x11; size]),
+            ScriptedEvent::Data(vec![0x22; size]),
+            ScriptedEvent::Data(vec![0x33; size]),
+            ScriptedEvent::Error(TransferError::Disconnected),
+        ];
+        let (mock, _) = MockBulkIn::new(size, 4, script);
+        let stop = AtomicBool::new(false);
+        let mut got = Vec::new();
+
+        let res = stream_bulk_in(
+            mock,
+            size,
+            1,
+            Duration::from_secs(1),
+            16,
+            &mut |d| {
+                // Slow ingest slightly so reader finishes and disconnects first.
+                std::thread::sleep(Duration::from_millis(5));
+                got.push(d[0]);
+                true
+            },
+            &stop,
+        );
+
+        assert_eq!(res.unwrap_err(), "Device disconnected");
+        assert_eq!(got, vec![0x11, 0x22, 0x33]);
+    }
+
+    #[test]
+    fn stall_preserves_samples_and_includes_prior_usb_error() {
+        let size = 512;
+        let script = vec![
+            ScriptedEvent::Data(vec![0xaa; size]),
+            ScriptedEvent::Data(vec![0xbb; size]),
+            ScriptedEvent::Error(TransferError::Fault),
+            ScriptedEvent::Stall,
+        ];
+        let (mock, _) = MockBulkIn::new(size, 4, script);
+        let stop = AtomicBool::new(false);
+        let mut total = 0usize;
+
+        let res = stream_bulk_in(
+            mock,
+            size,
+            2, // 16-bit samples: 2 bytes/sample -> 512 samples total
+            Duration::from_millis(80),
+            16,
+            &mut |d| {
+                total += d.len();
+                true
+            },
+            &stop,
+        );
+
+        assert_eq!(total, 1024);
+        let err = res.unwrap_err();
+        assert!(err.contains("Device stopped sending after 512 samples"), "got: {err}");
+        assert!(err.contains("USB "), "expected USB error detail in: {err}");
+    }
+
+    #[test]
+    fn external_stop_terminates_cleanly() {
+        let size = 512;
+        let (mock, stats) = MockBulkIn::new(size, 4, vec![ScriptedEvent::Stall]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            stop_bg.store(true, Ordering::Relaxed);
+        });
+
+        let t0 = Instant::now();
+        let res = stream_bulk_in(mock, size, 1, Duration::from_secs(5), 8, &mut |_| true, &stop);
+        stopper.join().unwrap();
+
+        assert!(res.is_ok(), "expected clean stop, got: {res:?}");
+        assert!(t0.elapsed() < Duration::from_millis(500), "stop took too long: {:?}", t0.elapsed());
+        assert!(stats.lock().unwrap().cancelled);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_hardware_high_speed_sustained() {
+        let fw_dirs: Vec<PathBuf> = std::env::var("EDGEWISE_FW_DIR")
+            .ok()
+            .map(PathBuf::from)
+            .into_iter()
+            .collect();
+        let devs = scan(&fw_dirs);
+        assert!(!devs.is_empty(), "No FX2 board detected via nusb");
+        let mut drv = Fx2::new(&devs[0].id, fw_dirs).unwrap();
+        for rate in [16_000_000u64, 24_000_000u64] {
+            let stop = AtomicBool::new(false);
+            let target = (rate * 5) as usize; // 5 seconds
+            let mut total = 0usize;
+            let t0 = Instant::now();
+            drv.acquire(
+                rate,
+                &mut |chunk| {
+                    total += chunk.len();
+                    total < target
+                },
+                &stop,
+                &|msg| if !msg.is_empty() { eprintln!("[progress] {msg}"); },
+            )
+            .unwrap_or_else(|e| panic!("Sustained 5 s capture at {rate} Hz failed after {total} samples: {e}"));
+            eprintln!("Sustained {rate} Hz: {total} samples in {:?}", t0.elapsed());
+            assert!(total >= target);
+        }
     }
 }

@@ -25,12 +25,11 @@
 //! and runs only after the user has agreed to it; nothing is extracted
 //! automatically. The files are Saleae's and are never shipped with Edgewise.
 
-use super::{DeviceInfo, Driver};
-use nusb::transfer::{Control, ControlType, Queue, Recipient, RequestBuffer};
+use super::{usb_port_key, DeviceInfo, Driver};
+use nusb::transfer::{Buffer, Bulk, Completion, ControlOut, ControlType, In, Out, Recipient, TransferError};
+use nusb::{Endpoint, MaybeFuture};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 const VID_SALEAE: u16 = 0x21a9;
@@ -150,29 +149,24 @@ fn bitstream_spec(major_rev: u8) -> Result<BitstreamSpec, String> {
     }
 }
 
-/// Stable-ish physical port identity, matching `fx2lafw.rs`.
-fn port_key(d: &nusb::DeviceInfo) -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        d.location_id() as u64
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        d.bus_number() as u64
-    }
-}
-
 #[cfg(not(windows))]
 fn control_handle(dev: &nusb::Device) -> Result<nusb::Device, nusb::Error> {
     Ok(dev.clone())
 }
 #[cfg(windows)]
 fn control_handle(dev: &nusb::Device) -> Result<nusb::Interface, nusb::Error> {
-    dev.claim_interface(0)
+    dev.claim_interface(0).wait()
 }
 
-fn vendor() -> Control {
-    Control { control_type: ControlType::Vendor, recipient: Recipient::Device, request: 0, value: 0, index: 0 }
+fn vendor_out(request: u8, value: u16, data: &[u8]) -> ControlOut<'_> {
+    ControlOut {
+        control_type: ControlType::Vendor,
+        recipient: Recipient::Device,
+        request,
+        value,
+        index: 0,
+        data,
+    }
 }
 
 // ---- SimpleEncryption (Logic 8 LFSR stream cipher) ----
@@ -550,120 +544,87 @@ pub(crate) fn unpack_16bit_8ch(input: &[u8], out: &mut Vec<u8>) {
 
 // ---- USB transfer helpers ----
 
-struct ThreadWaker(std::thread::Thread);
-impl Wake for ThreadWaker {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-enum Next<T> {
-    Done(nusb::transfer::Completion<T>),
+enum Next {
+    Done(Completion),
     Stopped,
     TimedOut,
 }
 
-fn next_in_or_stop(
-    q: &mut Queue<RequestBuffer>,
-    stop: &AtomicBool,
-    timeout: Duration,
-) -> Next<Vec<u8>> {
-    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
+fn wait_in_or_stop(ep: &mut Endpoint<Bulk, In>, stop: &AtomicBool, timeout: Duration) -> Next {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Poll::Ready(c) = q.poll_next(&mut cx) {
-            return Next::Done(c);
-        }
         if stop.load(Ordering::Relaxed) {
             return Next::Stopped;
         }
-        if Instant::now() > deadline {
+        if ep.pending() == 0 {
             return Next::TimedOut;
         }
-        std::thread::park_timeout(Duration::from_millis(5));
-    }
-}
-
-fn next_out_or_stop(
-    q: &mut Queue<Vec<u8>>,
-    stop: &AtomicBool,
-    timeout: Duration,
-) -> Next<nusb::transfer::ResponseBuffer> {
-    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Poll::Ready(c) = q.poll_next(&mut cx) {
+        let now = Instant::now();
+        if now >= deadline {
+            return Next::TimedOut;
+        }
+        let wait = (deadline - now).min(Duration::from_millis(10));
+        if let Some(c) = ep.wait_next_complete(wait) {
             return Next::Done(c);
         }
-        if stop.load(Ordering::Relaxed) {
-            return Next::Stopped;
-        }
-        if Instant::now() > deadline {
-            return Next::TimedOut;
-        }
-        std::thread::park_timeout(Duration::from_millis(5));
-    }
-}
-
-fn bulk_out_blocking(iface: &nusb::Interface, ep: u8, data: Vec<u8>, timeout: Duration) -> Result<(), String> {
-    let mut q = iface.bulk_out_queue(ep);
-    q.submit(data);
-    let never = AtomicBool::new(false);
-    match next_out_or_stop(&mut q, &never, timeout) {
-        Next::Done(c) => c.status.map_err(|e| format!("USB bulk OUT 0x{ep:02x}: {e}")),
-        Next::TimedOut => {
-            q.cancel_all();
-            let _ = next_out_or_stop(&mut q, &never, Duration::from_millis(200));
-            Err(format!("USB bulk OUT 0x{ep:02x} timed out"))
-        }
-        Next::Stopped => Err("Cancelled".into()),
-    }
-}
-
-fn bulk_in_blocking(iface: &nusb::Interface, ep: u8, len: usize, timeout: Duration) -> Result<Vec<u8>, String> {
-    let mut q = iface.bulk_in_queue(ep);
-    // Request a multiple of USB 2.0 HS max packet size (512) to avoid babble/overrun.
-    let req = len.div_ceil(512).max(1) * 512;
-    q.submit(RequestBuffer::new(req));
-    let never = AtomicBool::new(false);
-    match next_in_or_stop(&mut q, &never, timeout) {
-        Next::Done(c) => {
-            c.status.map_err(|e| format!("USB bulk IN 0x{ep:02x}: {e}"))?;
-            if c.data.len() < len {
-                return Err(format!("Short reply on EP 0x{ep:02x}: got {} bytes, expected {len}", c.data.len()));
-            }
-            Ok(c.data[..len].to_vec())
-        }
-        Next::TimedOut => {
-            q.cancel_all();
-            let _ = next_in_or_stop(&mut q, &never, Duration::from_millis(200));
-            Err(format!("USB bulk IN 0x{ep:02x} timed out"))
-        }
-        Next::Stopped => Err("Cancelled".into()),
     }
 }
 
 // ---- Command session over EP1 OUT / EP1 IN ----
 
-struct Session<'a> {
-    iface: &'a nusb::Interface,
+struct Session {
+    ep_out: Endpoint<Bulk, Out>,
+    ep_in: Endpoint<Bulk, In>,
     seed: u32,
 }
 
-impl<'a> Session<'a> {
-    fn new(iface: &'a nusb::Interface) -> Self {
-        Self { iface, seed: INITIAL_SEED }
+impl Session {
+    fn new(iface: &nusb::Interface) -> Result<Self, String> {
+        let ep_out = iface
+            .endpoint::<Bulk, Out>(EP_CMD_OUT)
+            .map_err(|e| format!("Opening bulk OUT endpoint 0x{EP_CMD_OUT:02x}: {e}"))?;
+        let ep_in = iface
+            .endpoint::<Bulk, In>(EP_CMD_IN)
+            .map_err(|e| format!("Opening bulk IN endpoint 0x{EP_CMD_IN:02x}: {e}"))?;
+        Ok(Self { ep_out, ep_in, seed: INITIAL_SEED })
+    }
+
+    fn bulk_out(&mut self, data: Vec<u8>, timeout: Duration) -> Result<(), String> {
+        let c = self.ep_out.transfer_blocking(Buffer::from(data), timeout);
+        match c.status {
+            Ok(()) => Ok(()),
+            Err(TransferError::Cancelled) => Err(format!("USB bulk OUT 0x{EP_CMD_OUT:02x} timed out")),
+            Err(e) => Err(format!("USB bulk OUT 0x{EP_CMD_OUT:02x}: {e}")),
+        }
+    }
+
+    fn bulk_in(&mut self, len: usize, timeout: Duration) -> Result<Vec<u8>, String> {
+        // Request a multiple of endpoint max packet size (512 on USB 2.0 HS) for WinUSB RAW_IO.
+        let mps = self.ep_in.max_packet_size().max(512);
+        let req = len.div_ceil(mps).max(1) * mps;
+        let c = self.ep_in.transfer_blocking(Buffer::new(req), timeout);
+        match c.status {
+            Ok(()) => {
+                if c.buffer.len() < len {
+                    return Err(format!(
+                        "Short reply on EP 0x{EP_CMD_IN:02x}: got {} bytes, expected {len}",
+                        c.buffer.len()
+                    ));
+                }
+                Ok(c.buffer[..len].to_vec())
+            }
+            Err(TransferError::Cancelled) => Err(format!("USB bulk IN 0x{EP_CMD_IN:02x} timed out")),
+            Err(e) => Err(format!("USB bulk IN 0x{EP_CMD_IN:02x}: {e}")),
+        }
     }
 
     fn send_cmd(&mut self, data: &[u8], is_control: bool) -> Result<(), String> {
         let pkt = encrypt_command(data, &mut self.seed, is_control);
-        bulk_out_blocking(self.iface, EP_CMD_OUT, pkt, Duration::from_millis(1000))
+        self.bulk_out(pkt, Duration::from_millis(1000))
     }
 
     fn recv_reply(&mut self, len: usize) -> Result<Vec<u8>, String> {
-        let mut buf = bulk_in_blocking(self.iface, EP_CMD_IN, len, Duration::from_millis(1000))?;
+        let mut buf = self.bulk_in(len, Duration::from_millis(1000))?;
         decrypt_response(&mut buf, &mut self.seed);
         Ok(buf)
     }
@@ -673,7 +634,7 @@ impl<'a> Session<'a> {
         for attempt in 0..3 {
             let new_seed = INITIAL_SEED.wrapping_add(attempt * 0x10203);
             let pkt = build_reseed_packet(new_seed).to_vec();
-            bulk_out_blocking(self.iface, EP_CMD_OUT, pkt, Duration::from_millis(500))?;
+            self.bulk_out(pkt, Duration::from_millis(500))?;
             self.seed = new_seed;
             self.send_cmd(&[CMD_PING, 0x55], false)?;
             match self.recv_reply(1) {
@@ -820,7 +781,7 @@ fn endpoint_count(dev: &nusb::Device) -> usize {
 }
 
 pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
-    let Ok(list) = nusb::list_devices() else { return vec![] };
+    let Ok(list) = nusb::list_devices().wait() else { return vec![] };
     list.filter_map(|d| {
         if d.vendor_id() != VID_SALEAE || d.product_id() != PID_LOGIC_8 {
             return None;
@@ -832,7 +793,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
             (Some("firmware not imported yet".to_string()), Some(LOGIC8_FX2_CACHE.to_string()))
         };
         Some(DeviceInfo {
-            id: format!("saleae:{:04x}:{:04x}:{:x}", d.vendor_id(), d.product_id(), port_key(&d)),
+            id: format!("saleae:{:04x}:{:04x}:{:x}", d.vendor_id(), d.product_id(), usb_port_key(&d)),
             name: "Saleae Logic 8".into(),
             driver: "saleae".into(),
             channels: 8,
@@ -870,8 +831,9 @@ impl Saleae {
 
     fn find(&self) -> Option<nusb::DeviceInfo> {
         nusb::list_devices()
+            .wait()
             .ok()?
-            .find(|d| d.vendor_id() == self.vid && d.product_id() == self.pid && port_key(d) == self.port)
+            .find(|d| d.vendor_id() == self.vid && d.product_id() == self.pid && usb_port_key(d) == self.port)
     }
 
     fn upload_fx2_firmware(&self, dev: &nusb::Device) -> Result<(), String> {
@@ -880,7 +842,8 @@ impl Saleae {
         let t = Duration::from_millis(1000);
         let h = control_handle(dev).map_err(|e| format!("Claiming interface for FX2 upload: {e}"))?;
         let write = |addr: u16, data: &[u8]| {
-            h.control_out_blocking(Control { request: 0xa0, value: addr, ..vendor() }, data, t)
+            h.control_out(vendor_out(0xa0, addr, data), t)
+                .wait()
                 .map_err(|e| format!("FX2 firmware upload failed at 0x{addr:04x}: {e}"))
         };
         write(CPUCS, &[1])?;
@@ -895,7 +858,7 @@ impl Saleae {
 
     fn open_with_fx2_firmware(&self, progress: &dyn Fn(&str)) -> Result<nusb::Device, String> {
         let info = self.find().ok_or("Saleae Logic 8 not connected")?;
-        let dev = info.open().map_err(|e| format_open_error("Opening Saleae Logic 8", e))?;
+        let dev = info.open().wait().map_err(|e| format_open_error("Opening Saleae Logic 8", e))?;
         if endpoint_count(&dev) >= 4 {
             return Ok(dev);
         }
@@ -906,7 +869,7 @@ impl Saleae {
         let deadline = Instant::now() + Duration::from_secs(6);
         while Instant::now() < deadline {
             if let Some(info) = self.find() {
-                if let Ok(dev) = info.open() {
+                if let Ok(dev) = info.open().wait() {
                     if endpoint_count(&dev) >= 4 {
                         std::thread::sleep(Duration::from_millis(100));
                         return Ok(dev);
@@ -923,21 +886,25 @@ impl Saleae {
         let mut attempts = 0u32;
         loop {
             attempts += 1;
-            let err = match dev.claim_interface(0) {
+            let err = match dev.claim_interface(0).wait() {
                 Ok(iface) => return Ok(iface),
                 Err(e) => e,
             };
             // On macOS/Linux, exclusive ownership by Saleae Logic 2 returns busy/access denied.
             let err_s = err.to_string().to_ascii_lowercase();
-            if err_s.contains("exclusive") || err_s.contains("busy") || err_s.contains("in use") {
+            if err.kind() == nusb::ErrorKind::Busy
+                || err_s.contains("exclusive")
+                || err_s.contains("busy")
+                || err_s.contains("in use")
+            {
                 return Err(
                     "Saleae Logic 8 is in use by another app. Close Saleae Logic 2 and try again.".into(),
                 );
             }
-            let set = dev.set_configuration(1);
+            let set = dev.set_configuration(1).wait();
             if set.is_ok() {
                 std::thread::sleep(Duration::from_millis(100));
-                if let Ok(iface) = dev.claim_interface(0) {
+                if let Ok(iface) = dev.claim_interface(0).wait() {
                     return Ok(iface);
                 }
             }
@@ -950,7 +917,7 @@ impl Saleae {
             drop(dev);
             std::thread::sleep(Duration::from_millis(200));
             let info = self.find().ok_or("Saleae Logic 8 disconnected while claiming interface")?;
-            dev = info.open().map_err(|e| format_open_error("Reopening Saleae Logic 8", e))?;
+            dev = info.open().wait().map_err(|e| format_open_error("Reopening Saleae Logic 8", e))?;
         }
     }
 }
@@ -958,7 +925,12 @@ impl Saleae {
 fn format_open_error(ctx: &str, err: nusb::Error) -> String {
     let s = err.to_string();
     let low = s.to_ascii_lowercase();
-    if low.contains("exclusive") || low.contains("busy") || low.contains("access") || low.contains("in use") {
+    if matches!(err.kind(), nusb::ErrorKind::Busy | nusb::ErrorKind::PermissionDenied)
+        || low.contains("exclusive")
+        || low.contains("busy")
+        || low.contains("access")
+        || low.contains("in use")
+    {
         format!("{ctx}: device is held by another app (close Saleae Logic 2 and try again): {s}")
     } else {
         format!("{ctx}: {s}")
@@ -984,7 +956,7 @@ impl Driver for Saleae {
         let dev = self.open_with_fx2_firmware(progress)?;
         let iface = self.claim(dev)?;
 
-        let mut sess = Session::new(&iface);
+        let mut sess = Session::new(&iface)?;
         sess.reseed_and_ping()?;
 
         let hw_rev = sess.read_hw_revision()?;
@@ -1016,10 +988,15 @@ impl Driver for Saleae {
         sess.send_cmd(&[CMD_STOP_STREAM], false)?;
 
         const INFLIGHT: usize = 32;
-        let mut q = iface.bulk_in_queue(EP_DATA_IN);
+        let mut ep_data = iface
+            .endpoint::<Bulk, In>(EP_DATA_IN)
+            .map_err(|e| format!("Opening bulk IN endpoint 0x{EP_DATA_IN:02x}: {e}"))?;
+        let align = ep_data.max_packet_size().max(512);
+        let req_size = size.div_ceil(align) * align;
         for _ in 0..INFLIGHT {
-            q.submit(RequestBuffer::new(size));
+            ep_data.submit(Buffer::new(req_size));
         }
+        let mut spare = Buffer::new(req_size);
 
         // Start FX2 streaming, then enable FPGA capture.
         sess.send_cmd(&[CMD_START_READ], false)?;
@@ -1031,62 +1008,68 @@ impl Driver for Saleae {
         let mut error: Option<String> = None;
         let mut result = Ok(());
         let mut carry = Vec::<u8>::with_capacity(16);
-        let mut aligned = Vec::<u8>::with_capacity(size + 16);
-        let mut unpacked = Vec::<u8>::with_capacity(size + 16);
+        let mut aligned = Vec::<u8>::with_capacity(req_size + 16);
+        let mut unpacked = Vec::<u8>::with_capacity(req_size + 16);
 
         loop {
-            match next_in_or_stop(&mut q, stop, stall) {
+            match wait_in_or_stop(&mut ep_data, stop, stall) {
                 Next::Stopped => break,
                 Next::TimedOut => {
                     let why = error.take().map(|e| format!(" ({e})")).unwrap_or_default();
                     result = Err(super::stall_message(received, &why));
                     break;
                 }
-                Next::Done(c) => {
-                    match c.status {
-                        Err(nusb::transfer::TransferError::Disconnected) => {
-                            result = Err("Saleae Logic 8 disconnected".into());
-                            break;
-                        }
-                        Err(e) => error = Some(format!("USB {e}")),
-                        Ok(()) => {
-                            if !c.data.is_empty() {
-                                let src: &[u8] = if carry.is_empty() && c.data.len() % 16 == 0 {
-                                    &c.data
-                                } else {
-                                    aligned.clear();
-                                    aligned.extend_from_slice(&carry);
-                                    aligned.extend_from_slice(&c.data);
-                                    carry.clear();
-                                    let rem = aligned.len() % 16;
-                                    if rem != 0 {
-                                        carry.extend_from_slice(&aligned[aligned.len() - rem..]);
-                                        aligned.truncate(aligned.len() - rem);
-                                    }
-                                    &aligned
-                                };
-                                if !src.is_empty() {
-                                    unpack_16bit_8ch(src, &mut unpacked);
-                                    received += unpacked.len() as u64;
-                                    if !sink(&unpacked) {
-                                        break;
-                                    }
+                Next::Done(mut c) => match c.status {
+                    Err(TransferError::Disconnected) => {
+                        result = Err("Saleae Logic 8 disconnected".into());
+                        break;
+                    }
+                    Err(e) => {
+                        error = Some(format!("USB {e}"));
+                        c.buffer.clear();
+                        ep_data.submit(c.buffer);
+                    }
+                    Ok(()) => {
+                        // Re-submit the spare buffer immediately before unpacking
+                        // and feeding downstream so the USB queue stays full.
+                        let mut next = std::mem::replace(&mut spare, c.buffer);
+                        next.clear();
+                        ep_data.submit(next);
+                        if !spare.is_empty() {
+                            let src: &[u8] = if carry.is_empty() && spare.len() % 16 == 0 {
+                                &spare
+                            } else {
+                                aligned.clear();
+                                aligned.extend_from_slice(&carry);
+                                aligned.extend_from_slice(&spare);
+                                carry.clear();
+                                let rem = aligned.len() % 16;
+                                if rem != 0 {
+                                    carry.extend_from_slice(&aligned[aligned.len() - rem..]);
+                                    aligned.truncate(aligned.len() - rem);
+                                }
+                                &aligned
+                            };
+                            if !src.is_empty() {
+                                unpack_16bit_8ch(src, &mut unpacked);
+                                received += unpacked.len() as u64;
+                                if !sink(&unpacked) {
+                                    break;
                                 }
                             }
                         }
                     }
-                    q.submit(RequestBuffer::reuse(c.data, size));
-                }
+                },
             }
         }
 
         // Stop FPGA and FX2 streaming cleanly before draining in-flight URBs.
         let _ = sess.write_reg(0x00, 0x00);
         let _ = sess.send_cmd(&[CMD_STOP_STREAM], false);
-        q.cancel_all();
+        ep_data.cancel_all();
         let never = AtomicBool::new(false);
-        while q.pending() > 0 {
-            if !matches!(next_in_or_stop(&mut q, &never, Duration::from_millis(500)), Next::Done(_)) {
+        while ep_data.pending() > 0 {
+            if !matches!(wait_in_or_stop(&mut ep_data, &never, Duration::from_millis(500)), Next::Done(_)) {
                 break;
             }
         }

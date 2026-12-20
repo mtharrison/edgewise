@@ -44,6 +44,41 @@ pub(crate) fn stall_message(samples: u64, why: &str) -> String {
     )
 }
 
+/// Deterministic FNV-1a 64-bit hash of USB bus identifier and physical port chain.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn port_key_from_parts(bus_id: &str, port_chain: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bus_id.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h ^= 0xff;
+    h = h.wrapping_mul(0x0100_0000_01b3);
+    for &p in port_chain {
+        h ^= p as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Stable-ish physical USB port identity, unchanged across device re-enumeration.
+pub(crate) fn usb_port_key(d: &nusb::DeviceInfo) -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        d.location_id() as u64
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let bus = d.bus_id();
+        let chain = d.port_chain();
+        #[cfg(target_os = "windows")]
+        if bus.is_empty() && chain.is_empty() {
+            return d.port_number() as u64;
+        }
+        port_key_from_parts(bus, chain)
+    }
+}
+
 /// Native USB boards (FX2, Saleae), then devices from the last sigrok scan, then Demo.
 pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceInfo> {
     let mut v = fx2lafw::scan(fw_dirs);
