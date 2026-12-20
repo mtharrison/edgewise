@@ -8,6 +8,9 @@ export interface ViewRange {
 /** Fraction of the plot width a framed range spans; the rest is split as margins. */
 export const FRAME_SPAN = 0.9
 
+/** Fraction of the plot width panned per full-page keyboard step. */
+export const PAGE_STEP_FRACTION = 0.85
+
 /** Empty time, in seconds, the view may show before the capture start and after its end. */
 export const VIEW_MARGIN_S = 0.01
 
@@ -24,11 +27,30 @@ export function clampViewTo(start: number, spp: number, samples: number, plotWid
   return { start, spp }
 }
 
-/** View that centres [start, end] and spans FRAME_SPAN of the plot width (before clamping). */
-export function frameRange(start: number, end: number, plotWidth: number): ViewRange {
-  const spp = Math.max(end - start, 0) / (plotWidth * FRAME_SPAN)
+/** View that centres [start, end] and spans `spanFraction` of the plot width (before clamping). */
+export function frameRange(start: number, end: number, plotWidth: number, spanFraction = FRAME_SPAN): ViewRange {
+  const lo = Math.min(start, end)
+  const hi = Math.max(start, end)
+  const spp = Math.max(hi - lo, 0) / (plotWidth * spanFraction)
   const clamped = Math.max(spp, 1 / 64)
-  return { start: (start + end) / 2 - (plotWidth / 2) * clamped, spp: clamped }
+  return { start: (lo + hi) / 2 - (plotWidth / 2) * clamped, spp: clamped }
+}
+
+/** View that frames [start, end] across the exact plot width (100%, before clamping). */
+export function frameExactRange(start: number, end: number, plotWidth: number): ViewRange {
+  return frameRange(start, end, plotWidth, 1)
+}
+
+/** Pans by one full page (PAGE_STEP_FRACTION of the viewport width), clamped to view limits. */
+export function pagePan(
+  view: ViewRange,
+  direction: -1 | 1,
+  samples: number,
+  plotWidth: number,
+  samplerate: number
+): ViewRange {
+  const deltaSamples = direction * plotWidth * PAGE_STEP_FRACTION * view.spp
+  return clampViewTo(view.start + deltaSamples, view.spp, samples, plotWidth, samplerate)
 }
 
 /** The annotation (or merged block) covering `sample`, within `tolerance` samples; the nearest wins. */

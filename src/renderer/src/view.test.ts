@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { annotationAt, clampViewTo, frameRange, viewPath } from './view'
+import { annotationAt, clampViewTo, frameExactRange, frameRange, PAGE_STEP_FRACTION, pagePan, viewPath } from './view'
 
 describe('clampViewTo', () => {
   // 100 ms at 100 kHz: the 10 ms margin is 1000 samples.
@@ -52,6 +52,51 @@ describe('frameRange', () => {
     const v = frameRange(500, 501, 800)
     expect(v.spp).toBe(1 / 64)
     expect(v.start + 400 * v.spp).toBeCloseTo(500.5)
+  })
+})
+
+describe('frameExactRange', () => {
+  it('frames the exact span across 100% of the plot width', () => {
+    const v = frameExactRange(1000, 2000, 800)
+    expect(v.start).toBeCloseTo(1000)
+    expect(v.start + 800 * v.spp).toBeCloseTo(2000)
+  })
+
+  it('normalizes reversed start > end spans', () => {
+    const v = frameExactRange(2500, 1500, 500)
+    expect(v.start).toBeCloseTo(1500)
+    expect(v.start + 500 * v.spp).toBeCloseTo(2500)
+  })
+
+  it('clamps tiny spans at 64 px per sample while staying centred', () => {
+    const v = frameExactRange(500, 501, 800)
+    expect(v.spp).toBe(1 / 64)
+    expect(v.start + 400 * v.spp).toBeCloseTo(500.5)
+  })
+})
+
+describe('pagePan', () => {
+  // 100 ms at 100 kHz: 10_000 samples, 10 ms margin = 1000 samples each side.
+  const n = 10_000
+  const rate = 100_000
+
+  it('steps forward and backward by ~85% of viewport width', () => {
+    const startView = { start: 2000, spp: 1 } // visible = 1000 samples
+    const next = pagePan(startView, 1, n, 1000, rate)
+    expect(next.spp).toBe(1)
+    expect(next.start).toBeCloseTo(2000 + 1000 * PAGE_STEP_FRACTION)
+
+    const prev = pagePan(next, -1, n, 1000, rate)
+    expect(prev.start).toBeCloseTo(2000)
+  })
+
+  it('clamps at 10 ms before start and 10 ms after end', () => {
+    const nearStart = { start: -500, spp: 1 }
+    expect(pagePan(nearStart, -1, n, 1000, rate).start).toBe(-1000)
+
+    const nearEnd = { start: 9600, spp: 1 }
+    const clampedEnd = pagePan(nearEnd, 1, n, 1000, rate)
+    expect(clampedEnd.start + clampedEnd.spp * 1000).toBe(n + 1000)
   })
 })
 

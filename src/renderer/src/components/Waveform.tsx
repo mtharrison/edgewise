@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, Zap } from 'lucide-react'
 import { bridge, engine } from '../api'
-import { cycleTrigger, frameSpan, panBy, reorderChannels, showAllChannels, updateChannel, zoomAt } from '../actions'
-import { annKey, drawFrame, type Burst, type Frame, type Highlight } from '../draw'
+import { cycleTrigger, frameSpan, panBy, reorderChannels, showAllChannels, updateChannel, zoomAt, zoomToSpan } from '../actions'
+import { annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
 import { fmtFreq, fmtTime } from '../format'
 import { CH_H, layoutRows, RULER_H, type Row } from '../layout'
 import { get, PALETTE, set, useStore } from '../store'
@@ -78,6 +78,8 @@ export function Waveform() {
   const burstRef = useRef<Burst | null>(null)
   const [burst, setBurst] = useState<Burst | null>(null)
   const burstReq = useRef({ busy: false, again: false })
+  const marqueeRef = useRef<Marquee | null>(null)
+  const [marquee, setMarquee] = useState<Marquee | null>(null)
 
   // ---- drawing: coalesced to one frame, one engine round-trip in flight ----
   const draw = useRef({ pending: false, busy: false, again: false })
@@ -222,6 +224,7 @@ export function Waveform() {
         hoverChannel: st.hover?.channel ?? null,
         highlight: hl,
         burst: burstRef.current,
+        marquee: marqueeRef.current,
         ghostWave: refActive ? c.ghostWave : null,
         ghostBounds,
         diffSpans: refActive && diff.report ? diff.report.divergenceSpans : null,
@@ -372,28 +375,45 @@ export function Waveform() {
   }
 
   // Pressing or releasing the modifier updates the highlight without moving the pointer.
+  // Escape while dragging a marquee cancels it without clearing markers.
   useEffect(() => {
+    const cancelMarquee = () => {
+      if (drag.current?.kind !== 'marquee' && !marqueeRef.current) return false
+      drag.current = null
+      marqueeRef.current = null
+      setMarquee(null)
+      requestDraw()
+      return true
+    }
     const onKey = (e: KeyboardEvent) => {
+      if (e.type === 'keydown' && e.key === 'Escape' && cancelMarquee()) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        return
+      }
       if (e.key !== MOD_KEY) return
       modRef.current = e.type === 'keydown'
       requestDraw()
     }
     const onBlur = () => {
       modRef.current = false
+      cancelMarquee()
       requestDraw()
     }
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     window.addEventListener('keyup', onKey)
     window.addEventListener('blur', onBlur)
     return () => {
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('keyup', onKey)
       window.removeEventListener('blur', onBlur)
     }
   }, [requestDraw])
 
   // ---- pointer interaction ----
-  const drag = useRef<{ kind: 'pan' | 'marker'; marker?: 'a' | 'b'; x0: number; last: number; moved: boolean } | null>(null)
+  const drag = useRef<{ kind: 'pan' | 'marker' | 'marquee'; marker?: 'a' | 'b'; x0: number; last: number; moved: boolean } | null>(
+    null
+  )
 
   const local = (e: { clientX: number; clientY: number }) => {
     const r = plotRef.current!.getBoundingClientRect()
@@ -401,23 +421,39 @@ export function Waveform() {
   }
 
   const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 && e.button !== 2) return
     const { x, y } = local(e)
-    const { view, markers } = get()
+    const { view, markers, status } = get()
     pointer.current = { x, y }
     modRef.current = isMod(e)
     const row = y >= RULER_H ? rowAt(y) : undefined
-    if (modRef.current && row?.kind === 'decoder') {
+    if (e.button === 0 && modRef.current && row?.kind === 'decoder') {
       // Modified click frames the annotation; it never pans or selects a table row.
       const hit = hitTest()
       if (hit) frameSpan(hit.start, hit.end)
       return
     }
-    if (modRef.current && row?.kind === 'channel') {
+    if (e.button === 0 && modRef.current && row?.kind === 'channel') {
       // Modified click frames the burst, queried fresh at the click; it never pans.
       const t = burstTarget()
       if (t) findBurst(t).then((b) => b && frameSpan(b.start, b.end))
       return
     }
+    const isMarquee = y >= RULER_H && status.samples > 0 && (e.button === 2 || (e.button === 0 && e.shiftKey))
+    if (isMarquee) {
+      e.preventDefault()
+      ;(e.target as Element).setPointerCapture(e.pointerId)
+      if (get().hover || get().measurement) set({ hover: null, measurement: null })
+      const cx = Math.min(Math.max(x, 0), size.current.w)
+      const startSample = view.start + cx * view.spp
+      const next: Marquee = { startSample, endSample: startSample }
+      marqueeRef.current = next
+      setMarquee(next)
+      drag.current = { kind: 'marquee', x0: cx, last: cx, moved: false }
+      requestDraw()
+      return
+    }
+    if (e.button !== 0) return
     ;(e.target as Element).setPointerCapture(e.pointerId)
     if (y < RULER_H) {
       const near = (s: number | null) => s !== null && Math.abs((s - view.start) / view.spp - x) < 8
@@ -441,6 +477,19 @@ export function Waveform() {
     modRef.current = isMod(e)
     const dr = drag.current
     if (dr) {
+      if (dr.kind === 'marquee') {
+        const cx = Math.min(Math.max(x, 0), size.current.w)
+        if (Math.abs(cx - dr.x0) >= 4) dr.moved = true
+        const cur = marqueeRef.current
+        if (cur) {
+          const next: Marquee = { startSample: cur.startSample, endSample: view.start + cx * view.spp }
+          marqueeRef.current = next
+          setMarquee(next)
+          requestDraw()
+        }
+        dr.last = cx
+        return
+      }
       if (Math.abs(x - dr.x0) > 3) dr.moved = true
       if (dr.kind === 'pan') panBy(dr.last - x)
       else {
@@ -462,6 +511,16 @@ export function Waveform() {
   const onPointerUp = async (e: React.PointerEvent) => {
     const dr = drag.current
     drag.current = null
+    if (dr?.kind === 'marquee') {
+      const m = marqueeRef.current
+      marqueeRef.current = null
+      setMarquee(null)
+      requestDraw()
+      if (dr.moved && m && Math.abs(m.endSample - m.startSample) > 0) {
+        zoomToSpan(m.startSample, m.endSample)
+      }
+      return
+    }
     if (!dr || dr.moved || dr.kind !== 'pan') return
     // Click on an annotation row focuses the data table.
     const { x, y } = local(e)
@@ -470,6 +529,16 @@ export function Waveform() {
       const sample = get().view.start + x * get().view.spp
       const index = await engine.annotationIndex(row.dec.id, row.row, sample)
       set({ table: { ...get().table, decoder: row.dec.id, row: row.row, focus: index, mode: 'table', query: '', classFilter: 'all' } })
+    }
+  }
+
+  const onPointerCancel = () => {
+    const dr = drag.current
+    drag.current = null
+    if (dr?.kind === 'marquee' || marqueeRef.current) {
+      marqueeRef.current = null
+      setMarquee(null)
+      requestDraw()
     }
   }
 
@@ -555,6 +624,8 @@ export function Waveform() {
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
+        onContextMenu={(e) => e.preventDefault()}
         onPointerLeave={() => {
           pointer.current = null
           if (!drag.current) set({ hover: null, measurement: null })
@@ -562,9 +633,10 @@ export function Waveform() {
         }}
         onDoubleClick={(e) => local(e).y < RULER_H && set({ markers: { a: null, b: null } })}
         onWheel={onWheel}
-        style={highlight || burst ? { cursor: 'pointer' } : undefined}
+        style={marquee ? { cursor: 'zoom-in' } : highlight || burst ? { cursor: 'pointer' } : undefined}
       >
         <canvas ref={canvasRef} />
+        <MarqueeHud marquee={marquee} />
         <HoverTip />
         <EmptyState />
       </div>
@@ -661,6 +733,26 @@ function ChannelLabel({
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+function MarqueeHud({ marquee }: { marquee: Marquee | null }) {
+  const view = useStore((s) => s.view)
+  const plotWidth = useStore((s) => s.plotWidth)
+  const rate = useStore((s) => s.status.samplerate)
+  if (!marquee || rate <= 0) return null
+  const lo = Math.min(marquee.startSample, marquee.endSample)
+  const hi = Math.max(marquee.startSample, marquee.endSample)
+  const x0 = Math.max(0, Math.min(plotWidth, (lo - view.start) / view.spp))
+  const x1 = Math.max(0, Math.min(plotWidth, (hi - view.start) / view.spp))
+  if (x1 - x0 < 4) return null
+  const dt = (hi - lo) / rate
+  const midX = Math.min(Math.max((x0 + x1) / 2, 92), Math.max(92, plotWidth - 92))
+  return (
+    <div className="marquee-hud" style={{ left: midX, top: RULER_H + 8 }}>
+      <span className="marquee-dt">Δt {fmtTime(dt, 4)}</span>
+      {dt > 0 && <span className="marquee-freq">{fmtFreq(1 / dt, 4)}</span>}
     </div>
   )
 }

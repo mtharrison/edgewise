@@ -580,6 +580,34 @@ input[type='checkbox'] {
   width: 48px;
 }
 
+.marquee-hud {
+  position: absolute;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: rgba(15, 17, 24, 0.94);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(34, 211, 238, 0.55);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font: 11.5px var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.marquee-dt {
+  color: var(--accent-2);
+  font-weight: 600;
+}
+
+.marquee-freq {
+  color: var(--text-2);
+}
+
 .empty {
   position: absolute;
   inset: 32px 0 0 0;

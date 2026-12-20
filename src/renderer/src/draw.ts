@@ -44,6 +44,12 @@ export interface Burst {
   end: number
 }
 
+/** Active box/marquee zoom selection dragged on the waveform canvas. */
+export interface Marquee {
+  startSample: number
+  endSample: number
+}
+
 export interface DiffSpanOverlay {
   channel: number
   startS: number
@@ -69,6 +75,7 @@ export interface Frame {
   hoverChannel: number | null
   highlight: Highlight | null
   burst: Burst | null
+  marquee?: Marquee | null
   ghostWave?: Uint16Array | null
   ghostBounds?: { startSample: number; endSample: number } | null
   diffSpans?: DiffSpanOverlay[] | null
@@ -211,6 +218,30 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   if (f.markers.b !== null) vline(f.markers.b, THEME.markerB)
   if (f.hover) vline(f.hover.sample, THEME.cursor, [2, 3])
 
+  if (f.marquee) {
+    const mx0 = Math.max(0, Math.min(w, x(Math.min(f.marquee.startSample, f.marquee.endSample))))
+    const mx1 = Math.max(0, Math.min(w, x(Math.max(f.marquee.startSample, f.marquee.endSample))))
+    const mw = mx1 - mx0
+    if (mw >= 1) {
+      ctx.fillStyle = 'rgba(34,211,238,0.13)'
+      ctx.fillRect(mx0, RULER_H, mw, h - RULER_H)
+      ctx.fillStyle = 'rgba(34,211,238,0.55)'
+      ctx.fillRect(mx0, RULER_H, mw, 2)
+      ctx.strokeStyle = THEME.markerA
+      ctx.lineWidth = 1.5
+      ctx.setLineDash([4, 3])
+      ctx.beginPath()
+      const lx = Math.round(mx0) + 0.5
+      const rx = Math.round(mx1) + 0.5
+      ctx.moveTo(lx, RULER_H)
+      ctx.lineTo(lx, h)
+      ctx.moveTo(rx, RULER_H)
+      ctx.lineTo(rx, h)
+      ctx.stroke()
+      ctx.setLineDash([])
+    }
+  }
+
   drawRuler(ctx, w, ticks, step, tx, f, x)
 }
 
@@ -225,6 +256,16 @@ function drawRuler(
 ) {
   ctx.fillStyle = THEME.ruler
   ctx.fillRect(0, 0, w, RULER_H)
+  if (f.marquee) {
+    const mx0 = Math.max(0, Math.min(w, x(Math.min(f.marquee.startSample, f.marquee.endSample))))
+    const mx1 = Math.max(0, Math.min(w, x(Math.max(f.marquee.startSample, f.marquee.endSample))))
+    if (mx1 - mx0 >= 1) {
+      ctx.fillStyle = 'rgba(34,211,238,0.22)'
+      ctx.fillRect(mx0, 0, mx1 - mx0, RULER_H)
+      ctx.fillStyle = THEME.markerA
+      ctx.fillRect(mx0, RULER_H - 2, mx1 - mx0, 2)
+    }
+  }
   ctx.fillStyle = THEME.border
   ctx.fillRect(0, RULER_H - 1, w, 1)
   ctx.font = THEME.font

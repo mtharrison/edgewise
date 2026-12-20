@@ -10,8 +10,10 @@ import {
   DECODER_NAMES,
   exportDecoded,
   fit,
+  jumpToTrigger,
   loadReferenceFile,
   openFile,
+  pageBy,
   pinReference,
   resetSettings,
   runAutoDetect,
@@ -23,6 +25,7 @@ import {
   showAllChannels,
   suggestContractsFromDecoders,
   suggestPipelinesFromContext,
+  toast,
   toggleCapture
 } from '../actions'
 import { get, set, useStore } from '../store'
@@ -164,6 +167,24 @@ export function CommandPalette() {
       { id: 'open-file', category: 'File', title: 'Open Capture (.sr or .vcd)…', hint: '⌘O', run: () => openFile() },
       { id: 'capture-toggle', category: 'Capture', title: 'Start / Stop Capture', hint: 'Space', run: () => toggleCapture() },
       { id: 'fit', category: 'View', title: 'Zoom to Fit Capture', hint: 'F', run: () => { set({ follow: false }); fit() } },
+      { id: 'page-left', category: 'View', title: 'Page Left (Previous Viewport)', hint: 'PgUp / ⇧←', run: () => pageBy(-1) },
+      { id: 'page-right', category: 'View', title: 'Page Right (Next Viewport)', hint: 'PgDn / ⇧→', run: () => pageBy(1) },
+      {
+        id: 'jump-trigger',
+        category: 'View',
+        title: 'Center on Trigger Point',
+        hint: 'T',
+        run: () => {
+          if (!jumpToTrigger()) toast('No trigger in current capture')
+        }
+      },
+      {
+        id: 'marquee-zoom',
+        category: 'View',
+        title: 'Box / Marquee Zoom (Drag on Waveform)',
+        hint: '⇧Drag / Right-Drag',
+        run: () => toast('Drag on the waveform with Shift or Right-Click to zoom to a span')
+      },
       { id: 'show-all-ch', category: 'Channels', title: 'Show All Hidden Channels', run: () => showAllChannels() },
       { id: 'clear-markers', category: 'Timing', title: 'Clear Markers A & B', hint: 'Esc', run: () => set({ markers: { a: null, b: null } }) },
       { id: 'clear-cap', category: 'Capture', title: 'Clear Capture…', run: () => clearCapture() },

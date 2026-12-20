@@ -40,6 +40,23 @@ The user SHALL be able to zoom around the pointer with the scroll wheel or track
 - **WHEN** the user presses `F` after zooming out fully
 - **THEN** the whole capture fills the plot width with no empty time either side
 
+### Requirement: Marquee zoom and keyboard paging
+Dragging on the waveform canvas with Shift held or with the right mouse button SHALL display a translucent selection overlay with a live `Δt` readout, and releasing SHALL smoothly glide the view to frame that exact span within the normal zoom and pan limits while turning follow mode off. Pressing Escape while dragging SHALL cancel the marquee without zooming or clearing markers. Plain left-drag panning SHALL remain unchanged.
+
+Keyboard navigation SHALL support full-page stepping (`PageUp`/`Shift+ArrowLeft` to pan left and `PageDown`/`Shift+ArrowRight` to pan right by ~85% of the viewport width, clamped to the view limits) and `T` to glide the view to center on the trigger point when present. All new shortcuts SHALL be listed in the Command Palette and SHALL respect input focus guards.
+
+#### Scenario: Drag-select marquee zoom
+- **WHEN** the user Shift-drags or right-drags across a 10 ms span on the waveform canvas and releases
+- **THEN** a selection overlay with live `Δt` readout is shown during the drag, and releasing smoothly zooms so the plot frames that exact 10 ms span with follow mode off
+
+#### Scenario: Full-page keyboard stepping
+- **WHEN** the user presses `PageDown` or `Shift+ArrowRight` while zoomed in
+- **THEN** the view pans right by ~85% of the viewport width and stops at 10 ms past the capture end
+
+#### Scenario: Jump to trigger
+- **WHEN** a capture has a trigger point and the user presses `T` after panning away
+- **THEN** the view glides to center on the trigger point
+
 ### Requirement: Follow mode
 The view SHALL fit the whole capture automatically after each status update while follow mode is on. Starting a capture or opening a file SHALL turn follow mode on; any manual zoom, pan, the `F` key, or navigation from the overview, edges or table SHALL turn it off.
 
