@@ -1,8 +1,9 @@
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  ELEVATED_PS_SCRIPT,
   isMissingWinusbErrorMessage,
   parseAnalyzerDeviceId,
   resolveWinusbHelperPath,
@@ -103,5 +104,36 @@ describe('runElevatedWinusbInstall', () => {
       exec
     })
     expect(res.status).toBe('cancelled')
+  })
+
+  it('quotes statusFilePath containing spaces for Windows PowerShell 5.1 Start-Process', async () => {
+    const spacedDir = join(tmpdir(), `edgewise winusb space ${process.pid}`)
+    mkdirSync(spacedDir, { recursive: true })
+    const statusPath = join(spacedDir, 'status report.json')
+    try {
+      const exec = vi.fn(async (_file, args, env) => {
+        const script = args[args.length - 1]
+        expect(script).toBe(ELEVATED_PS_SCRIPT)
+        expect(script).toContain("$statusArg = '\"' + ($env:EDGEWISE_WINUSB_STATUS -replace '\"', '\\\"') + '\"'")
+        expect(script).toContain("'--status-file', $statusArg")
+        expect(env.EDGEWISE_WINUSB_STATUS).toBe(statusPath)
+        writeFileSync(
+          statusPath,
+          JSON.stringify({ status: 'installed', message: 'Installed WinUSB driver for Saleae Logic (FX2 clone).' })
+        )
+        return { code: 0, stderr: '' }
+      })
+
+      const res = await runElevatedWinusbInstall('fx2:0925:3881:1', {
+        platform: 'win32',
+        helperPath: 'C:\\Program Files\\Edgewise\\resources\\native\\edgewise-winusb.exe',
+        helperExists: () => true,
+        statusFilePath: statusPath,
+        exec
+      })
+      expect(res.status).toBe('installed')
+    } finally {
+      rmSync(spacedDir, { recursive: true, force: true })
+    }
   })
 })

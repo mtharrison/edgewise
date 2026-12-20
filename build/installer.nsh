@@ -2,12 +2,16 @@
 ; Adds an opt-in checkbox page to install Windows WinUSB drivers (via libwdi)
 ; strictly for Edgewise's supported logic analyzer VID:PIDs (FX2 & Saleae Logic 8).
 
+!ifndef BUILD_UNINSTALLER
 Var WinUsbPage
 Var WinUsbCheckbox
 Var InstallWinUsbDrivers
+!endif
 
 !macro customInit
-  StrCpy $InstallWinUsbDrivers "0"
+  !ifndef BUILD_UNINSTALLER
+    StrCpy $InstallWinUsbDrivers "0"
+  !endif
 !macroend
 
 !macro customPageAfterChangeDir
@@ -49,16 +53,18 @@ Var InstallWinUsbDrivers
 !macroend
 
 !macro customInstall
-  ${If} $InstallWinUsbDrivers == "1"
-  ${AndIf} ${FileExists} "$INSTDIR\resources\native\edgewise-winusb.exe"
-    DetailPrint "Installing WinUSB drivers for supported Edgewise logic analyzers..."
-    ${If} ${UAC_IsAdmin}
-      ExecWait '"$INSTDIR\resources\native\edgewise-winusb.exe" --install-all --prestage' $0
-    ${Else}
-      ${StdUtils.ExecShellWaitEx} $0 $1 "$INSTDIR\resources\native\edgewise-winusb.exe" "runas" "--install-all --prestage"
-      ${If} $0 == "ok"
-        ${StdUtils.WaitForProcEx} $2 $1
+  !ifndef BUILD_UNINSTALLER
+    ${If} $InstallWinUsbDrivers == "1"
+    ${AndIf} ${FileExists} "$INSTDIR\resources\native\edgewise-winusb.exe"
+      DetailPrint "Installing WinUSB drivers for supported Edgewise logic analyzers..."
+      ${If} ${UAC_IsAdmin}
+        ExecWait '"$INSTDIR\resources\native\edgewise-winusb.exe" --install-all --prestage' $0
+      ${Else}
+        ${StdUtils.ExecShellWaitEx} $0 $1 "$INSTDIR\resources\native\edgewise-winusb.exe" "runas" "--install-all --prestage"
+        ${If} $0 == "ok"
+          ${StdUtils.WaitForProcEx} $2 $1
+        ${EndIf}
       ${EndIf}
     ${EndIf}
-  ${EndIf}
+  !endif
 !macroend

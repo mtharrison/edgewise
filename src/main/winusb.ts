@@ -100,8 +100,9 @@ const defaultExec: ExecRunner = (file, args, env) =>
     })
   })
 
-const ELEVATED_PS_SCRIPT = [
-  "$argList = @('--vid', $env:EDGEWISE_WINUSB_VID, '--pid', $env:EDGEWISE_WINUSB_PID, '--status-file', $env:EDGEWISE_WINUSB_STATUS)",
+export const ELEVATED_PS_SCRIPT = [
+  "$statusArg = '\"' + ($env:EDGEWISE_WINUSB_STATUS -replace '\"', '\\\"') + '\"'",
+  "$argList = @('--vid', $env:EDGEWISE_WINUSB_VID, '--pid', $env:EDGEWISE_WINUSB_PID, '--status-file', $statusArg)",
   'try {',
   '  $p = Start-Process -FilePath $env:EDGEWISE_WINUSB_HELPER -ArgumentList $argList -Verb RunAs -Wait -PassThru',
   '  exit $p.ExitCode',
