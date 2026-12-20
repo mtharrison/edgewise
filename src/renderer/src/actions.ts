@@ -200,7 +200,7 @@ export function resetSettings() {
   inFlightPipelinePromise = null
   inFlightPipelineToken = null
   for (const d of decoders) {
-    if (isSigrokConfig(d.config)) void bridge.sigrokRemoveDecoder?.(d.id)
+    if (isSigrokConfig(d.config) && !d.config.decoderId.startsWith('custom:')) void bridge.sigrokRemoveDecoder?.(d.id)
     else engine.removeDecoder(d.id)
   }
   const { duration, pretrigger, pretriggerTime, voltageThreshold, samplerate, table, contracts, pipeline } =
@@ -820,6 +820,8 @@ export async function chooseSigrokDecodersDir() {
 }
 
 export async function runSigrokDecode(id: number) {
+  const inst = get().decoders.find((d) => d.id === id)
+  if (inst && isSigrokConfig(inst.config) && inst.config.decoderId.startsWith('custom:')) return
   if (!bridge.sigrokDecode) return
   try {
     const res = await bridge.sigrokDecode(id)
@@ -1048,7 +1050,7 @@ export async function updateDecoder(id: number, patch: Partial<DecoderConfig>) {
 
 export function removeDecoder(id: number) {
   const existing = get().decoders.find((d) => d.id === id)
-  if (existing && isSigrokConfig(existing.config)) {
+  if (existing && isSigrokConfig(existing.config) && !existing.config.decoderId.startsWith('custom:')) {
     void bridge.sigrokRemoveDecoder?.(id)
   } else {
     engine.removeDecoder(id)
@@ -1275,7 +1277,11 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
 
     const prevDecoders = get().decoders
     await Promise.all(
-      prevDecoders.map((d) => (isSigrokConfig(d.config) ? bridge.sigrokRemoveDecoder?.(d.id) : engine.removeDecoder(d.id)))
+      prevDecoders.map((d) =>
+        isSigrokConfig(d.config) && !d.config.decoderId.startsWith('custom:')
+          ? bridge.sigrokRemoveDecoder?.(d.id)
+          : engine.removeDecoder(d.id)
+      )
     )
 
     const channels = restoreSessionChannels(names, session)

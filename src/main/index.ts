@@ -321,7 +321,8 @@ app.whenReady().then(() => {
     }
     const tmpPath = join(app.getPath('temp'), `edgewise-synth-${Date.now()}.vcd`)
     writeFileSync(tmpPath, vcdText, 'utf8')
-    return engine.load(tmpPath)
+    const names = engine.load(tmpPath)
+    return { names: Array.isArray(names) ? names : [], session: null }
   })
   ipcMain.handle('clear:confirm', async () => {
     const r = await dialog.showMessageBox(win!, {

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Code2, Download, FileCode2, FolderOpen, Play, RefreshCw, Upload, X } from 'lucide-react'
 import { bridge } from '../api'
 import { pollStatus, toast } from '../actions'
-import { DECODER_COLORS, get, set, useStore } from '../store'
+import { DECODER_COLORS, get, makeChannels, set, useStore } from '../store'
 
 const DEFAULT_DECODER_SRC = `// Edgewise Custom Protocol Decoder (API v1)
 module.exports = {
@@ -226,7 +226,9 @@ export function ScriptsModal() {
       const loaded = await bridge.pluginsLoadSynthesizedVcd(scriptVcd)
       await pollStatus()
       const total = get().status.samples
+      const nextChannels = loaded.names.length > 0 ? makeChannels(loaded.names.length, loaded.names) : get().channels
       set({
+        channels: nextChannels,
         view: { start: 0, spp: Math.max(1, total / Math.max(1, get().plotWidth)) },
         follow: false
       })

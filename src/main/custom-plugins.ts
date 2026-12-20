@@ -49,14 +49,14 @@ export interface EnginePluginBridge {
     limit: number
   ) => {
     total: number
-    items: Array<{ start: number; end: number; cls: number; text: string }>
+    items: Array<{ start: number; end: number; row: number; class: number; text: string }>
   }
   addExternalDecoder: (kind: string, name: string, rowNames: string[]) => number
   updateExternalDecoder: (id: number, name: string, rowNames: string[]) => void
   setExternalDecoderBusy: (id: number, busy: boolean) => void
   setExternalAnnotations: (
     id: number,
-    rows: Array<Array<{ start: number; end: number; cls: number; text: string }>>
+    rows: Array<Array<{ start: number; end: number; row: number; class: number; text: string }>>
   ) => void
 }
 
@@ -312,10 +312,10 @@ export function runCustomDecoder(
     const st = engine.status()
     const rowMap = new Map<string, number>()
     meta.rows.forEach((r, i) => rowMap.set(r, i))
-    const rowBuckets: Array<Array<{ start: number; end: number; cls: number; text: string }>> = meta.rows.map(() => [])
+    const rowBuckets: Array<Array<{ start: number; end: number; row: number; class: number; text: string }>> = meta.rows.map(() => [])
     let totalCount = 0
 
-    const emit = (ann: { row?: string | number; start: number; end: number; kind?: unknown; cls?: unknown; text: unknown }) => {
+    const emit = (ann: { row?: string | number; start: number; end: number; kind?: unknown; cls?: unknown; class?: unknown; text: unknown }) => {
       if (totalCount >= MAX_ANNOTATIONS) return
       if (!ann || typeof ann !== 'object') return
       const start = Math.max(0, Math.floor(Number(ann.start)))
@@ -328,8 +328,8 @@ export function runCustomDecoder(
         rowIdx = rowMap.get(ann.row)!
       }
       const text = String(ann.text ?? '').slice(0, 512)
-      const cls = classToCode(ann.kind ?? ann.cls)
-      rowBuckets[rowIdx].push({ start, end, cls, text })
+      const cls = classToCode(ann.kind ?? ann.class ?? ann.cls)
+      rowBuckets[rowIdx].push({ start, end, row: rowIdx, class: cls, text })
       totalCount++
     }
 
@@ -363,7 +363,9 @@ export function runCustomDecoder(
       return page.items.map((item) => ({
         start: item.start,
         end: item.end,
-        cls: item.cls,
+        row: item.row,
+        class: item.class,
+        cls: item.class,
         text: item.text
       }))
     }
@@ -446,7 +448,9 @@ export function runUserScript(engine: EnginePluginBridge, req: ScriptRunRequest)
           return page.items.map((item) => ({
             start: item.start,
             end: item.end,
-            cls: item.cls,
+            row: item.row,
+            class: item.class,
+            cls: item.class,
             text: item.text
           }))
         }

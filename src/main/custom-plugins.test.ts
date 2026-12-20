@@ -23,19 +23,19 @@ function makeMockEngine(opts?: {
   channels?: number
   initialValue?: bigint
   transitions?: Array<[number, bigint]>
-  parentFrames?: Array<{ start: number; end: number; cls: number; text: string }>
+  parentFrames?: Array<{ start: number; end: number; row?: number; class: number; text: string }>
 }) {
   const samplerate = opts?.samplerate ?? 1_000_000
   const samples = opts?.samples ?? 1000
   const channels = opts?.channels ?? 8
   const data = packTransitions(opts?.transitions ?? [])
   const initialValue = (opts?.initialValue ?? 0n).toString()
-  const parentFrames = opts?.parentFrames ?? []
+  const parentFrames = (opts?.parentFrames ?? []).map((f) => ({ row: 0, ...f }))
 
   let nextId = 10
   const decoders = new Map<
     number,
-    { kind: string; name: string; rows: string[]; busy: boolean; anns: Array<Array<{ start: number; end: number; cls: number; text: string }>> }
+    { kind: string; name: string; rows: string[]; busy: boolean; anns: Array<Array<{ start: number; end: number; row: number; class: number; text: string }>> }
   >()
 
   const engine: EnginePluginBridge = {
@@ -104,8 +104,8 @@ describe('custom protocol decoder API v1', () => {
     expect(inst.rows).toEqual(['Pulses', 'Summary'])
     expect(inst.busy).toBe(false)
     expect(inst.anns[0]).toEqual([
-      { start: 10, end: 11, cls: 4, text: '1.0 µs' },
-      { start: 20, end: 30, cls: 0, text: '10.0 µs' }
+      { start: 10, end: 11, row: 0, class: 4, text: '1.0 µs' },
+      { start: 20, end: 30, row: 0, class: 0, text: '10.0 µs' }
     ])
     expect(inst.anns[1][0].text).toBe('2 pulses on D0')
 
@@ -122,9 +122,9 @@ describe('custom protocol decoder API v1', () => {
       samplerate: 1_000_000,
       samples: 2000,
       parentFrames: [
-        { start: 10, end: 20, cls: 0, text: 'A' },
-        { start: 30, end: 40, cls: 0, text: 'B' },
-        { start: 500, end: 510, cls: 5, text: 'ERR' }
+        { start: 10, end: 20, class: 0, text: 'A' },
+        { start: 30, end: 40, class: 0, text: 'B' },
+        { start: 500, end: 510, class: 5, text: 'ERR' }
       ]
     })
 
@@ -133,8 +133,8 @@ describe('custom protocol decoder API v1', () => {
     expect(res.ok).toBe(true)
     expect(res.annotationCount).toBe(2)
     const anns = decoders.get(res.decoderId!)!.anns[0]
-    expect(anns[0]).toMatchObject({ start: 10, end: 40, cls: 2, text: 'PKT #0 (2): A B' })
-    expect(anns[1]).toMatchObject({ start: 500, end: 510, cls: 5, text: 'PKT #1 (1): ERR' })
+    expect(anns[0]).toMatchObject({ start: 10, end: 40, row: 0, class: 2, text: 'PKT #0 (2): A B' })
+    expect(anns[1]).toMatchObject({ start: 500, end: 510, row: 0, class: 5, text: 'PKT #1 (1): ERR' })
   })
 
   it('rejects unsupported apiVersion and catches runtime errors with line context', () => {
@@ -182,7 +182,7 @@ describe('user-triggered scripts runner API v1', () => {
   it('runs the example JSON export script and queues an export artifact', () => {
     const source = readFileSync(join(examplesDir, 'script-export-json.js'), 'utf8')
     const { engine } = makeMockEngine({
-      parentFrames: [{ start: 0, end: 10, cls: 0, text: '0x42' }]
+      parentFrames: [{ start: 0, end: 10, class: 0, text: '0x42' }]
     })
 
     const res = runUserScript(engine, {
