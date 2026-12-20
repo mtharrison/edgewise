@@ -126,6 +126,7 @@ Needs Rust (rustup) and Node 20+.
 ## Layout
 
 - `crates/logic-core`: sample storage with per-chunk 32-ary summary trees, edge/burst search, signal intelligence (`analyze`), cross-capture diff (`diff`), timing contracts (`contracts`), bus pipeline tracer (`pipeline`), 9 native decoders (UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM), edge/level & pulse-width triggers, `.sr` & `.vcd` load/export, decoded CSV/JSON export, and devices (demo generator, native `fx2lafw` & Saleae Logic 8 USB drivers via `nusb`, `sigrok-cli` fallback)
+- `crates/edgewise-cli`: standalone headless `edgewise` CLI binary (`capture`, `decode`, `check`, `diff`, `report`, `devices`) with JSON/CSV/JUnit/Markdown CI outputs and zero Electron/Node dependency — see [docs/cli.md](docs/cli.md)
 - `crates/logic-node`: N-API binding, copied to `native/logic.node` by `scripts/build-native.mjs`
 - `src/main`: Electron main process; owns the engine, exposes a whitelisted IPC surface
 - `src/renderer`: React UI; canvas waveform fed by per-pixel (first, toggle-mask) data from Rust

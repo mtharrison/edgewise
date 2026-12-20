@@ -1,0 +1,77 @@
+# Example GitHub Actions workflow for firmware / FPGA timing & protocol CI.
+# Copy to `.github/workflows/edgewise-ci.yml` in your project repository.
+#
+# Expects:
+#   - `.edgewise/contracts.json` (see `docs/examples/contracts.json`)
+#   - `captures/golden.sr` (committed golden reference capture)
+#   - `captures/latest.sr` (capture produced by simulation/VCD or a bench runner)
+
+name: Edgewise Timing & Protocol Verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  verify-captures:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Edgewise CLI
+        env:
+          EDGEWISE_VERSION: v1.0.0-beta.1
+        run: |
+          curl -fsSL \
+            "https://github.com/mtharrison/edgewise/releases/download/${EDGEWISE_VERSION}/edgewise-cli-linux-x64.tar.gz" \
+            -o edgewise-cli.tar.gz
+          tar -xzf edgewise-cli.tar.gz
+          sudo install -m 0755 edgewise /usr/local/bin/edgewise
+          edgewise --version
+
+      # Replace this step with your Verilator/cocotb VCD generation or HIL bench capture.
+      - name: Produce sample capture (demo placeholder)
+        run: |
+          mkdir -p captures reports
+          edgewise capture \
+            --device demo \
+            --rate 20MHz \
+            --duration 25ms \
+            --channels TX,SCL,SDA,SCK,MOSI,MISO,CS,PWM \
+            -o captures/latest.sr \
+            --json
+
+      - name: Check timing contracts
+        run: |
+          set -euo pipefail
+          edgewise check captures/latest.sr \
+            --contracts .edgewise/contracts.json \
+            --strict \
+            --junit reports/timing-contracts.xml \
+            --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Diff against golden capture
+        if: hashFiles('captures/golden.sr') != ''
+        run: |
+          set -euo pipefail
+          edgewise diff captures/golden.sr captures/latest.sr \
+            --tol-ns 50 \
+            --junit reports/capture-diff.xml \
+            --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Emit diagnostic report
+        if: always()
+        run: |
+          edgewise report captures/latest.sr --markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload JUnit and capture reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: edgewise-ci-reports
+          path: reports/
+          if-no-files-found: ignore

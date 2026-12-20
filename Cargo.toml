@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/logic-core", "crates/logic-node"]
+members = ["crates/logic-core", "crates/logic-node", "crates/edgewise-cli"]
 
 [profile.release]
 lto = true
