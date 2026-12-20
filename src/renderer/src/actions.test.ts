@@ -30,6 +30,8 @@ import {
   cycleTrigger,
   DECODER_DEFAULTS,
   exportDecoded,
+  jumpToTrigger,
+  pageBy,
   pollStatus,
   refreshDevices,
   removeBookmark,
@@ -43,7 +45,8 @@ import {
   setPulseTrigger,
   setTrigger,
   startCapture,
-  updateChannel
+  updateChannel,
+  zoomToSpan
 } from './actions'
 import { toSaved } from './settings'
 import { makeChannels, useStore } from './store'
@@ -563,5 +566,76 @@ describe('v0.4.0 signal intelligence, bookmarks, glitch filter and exports', () 
     vi.mocked(engine.exportAnnotations).mockResolvedValueOnce(42)
     await exportDecoded('csv', null)
     expect(engine.exportAnnotations).toHaveBeenCalledWith(null, 'csv', '/tmp/decoded.csv')
+  })
+})
+
+describe('marquee zoom, keyboard paging and jump to trigger', () => {
+  it('zoomToSpan frames exact span, supports reversed selection, and turns off follow', () => {
+    useStore.setState({
+      status: status({ state: 'done', samples: 2_000_000, samplerate: 20_000_000 }),
+      plotWidth: 1000,
+      view: { start: 0, spp: 2000 },
+      follow: true
+    })
+    zoomToSpan(300_000, 700_000)
+    const v = useStore.getState().view
+    expect(useStore.getState().follow).toBe(false)
+    expect(v.start).toBeCloseTo(300_000)
+    expect(v.start + 1000 * v.spp).toBeCloseTo(700_000)
+
+    // Reversed drag produces the same exact framing.
+    zoomToSpan(500_000, 400_000)
+    const v2 = useStore.getState().view
+    expect(v2.start).toBeCloseTo(400_000)
+    expect(v2.start + 1000 * v2.spp).toBeCloseTo(500_000)
+
+    // Zero-width span does nothing.
+    zoomToSpan(450_000, 450_000)
+    expect(useStore.getState().view).toEqual(v2)
+  })
+
+  it('pageBy steps 85% of viewport width and clamps to capture bounds ±10 ms', () => {
+    // 100 ms at 100 kHz -> 10_000 samples, 10 ms margin = 1000 samples.
+    useStore.setState({
+      status: status({ state: 'done', samples: 10_000, samplerate: 100_000 }),
+      plotWidth: 1000,
+      view: { start: 2000, spp: 1 },
+      follow: true
+    })
+    pageBy(1)
+    expect(useStore.getState().follow).toBe(false)
+    expect(useStore.getState().view.start).toBeCloseTo(2850)
+
+    pageBy(-1)
+    expect(useStore.getState().view.start).toBeCloseTo(2000)
+
+    for (let i = 0; i < 10; i++) pageBy(-1)
+    expect(useStore.getState().view.start).toBe(-1000)
+
+    for (let i = 0; i < 30; i++) pageBy(1)
+    const right = useStore.getState().view
+    expect(right.start + right.spp * 1000).toBe(11_000)
+  })
+
+  it('jumpToTrigger centers on status.trigger when present and ignores captures without trigger', () => {
+    useStore.setState({
+      status: status({ state: 'done', samples: 100_000, samplerate: 1_000_000, trigger: null }),
+      plotWidth: 1000,
+      view: { start: 50_000, spp: 10 },
+      follow: true
+    })
+    expect(jumpToTrigger()).toBe(false)
+    expect(useStore.getState().view.start).toBe(50_000)
+    expect(useStore.getState().follow).toBe(true)
+
+    useStore.setState({
+      status: status({ state: 'done', samples: 100_000, samplerate: 1_000_000, trigger: 25_000 }),
+      view: { start: 70_000, spp: 10 },
+      follow: true
+    })
+    expect(jumpToTrigger()).toBe(true)
+    expect(useStore.getState().follow).toBe(false)
+    const v = useStore.getState().view
+    expect(v.start + 500 * v.spp).toBeCloseTo(25_000)
   })
 })

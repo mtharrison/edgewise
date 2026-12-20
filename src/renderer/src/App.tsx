@@ -7,7 +7,9 @@ import {
   exportDecoded,
   fit,
   isBusy,
+  jumpToTrigger,
   openFile,
+  pageBy,
   panBy,
   pollStatus,
   refreshDevices,
@@ -56,8 +58,8 @@ function onKey(e: KeyboardEvent) {
     copyDiagnosticReport()
     return
   }
-  const t = e.target as HTMLElement
-  if (t.closest('input, select, textarea') || e.metaKey || e.ctrlKey) return
+  const t = e.target as HTMLElement | null
+  if (t?.closest('input, select, textarea') || t?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return
   if (get().paletteOpen) return
   const { plotWidth, hover, markers, view, status } = get()
   const mid = hover?.x ?? plotWidth / 2
@@ -78,10 +80,32 @@ function onKey(e: KeyboardEvent) {
       zoomAt(2, mid)
       break
     case 'ArrowLeft':
-      panBy(-plotWidth * 0.2)
+      if (e.shiftKey) {
+        e.preventDefault()
+        pageBy(-1)
+      } else {
+        panBy(-plotWidth * 0.2)
+      }
       break
     case 'ArrowRight':
-      panBy(plotWidth * 0.2)
+      if (e.shiftKey) {
+        e.preventDefault()
+        pageBy(1)
+      } else {
+        panBy(plotWidth * 0.2)
+      }
+      break
+    case 'PageUp':
+      e.preventDefault()
+      pageBy(-1)
+      break
+    case 'PageDown':
+      e.preventDefault()
+      pageBy(1)
+      break
+    case 't':
+    case 'T':
+      jumpToTrigger()
       break
     case 'a':
     case 'b':

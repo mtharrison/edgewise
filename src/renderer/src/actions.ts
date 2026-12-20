@@ -32,7 +32,7 @@ import type {
   TimingViolation,
   TriggerCondition
 } from './types'
-import { clampViewTo, frameRange, viewPath, type ViewRange } from './view'
+import { clampViewTo, frameExactRange, frameRange, pagePan, viewPath, type ViewRange } from './view'
 
 const TRIGGER_CYCLE: (TriggerCondition | null)[] = [null, 'rising', 'falling', 'edge', 'high', 'low']
 
@@ -282,6 +282,12 @@ export function panBy(px: number) {
   set({ view: clampView(view.start + px * view.spp, view.spp), follow: false })
 }
 
+/** Pans by a full page (~85% of viewport width) in the given direction (-1 left, +1 right). */
+export function pageBy(direction: -1 | 1) {
+  const { view, status, plotWidth } = get()
+  set({ view: pagePan(view, direction, status.samples, plotWidth, status.samplerate), follow: false })
+}
+
 export function centerOn(sample: number, width?: number) {
   const { view, plotWidth } = get()
   let spp = view.spp
@@ -298,10 +304,12 @@ const reduceMotion = () => typeof matchMedia !== 'undefined' && matchMedia('(pre
  * meanwhile (pan, zoom, fit) takes over, and the glide stops where it is.
  */
 function glideTo(to: ViewRange) {
-  cancelAnimationFrame(glide)
+  if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(glide)
   const { view: from, plotWidth } = get()
   const path = viewPath(from, to, plotWidth)
-  if (reduceMotion() || !Number.isFinite(path.length) || path.length < 1e-3) return set({ view: to })
+  if (typeof requestAnimationFrame === 'undefined' || reduceMotion() || !Number.isFinite(path.length) || path.length < 1e-3) {
+    return set({ view: to })
+  }
   const ms = Math.min(180 + 110 * path.length, 480)
   const t0 = performance.now()
   let last = from
@@ -323,6 +331,16 @@ export function frameSpan(start: number, end: number) {
   glideTo(clampView(v.start, v.spp))
 }
 
+/** Glides the view so [start, end] fills the exact plot width (used by box/marquee zoom). */
+export function zoomToSpan(start: number, end: number) {
+  const lo = Math.min(start, end)
+  const hi = Math.max(start, end)
+  if (hi - lo <= 0) return
+  const v = frameExactRange(lo, hi, get().plotWidth)
+  set({ follow: false })
+  glideTo(clampView(v.start, v.spp))
+}
+
 /** Glides to center on a single sample (e.g., bookmark or edge). */
 export function glideToSample(sample: number, width?: number) {
   const { view, plotWidth } = get()
@@ -330,6 +348,14 @@ export function glideToSample(sample: number, width?: number) {
   if (width && width / spp < 24) spp = Math.max(width / (plotWidth / 8), 1 / 64)
   set({ follow: false })
   glideTo(clampView(sample - (plotWidth / 2) * spp, spp))
+}
+
+/** Glides the view to center on the capture's trigger point when present. */
+export function jumpToTrigger(): boolean {
+  const { status } = get()
+  if (status.trigger === null || status.samples === 0) return false
+  glideToSample(status.trigger)
+  return true
 }
 
 // ---- channels ----
