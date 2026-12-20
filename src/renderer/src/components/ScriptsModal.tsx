@@ -255,7 +255,7 @@ export function ScriptsModal() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Code2 size={16} />
             <strong>Custom Decoders &amp; Scripts (API v1)</strong>
-            <span style={{ fontSize: 11, opacity: 0.7 }}>Sandboxed · manual run only</span>
+            <span style={{ fontSize: 11, opacity: 0.7 }}>Isolated VM realm · manual run only</span>
           </div>
           <button className="icon-btn ghost" onClick={close} aria-label="Close">
             <X size={15} />

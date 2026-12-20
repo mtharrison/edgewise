@@ -161,13 +161,25 @@ describe('custom protocol decoder API v1', () => {
     expect(boom.error?.line).toBe(4)
   })
 
-  it('blocks access to Node globals (require, process) and enforces timeout', () => {
+  it('blocks access to Node globals (require, process) and host-realm constructor escapes', () => {
     const { engine } = makeMockEngine()
     const escaped = runCustomDecoder(engine, {
       source: 'module.exports = { meta: { apiVersion: 1, name: "X" }, decode() { return require("fs") } }'
     })
     expect(escaped.ok).toBe(false)
     expect(escaped.error?.message).toMatch(/require is not defined/)
+
+    const ctorEscapeObj = runCustomDecoder(engine, {
+      source: 'module.exports = { meta: { apiVersion: 1, name: "E1" }, decode() { return Object.constructor("return process")() } }'
+    })
+    expect(ctorEscapeObj.ok).toBe(false)
+    expect(ctorEscapeObj.error?.message).toMatch(/code generation|not allowed|process/i)
+
+    const ctorEscapeLog = runCustomDecoder(engine, {
+      source: 'module.exports = { meta: { apiVersion: 1, name: "E2" }, decode() { return console.log.constructor("return process")() } }'
+    })
+    expect(ctorEscapeLog.ok).toBe(false)
+    expect(ctorEscapeLog.error?.message).toMatch(/code generation|not allowed|process/i)
 
     const timedOut = runCustomDecoder(engine, {
       timeoutMs: 60,

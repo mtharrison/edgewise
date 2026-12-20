@@ -1,10 +1,11 @@
 # Edgewise Custom Decoder & Script API (v1)
 
-Edgewise supports live-reload custom protocol decoders and user-triggered automation scripts written in JavaScript. Code runs inside a sandboxed Node `vm` context in the main process with:
+Edgewise supports live-reload custom protocol decoders and user-triggered automation scripts written in JavaScript. Code runs inside an isolated Node `vm` realm in the main process with:
 
-- **Strict execution timeout** (default 5 s)
-- **No filesystem, network, `require`, `process`, or child-process access**
-- **Explicit user execution only** — scripts and custom decoders never auto-run when opening `.sr` or `.vcd` files
+- **Zero host-realm objects or closures injected** (all capture data is pre-fetched as JSON)
+- **Strict execution timeout** (default 5 s) and `codeGeneration: { strings: false, wasm: false }`
+- **No `require`, `process`, filesystem, network, or child-process APIs**
+- **Explicit user execution only** — scripts and custom decoders never auto-run when opening `.sr` or `.vcd` files (only run scripts you trust)
 
 ## Custom Decoder Contract (API v1)
 
