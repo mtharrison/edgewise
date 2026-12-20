@@ -1,25 +1,10 @@
 import { fmtTick, fmtTime, niceStep } from './format'
 import { RULER_H, type Row } from './layout'
 import type { ContractBracket, View } from './store'
+import { adaptTraceColor, DARK_CANVAS_THEME, getCanvasTheme, type CanvasTheme } from './theme'
 import { ANN, type Annotation, type Bookmark, type CausalRowKey, type CausalTrace, type Measurement } from './types'
 
-export const THEME = {
-  bg: '#0a0b0f',
-  rowAlt: 'rgba(255,255,255,0.018)',
-  grid: 'rgba(255,255,255,0.045)',
-  gridMajor: 'rgba(255,255,255,0.08)',
-  ruler: '#0f1116',
-  rulerText: '#7d8394',
-  border: 'rgba(255,255,255,0.07)',
-  cursor: 'rgba(255,255,255,0.35)',
-  markerA: '#22d3ee',
-  markerB: '#ff9f43',
-  trigger: '#ff5577',
-  font: '11px -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, sans-serif',
-  mono: '11px "SF Mono", "JetBrains Mono", ui-monospace, monospace',
-  pillMono: '500 12.5px "SF Mono", "JetBrains Mono", ui-monospace, monospace',
-  pillText: '#f8fafc'
-}
+export const THEME = DARK_CANVAS_THEME
 
 const CLASS_COLORS: Record<number, string> = {
   [ANN.ADDRESS]: '#ffb020',
@@ -93,9 +78,10 @@ export function annKey(id: number, row: number) {
 
 /** Draws one frame. Coordinates are CSS pixels; ctx is pre-scaled by DPR. */
 export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, dpr: number, f: Frame) {
+  const theme = getCanvasTheme()
   const { view } = f
   const x = (s: number) => (s - view.start) / view.spp
-  ctx.fillStyle = THEME.bg
+  ctx.fillStyle = theme.bg
   ctx.fillRect(0, 0, w, h)
 
   // Time grid.
@@ -117,7 +103,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   // Row backgrounds.
   f.rows.forEach((r, i) => {
     if (i % 2 === 1) {
-      ctx.fillStyle = THEME.rowAlt
+      ctx.fillStyle = theme.rowAlt
       ctx.fillRect(0, r.y, w, r.h)
     }
   })
@@ -126,7 +112,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   for (const t of ticks) {
     for (let m = 0; m < 5; m++) {
       const px = Math.round(tx(t + (m * step) / 5)) + 0.5
-      ctx.strokeStyle = m === 0 ? THEME.gridMajor : THEME.grid
+      ctx.strokeStyle = m === 0 ? theme.gridMajor : theme.grid
       ctx.beginPath()
       ctx.moveTo(px, f.scrollY)
       ctx.lineTo(px, contentH)
@@ -136,7 +122,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
 
   // Samples outside the capture.
   const endX = x(f.samples)
-  ctx.fillStyle = 'rgba(0,0,0,0.35)'
+  ctx.fillStyle = theme.outsideCapture
   if (x(0) > 0) ctx.fillRect(0, f.scrollY, x(0), contentH)
   if (endX < w) ctx.fillRect(endX, f.scrollY, w - endX, contentH)
 
@@ -144,7 +130,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   if (f.measurement && f.hoverChannel !== null) {
     const r = f.rows.find((r) => r.kind === 'channel' && r.ch.index === f.hoverChannel)
     if (r) {
-      ctx.fillStyle = 'rgba(255,255,255,0.06)'
+      ctx.fillStyle = theme.hoverPulse
       const a = x(f.measurement.start)
       ctx.fillRect(a, r.y + 2, x(f.measurement.end) - a, r.h - 4)
     }
@@ -156,9 +142,10 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     const x0 = Math.max(x(f.burst.start), -10)
     const x1 = Math.min(x(f.burst.end), w + 10)
     const bw = Math.max(x1 - x0, 1)
-    ctx.fillStyle = hexA(burstRow.ch.color, 0.18)
+    const bc = adaptTraceColor(burstRow.ch.color, theme.mode)
+    ctx.fillStyle = hexA(bc, 0.16)
     ctx.fillRect(x0, burstRow.y + 2, bw, burstRow.h - 4)
-    ctx.strokeStyle = burstRow.ch.color
+    ctx.strokeStyle = bc
     ctx.lineWidth = 1.5
     ctx.strokeRect(x0 + 0.75, burstRow.y + 2.75, Math.max(bw - 1.5, 0), burstRow.h - 5.5)
   }
@@ -186,15 +173,16 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   for (const r of f.rows) {
     if (r.y + r.h < f.scrollY || r.y > f.scrollY + h) continue
     if (r.kind === 'channel') {
-      if (f.ghostWave && f.ghostWave.length >= 2) drawGhostChannel(ctx, dpr, r.ch.index, r.ch.color, r.y, r.h, f)
-      drawChannel(ctx, w, dpr, r.ch.index, r.ch.color, r.y, r.h, f)
+      const traceColor = adaptTraceColor(r.ch.color, theme.mode)
+      if (f.ghostWave && f.ghostWave.length >= 2) drawGhostChannel(ctx, dpr, r.ch.index, traceColor, r.y, r.h, f, theme)
+      drawChannel(ctx, w, dpr, r.ch.index, traceColor, r.y, r.h, f, theme)
     } else {
       const hl = f.highlight?.decoder === r.dec.id && f.highlight.row === r.row ? f.highlight : null
-      drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl)
+      drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl, theme)
     }
   }
-  if (f.contractBracket) drawContractBracket(ctx, w, h, f.contractBracket, f, x)
-  if (f.causalTrace) drawCausalTrace(ctx, w, h, f.causalTrace, f.causalBottleneckHop ?? null, f, x)
+  if (f.contractBracket) drawContractBracket(ctx, w, h, f.contractBracket, f, x, theme)
+  if (f.causalTrace) drawCausalTrace(ctx, w, h, f.causalTrace, f.causalBottleneckHop ?? null, f, x, theme)
   ctx.restore()
 
   // Trigger, bookmarks, markers, cursor span the plot.
@@ -209,27 +197,27 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     ctx.stroke()
     ctx.setLineDash([])
   }
-  for (const bm of f.bookmarks) vline(bm.sample, hexA(bm.color, 0.65), [2, 4])
-  if (f.trigger !== null) vline(f.trigger, THEME.trigger, [4, 3])
+  for (const bm of f.bookmarks) vline(bm.sample, hexA(adaptTraceColor(bm.color, theme.mode), 0.72), [2, 4])
+  if (f.trigger !== null) vline(f.trigger, theme.trigger, [4, 3])
   if (f.markers.a !== null && f.markers.b !== null) {
     const a = x(f.markers.a)
-    ctx.fillStyle = 'rgba(124,108,255,0.08)'
+    ctx.fillStyle = theme.markerBand
     ctx.fillRect(a, RULER_H, x(f.markers.b) - a, h - RULER_H)
   }
-  if (f.markers.a !== null) vline(f.markers.a, THEME.markerA)
-  if (f.markers.b !== null) vline(f.markers.b, THEME.markerB)
-  if (f.hover) vline(f.hover.sample, THEME.cursor, [2, 3])
+  if (f.markers.a !== null) vline(f.markers.a, theme.markerA)
+  if (f.markers.b !== null) vline(f.markers.b, theme.markerB)
+  if (f.hover) vline(f.hover.sample, theme.cursor, [2, 3])
 
   if (f.marquee) {
     const mx0 = Math.max(0, Math.min(w, x(Math.min(f.marquee.startSample, f.marquee.endSample))))
     const mx1 = Math.max(0, Math.min(w, x(Math.max(f.marquee.startSample, f.marquee.endSample))))
     const mw = mx1 - mx0
     if (mw >= 1) {
-      ctx.fillStyle = 'rgba(34,211,238,0.13)'
+      ctx.fillStyle = theme.marqueeFill
       ctx.fillRect(mx0, RULER_H, mw, h - RULER_H)
-      ctx.fillStyle = 'rgba(34,211,238,0.55)'
+      ctx.fillStyle = theme.marqueeStroke
       ctx.fillRect(mx0, RULER_H, mw, 2)
-      ctx.strokeStyle = THEME.markerA
+      ctx.strokeStyle = theme.marqueeStroke
       ctx.lineWidth = 1.5
       ctx.setLineDash([4, 3])
       ctx.beginPath()
@@ -244,7 +232,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     }
   }
 
-  drawRuler(ctx, w, ticks, step, tx, f, x)
+  drawRuler(ctx, w, ticks, step, tx, f, x, theme)
 }
 
 function drawRuler(
@@ -254,34 +242,35 @@ function drawRuler(
   step: number,
   tx: (t: number) => number,
   f: Frame,
-  x: (s: number) => number
+  x: (s: number) => number,
+  theme: CanvasTheme
 ) {
-  ctx.fillStyle = THEME.ruler
+  ctx.fillStyle = theme.ruler
   ctx.fillRect(0, 0, w, RULER_H)
   if (f.marquee) {
     const mx0 = Math.max(0, Math.min(w, x(Math.min(f.marquee.startSample, f.marquee.endSample))))
     const mx1 = Math.max(0, Math.min(w, x(Math.max(f.marquee.startSample, f.marquee.endSample))))
     if (mx1 - mx0 >= 1) {
-      ctx.fillStyle = 'rgba(34,211,238,0.22)'
+      ctx.fillStyle = theme.marqueeBar
       ctx.fillRect(mx0, 0, mx1 - mx0, RULER_H)
-      ctx.fillStyle = THEME.markerA
+      ctx.fillStyle = theme.marqueeStroke
       ctx.fillRect(mx0, RULER_H - 2, mx1 - mx0, 2)
     }
   }
-  ctx.fillStyle = THEME.border
+  ctx.fillStyle = theme.border
   ctx.fillRect(0, RULER_H - 1, w, 1)
-  ctx.font = THEME.font
+  ctx.font = theme.font
   ctx.textBaseline = 'middle'
   for (const t of ticks) {
     const px = Math.round(tx(t)) + 0.5
     for (let m = 1; m < 5; m++) {
       const mx = Math.round(tx(t + (m * step) / 5)) + 0.5
-      ctx.fillStyle = 'rgba(255,255,255,0.12)'
+      ctx.fillStyle = theme.rulerTickMinor
       ctx.fillRect(mx - 0.5, RULER_H - 5, 1, 4)
     }
-    ctx.fillStyle = 'rgba(255,255,255,0.25)'
+    ctx.fillStyle = theme.rulerTickMajor
     ctx.fillRect(px - 0.5, RULER_H - 9, 1, 8)
-    ctx.fillStyle = THEME.rulerText
+    ctx.fillStyle = theme.rulerText
     ctx.fillText(fmtTick(t, step), px + 5, 12)
   }
 
@@ -293,15 +282,15 @@ function drawRuler(
     ctx.font = 'bold 9.5px -apple-system, Inter, sans-serif'
     const tw = ctx.measureText(tag).width
     const bw = Math.max(18, tw + 10)
-    ctx.fillStyle = bm.color
+    ctx.fillStyle = adaptTraceColor(bm.color, theme.mode)
     ctx.beginPath()
     ctx.roundRect(px - bw / 2, RULER_H - 17, bw, 15, 4)
     ctx.fill()
-    ctx.fillStyle = '#0a0b0f'
+    ctx.fillStyle = theme.flagText
     ctx.textAlign = 'center'
     ctx.fillText(tag, px, RULER_H - 9)
     ctx.textAlign = 'left'
-    ctx.font = THEME.font
+    ctx.font = theme.font
   }
 
   const flag = (s: number | null, label: string, color: string) => {
@@ -312,16 +301,16 @@ function drawRuler(
     ctx.beginPath()
     ctx.roundRect(px - 9, RULER_H - 17, 18, 15, 4)
     ctx.fill()
-    ctx.fillStyle = '#0a0b0f'
+    ctx.fillStyle = theme.flagText
     ctx.font = 'bold 10px -apple-system, Inter, sans-serif'
     ctx.textAlign = 'center'
     ctx.fillText(label, px, RULER_H - 9)
     ctx.textAlign = 'left'
-    ctx.font = THEME.font
+    ctx.font = theme.font
   }
-  flag(f.trigger, 'T', THEME.trigger)
-  flag(f.markers.a, 'A', THEME.markerA)
-  flag(f.markers.b, 'B', THEME.markerB)
+  flag(f.trigger, 'T', theme.trigger)
+  flag(f.markers.a, 'A', theme.markerA)
+  flag(f.markers.b, 'B', theme.markerB)
 }
 
 function drawChannel(
@@ -332,7 +321,8 @@ function drawChannel(
   color: string,
   y: number,
   h: number,
-  f: Frame
+  f: Frame,
+  theme: CanvasTheme
 ) {
   const wave = f.wave
   if (!wave) return
@@ -359,7 +349,7 @@ function drawChannel(
     }
     ctx.stroke()
     // Soft fill under high segments.
-    ctx.fillStyle = hexA(color, 0.09)
+    ctx.fillStyle = hexA(color, theme.traceFillAlpha)
     for (let i = 0; i < data.length; i++) {
       if (data[i] & bit) {
         const x0 = (first + i - f.view.start) / f.view.spp
@@ -377,7 +367,7 @@ function drawChannel(
   const lastCol = Math.min(cols, Math.ceil(((f.samples - f.view.start) / f.view.spp) * dpr))
   if (lastCol <= firstCol) return
 
-  ctx.fillStyle = hexA(color, 0.09)
+  ctx.fillStyle = hexA(color, theme.traceFillAlpha)
   let runStart = -1
   for (let c = firstCol; c <= lastCol; c++) {
     const high = c < lastCol && data[2 * c] & bit
@@ -418,7 +408,8 @@ function drawGhostChannel(
   color: string,
   y: number,
   h: number,
-  f: Frame
+  f: Frame,
+  theme: CanvasTheme
 ) {
   const data = f.ghostWave
   if (!data || data.length < 2) return
@@ -436,7 +427,7 @@ function drawGhostChannel(
     : cols
   if (lastCol <= firstCol) return
 
-  ctx.fillStyle = hexA(color, 0.035)
+  ctx.fillStyle = hexA(color, theme.ghostFillAlpha)
   let runStart = -1
   for (let c = firstCol; c <= lastCol; c++) {
     const high = c < lastCol && (data[2 * c] & bit) !== 0
@@ -450,7 +441,7 @@ function drawGhostChannel(
   ctx.save()
   ctx.setLineDash([4, 3])
   ctx.lineWidth = 1.25
-  ctx.strokeStyle = hexA(color, 0.42)
+  ctx.strokeStyle = hexA(color, theme.ghostStrokeAlpha)
   ctx.lineJoin = 'miter'
   ctx.beginPath()
   let prevY = data[2 * firstCol] & bit ? hi : lo
@@ -484,32 +475,35 @@ function drawAnnotations(
   anns: Annotation[],
   color: string,
   x: (s: number) => number,
-  highlight: Highlight | null
+  highlight: Highlight | null,
+  theme: CanvasTheme
 ) {
   const top = y + 3
   const bh = h - 6
-  ctx.font = THEME.pillMono
+  ctx.font = theme.pillMono
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'center'
+  const baseColor = adaptTraceColor(color, theme.mode)
   for (const a of anns) {
     const x0 = Math.max(x(a.start), -10)
     const x1 = Math.min(x(a.end), w + 10)
     const bw = Math.max(x1 - x0, 1)
     const lit = highlight !== null && a.start === highlight.start && a.end === highlight.end
     if (a.class === ANN.DENSE) {
-      ctx.fillStyle = hexA(color, lit ? 0.5 : 0.28)
+      ctx.fillStyle = hexA(baseColor, lit ? theme.pillLitAlpha : theme.pillFillAlpha)
       ctx.fillRect(x0, top + 3, bw, bh - 6)
       if (lit) {
-        ctx.strokeStyle = color
+        ctx.strokeStyle = baseColor
         ctx.lineWidth = 1.5
         ctx.strokeRect(x0 + 0.75, top + 3.75, Math.max(bw - 1.5, 0), bh - 7.5)
       }
       continue
     }
     const swatchMatch = HEX_COLOR_RE.exec(a.text)
-    const c = swatchMatch ? swatchMatch[0] : (CLASS_COLORS[a.class] ?? color)
-    ctx.fillStyle = hexA(c, lit ? 0.46 : 0.28)
-    ctx.strokeStyle = lit ? c : hexA(c, 0.9)
+    const rawColor = swatchMatch ? swatchMatch[0] : (CLASS_COLORS[a.class] ?? color)
+    const c = adaptTraceColor(rawColor, theme.mode)
+    ctx.fillStyle = hexA(c, lit ? theme.pillLitAlpha : theme.pillFillAlpha)
+    ctx.strokeStyle = lit ? c : hexA(c, theme.pillStrokeAlpha)
     ctx.lineWidth = lit ? 1.5 : 1
     ctx.beginPath()
     ctx.roundRect(x0 + 0.5, top + 0.5, bw - 1, bh - 1, Math.min(5, bw / 2))
@@ -520,16 +514,16 @@ function drawAnnotations(
       ctx.beginPath()
       ctx.roundRect(x0 + 4, top + 4, 10, bh - 8, 2.5)
       ctx.fill()
-      ctx.strokeStyle = 'rgba(255,255,255,0.4)'
+      ctx.strokeStyle = theme.swatchBorder
       ctx.lineWidth = 0.75
       ctx.stroke()
       if (bw > 34) {
-        ctx.fillStyle = THEME.pillText
+        ctx.fillStyle = theme.pillText
         ctx.fillText(fitText(ctx, a.text, bw - 24), x0 + 14 + (bw - 14) / 2, top + bh / 2 + 0.5)
       }
     } else if (bw > 14) {
       const padX = a.text.length === 1 ? 6 : 10
-      ctx.fillStyle = THEME.pillText
+      ctx.fillStyle = theme.pillText
       ctx.fillText(fitText(ctx, a.text, bw - padX), x0 + bw / 2, top + bh / 2 + 0.5)
     }
   }
@@ -562,7 +556,8 @@ function drawContractBracket(
   h: number,
   b: ContractBracket,
   f: Frame,
-  x: (s: number) => number
+  x: (s: number) => number,
+  theme: CanvasTheme
 ) {
   const srcRow = f.rows.find((r): r is Extract<Row, { kind: 'channel' }> => r.kind === 'channel' && r.ch.index === b.srcCh)
   const dstRow = f.rows.find((r): r is Extract<Row, { kind: 'channel' }> => r.kind === 'channel' && r.ch.index === b.dstCh)
@@ -581,13 +576,13 @@ function drawContractBracket(
       ? srcRow.y + 10
       : Math.min(Math.max((srcMid + dstMid) / 2, visTop + 16), visBot - 16)
 
-  const color = b.status === 'fail' ? '#ff5577' : b.status === 'marginal' ? '#ffb020' : '#37d67a'
+  const color = adaptTraceColor(b.status === 'fail' ? '#ff5577' : b.status === 'marginal' ? '#ffb020' : '#37d67a', theme.mode)
   const xSrc = x(b.srcSample)
   const xDst = b.dstSample !== null ? x(b.dstSample) : null
   if (!Number.isFinite(xSrc) || (xDst !== null && !Number.isFinite(xDst))) return
 
   ctx.save()
-  ctx.font = THEME.mono
+  ctx.font = theme.mono
   const tw = ctx.measureText(b.label).width
   const pillW = tw + 12
   const pillH = 16
@@ -614,7 +609,7 @@ function drawContractBracket(
 
     const px = Math.min(Math.max(xSrc - pillW / 2, 6), Math.max(6, w - pillW - 6))
     const py = Math.min(Math.max(anchorRow.y + 2, visTop + 2), Math.max(visTop + 2, visBot - pillH - 2))
-    ctx.fillStyle = 'rgba(15,17,22,0.92)'
+    ctx.fillStyle = theme.overlayPillBg
     ctx.strokeStyle = color
     ctx.lineWidth = 1
     ctx.beginPath()
@@ -709,7 +704,7 @@ function drawContractBracket(
   const centerX = Math.min(Math.max((xMin + xMax) / 2, pillW / 2 + 6), Math.max(pillW / 2 + 6, w - pillW / 2 - 6))
   const px = centerX - pillW / 2
   const py = Math.min(Math.max(dimY - pillH - 5, visTop + 2), Math.max(visTop + 2, visBot - pillH - 2))
-  ctx.fillStyle = 'rgba(15,17,22,0.92)'
+  ctx.fillStyle = theme.overlayPillBg
   ctx.strokeStyle = color
   ctx.lineWidth = 1
   ctx.beginPath()
@@ -741,14 +736,15 @@ function drawCausalTrace(
   trace: CausalTrace,
   bottleneckHop: number | null,
   f: Frame,
-  x: (s: number) => number
+  x: (s: number) => number,
+  theme: CanvasTheme
 ) {
   if (!trace.events.length) return
   const visTop = f.scrollY
   const visBot = f.scrollY + Math.max(h - RULER_H, 1)
 
   ctx.save()
-  ctx.font = THEME.mono
+  ctx.font = theme.mono
 
   // 1. Highlight each resolved event span and draw endpoint nodes.
   for (let i = 0; i < trace.events.length; i++) {
@@ -761,7 +757,7 @@ function drawCausalTrace(
     if (!Number.isFinite(sx0) || !Number.isFinite(sx1)) continue
     const isTerminalStall = trace.status === 'stalled' && i === trace.events.length - 1
     const isTerminalClip = trace.status === 'clipped' && i === trace.events.length - 1
-    const nodeColor = isTerminalStall ? '#ff5577' : isTerminalClip ? '#ffb020' : '#22d3ee'
+    const nodeColor = adaptTraceColor(isTerminalStall ? '#ff5577' : isTerminalClip ? '#ffb020' : '#22d3ee', theme.mode)
     if (sx1 >= -12 && sx0 <= w + 12) {
       const rx = Math.max(sx0, -4)
       const rw = Math.max(Math.min(sx1, w + 4) - rx, 3)
@@ -805,7 +801,7 @@ function drawCausalTrace(
 
     const hopIdx = i - 1
     const isBottleneck = bottleneckHop !== null && hopIdx === bottleneckHop
-    const color = isBottleneck ? '#ffb020' : '#22d3ee'
+    const color = adaptTraceColor(isBottleneck ? '#ffb020' : '#22d3ee', theme.mode)
     const dx = Math.max(Math.abs(x1 - x0) * 0.45, 24)
 
     ctx.strokeStyle = color
@@ -835,7 +831,7 @@ function drawCausalTrace(
       const cx = Math.min(Math.max(midX, pillW / 2 + 6), Math.max(pillW / 2 + 6, w - pillW / 2 - 6))
       const px = cx - pillW / 2
       const py = Math.min(Math.max(midY - pillH / 2, visTop + 2), Math.max(visTop + 2, visBot - pillH - 2))
-      ctx.fillStyle = 'rgba(15,17,22,0.92)'
+      ctx.fillStyle = theme.overlayPillBg
       ctx.strokeStyle = color
       ctx.lineWidth = 1
       ctx.beginPath()
@@ -857,7 +853,7 @@ function drawCausalTrace(
       const lx = x(lastEv.anchorSample ?? lastEv.endSample)
       if (Number.isFinite(lx) && lx >= -24 && lx <= w - 12) {
         const ly = lastRow.y + lastRow.h / 2
-        const color = trace.status === 'stalled' ? '#ff5577' : '#ffb020'
+        const color = adaptTraceColor(trace.status === 'stalled' ? '#ff5577' : '#ffb020', theme.mode)
         const stubEnd = Math.min(w - 8, lx + 28)
         ctx.strokeStyle = color
         ctx.lineWidth = 1.5
@@ -874,7 +870,7 @@ function drawCausalTrace(
         const pillH = 15
         const px = Math.min(Math.max(stubEnd + 4, 6), Math.max(6, w - pillW - 6))
         const py = Math.min(Math.max(ly - pillH / 2, visTop + 2), Math.max(visTop + 2, visBot - pillH - 2))
-        ctx.fillStyle = 'rgba(15,17,22,0.92)'
+        ctx.fillStyle = theme.overlayPillBg
         ctx.strokeStyle = color
         ctx.lineWidth = 1
         ctx.beginPath()

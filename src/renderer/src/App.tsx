@@ -27,7 +27,7 @@ import { StatusBar } from './components/StatusBar'
 import { TopBar } from './components/TopBar'
 import { Waveform } from './components/Waveform'
 import { load, save, toSaved } from './settings'
-import { get, set, useStore } from './store'
+import { get, set, syncSystemTheme, useStore } from './store'
 
 async function jumpEdge(forward: boolean) {
   const { hover, channels, view, plotWidth } = get()
@@ -128,6 +128,11 @@ function onKey(e: KeyboardEvent) {
 
 export function App() {
   useEffect(() => {
+    syncSystemTheme()
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: light)') : null
+    const onScheme = () => syncSystemTheme()
+    mq?.addEventListener?.('change', onScheme)
+
     // Save only once the saved settings are restored, so start-up defaults never overwrite them.
     let offSave = () => {}
     const startSaving = () => {
@@ -173,6 +178,7 @@ export function App() {
       else if (cmd === 'reset') resetSettings()
     })
     return () => {
+      mq?.removeEventListener?.('change', onScheme)
       offSave()
       clearTimeout(timer)
       window.removeEventListener('keydown', onKey)

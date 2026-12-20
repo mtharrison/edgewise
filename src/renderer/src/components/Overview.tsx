@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { engine } from '../api'
 import { clampView } from '../actions'
-import { THEME } from '../draw'
 import { fmtTime } from '../format'
 import { get, set, useStore } from '../store'
+import { adaptTraceColor, getCanvasTheme, type CanvasTheme } from '../theme'
 import type { Bookmark } from '../types'
 
 export interface OverviewIndicator {
@@ -20,7 +20,8 @@ export function buildOverviewIndicators(
   trigger: number | null,
   markers: { a: number | null; b: number | null },
   bookmarks: Bookmark[],
-  samples: number
+  samples: number,
+  theme: CanvasTheme = getCanvasTheme()
 ): OverviewIndicator[] {
   if (samples <= 0) return []
   const out: OverviewIndicator[] = []
@@ -34,7 +35,7 @@ export function buildOverviewIndicators(
       badge: null,
       label: bm.label.trim() || 'Bookmark',
       sample: bm.sample,
-      color: bm.color
+      color: adaptTraceColor(bm.color, theme.mode)
     })
   }
   if (trigger !== null && inRange(trigger)) {
@@ -44,7 +45,7 @@ export function buildOverviewIndicators(
       badge: 'T',
       label: 'Trigger (T)',
       sample: trigger,
-      color: THEME.trigger
+      color: theme.trigger
     })
   }
   if (markers.a !== null && inRange(markers.a)) {
@@ -54,7 +55,7 @@ export function buildOverviewIndicators(
       badge: 'A',
       label: 'Marker A',
       sample: markers.a,
-      color: THEME.markerA
+      color: theme.markerA
     })
   }
   if (markers.b !== null && inRange(markers.b)) {
@@ -64,7 +65,7 @@ export function buildOverviewIndicators(
       badge: 'B',
       label: 'Marker B',
       sample: markers.b,
-      color: THEME.markerB
+      color: theme.markerB
     })
   }
   return out
@@ -109,12 +110,14 @@ export function Overview() {
   const channels = useStore((s) => s.channels)
   const markers = useStore((s) => s.markers)
   const bookmarks = useStore((s) => s.bookmarks)
+  const resolvedTheme = useStore((s) => s.resolvedTheme)
+  const theme = useMemo(() => getCanvasTheme(resolvedTheme), [resolvedTheme])
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [hoverTip, setHoverTip] = useState<HoverTip | null>(null)
 
   const indicators = useMemo(
-    () => buildOverviewIndicators(status.trigger, markers, bookmarks, status.samples),
-    [status.trigger, markers, bookmarks, status.samples]
+    () => buildOverviewIndicators(status.trigger, markers, bookmarks, status.samples, theme),
+    [status.trigger, markers, bookmarks, status.samples, theme]
   )
 
   const hoveredIds = useMemo(() => new Set(hoverTip?.items.map((i) => i.id) ?? []), [hoverTip])
@@ -169,7 +172,7 @@ export function Overview() {
           for (let t = toggles; t; t &= t - 1) bits++
           if (!bits) continue
           const bh = 3 + (bits / 8) * (h - 8)
-          ctx.fillStyle = `rgba(124,108,255,${0.35 + 0.08 * bits})`
+          ctx.fillStyle = `rgba(${theme.overviewBarRgb},${0.32 + 0.08 * bits})`
           ctx.fillRect(i / dpr, (h - bh) / 2, 1 / dpr, bh)
         }
       }
@@ -180,7 +183,7 @@ export function Overview() {
         const bx = indicatorX(markers.b, n, w)
         const left = Math.min(ax, bx)
         const spanW = Math.max(Math.abs(bx - ax), 1)
-        ctx.fillStyle = 'rgba(124,108,255,0.14)'
+        ctx.fillStyle = theme.overviewRangeBand
         ctx.fillRect(left, 1, spanW, h - 2)
       }
 
@@ -189,8 +192,8 @@ export function Overview() {
       const x1 = ((view.start + view.spp * plotWidth) / n) * w
       const vx = Math.max(0, x0)
       const vw = Math.max(3, Math.min(w, x1) - vx)
-      ctx.fillStyle = 'rgba(255,255,255,0.08)'
-      ctx.strokeStyle = 'rgba(255,255,255,0.45)'
+      ctx.fillStyle = theme.overviewViewportFill
+      ctx.strokeStyle = theme.overviewViewportStroke
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.roundRect(vx + 0.5, 1.5, Math.max(1, vw - 1), h - 3, 4)
@@ -204,7 +207,7 @@ export function Overview() {
         const isHovered = hoveredIds.has(ind.id)
 
         // Contrast halo behind line so ticks pop over both busy activity bars and the viewport border.
-        ctx.strokeStyle = 'rgba(10,11,15,0.78)'
+        ctx.strokeStyle = theme.overviewHalo
         ctx.lineWidth = isHovered ? 3.5 : 3
         ctx.beginPath()
         ctx.moveTo(px, 1)
@@ -228,14 +231,14 @@ export function Overview() {
           const bx = Math.max(1, Math.min(w - bw - 1, Math.round(rawX - bw / 2)))
           const by = 1
           ctx.fillStyle = ind.color
-          ctx.strokeStyle = isHovered ? '#ffffff' : 'rgba(10,11,15,0.8)'
+          ctx.strokeStyle = isHovered ? theme.overviewHoverRing : theme.overviewHalo
           ctx.lineWidth = 1
           ctx.beginPath()
           ctx.roundRect(bx + 0.5, by + 0.5, bw - 1, bh - 1, 2.5)
           ctx.fill()
           ctx.stroke()
 
-          ctx.fillStyle = '#0a0b0f'
+          ctx.fillStyle = theme.flagText
           ctx.font = '700 8.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, sans-serif'
           ctx.textAlign = 'center'
           ctx.textBaseline = 'middle'
@@ -247,7 +250,7 @@ export function Overview() {
           const cy = h - 5
           const r = isHovered ? 4 : 3.5
           ctx.fillStyle = ind.color
-          ctx.strokeStyle = isHovered ? '#ffffff' : 'rgba(10,11,15,0.85)'
+          ctx.strokeStyle = isHovered ? theme.overviewHoverRing : theme.overviewHalo
           ctx.lineWidth = 1
           ctx.beginPath()
           ctx.moveTo(cx, cy - r)
@@ -276,7 +279,7 @@ export function Overview() {
     return () => {
       cancelled = true
     }
-  }, [status.captureId, status.samples, status.trigger, view, plotWidth, channels, markers, bookmarks, indicators, hoveredIds, size.w, size.h])
+  }, [status.captureId, status.samples, status.trigger, view, plotWidth, channels, markers, bookmarks, indicators, hoveredIds, size.w, size.h, theme])
 
   const jump = (e: React.PointerEvent) => {
     if (e.buttons !== 1) return
@@ -346,11 +349,11 @@ export function Overview() {
             transform: 'translateX(-50%)',
             pointerEvents: 'none',
             zIndex: 60,
-            background: 'var(--panel-2)',
+            background: 'var(--surface-popover)',
             border: '1px solid var(--border-2)',
             borderRadius: 6,
             padding: '5px 8px',
-            boxShadow: '0 6px 20px rgba(0,0,0,0.45)',
+            boxShadow: 'var(--shadow-popover)',
             display: 'flex',
             flexDirection: 'column',
             gap: 3,

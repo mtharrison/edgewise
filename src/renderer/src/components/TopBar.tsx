@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Circle, ClipboardCheck, Command, Filter, FolderOpen, Play, RefreshCw, Square, Trash2, Zap } from 'lucide-react'
+import { Check, Circle, ClipboardCheck, Command, Filter, FolderOpen, Monitor, Moon, Play, RefreshCw, Square, Sun, Trash2, Zap } from 'lucide-react'
 import { bridge } from '../api'
 import {
   clearCapture,
@@ -14,7 +14,8 @@ import {
   toggleCapture
 } from '../actions'
 import { fmtCount, fmtRate, fmtTime } from '../format'
-import { DURATIONS, set, useStore } from '../store'
+import { DURATIONS, set, setTheme, useStore } from '../store'
+import type { ThemeMode } from '../theme'
 import type { PulseTrigger } from '../types'
 
 const COND_LABEL = { rising: '↑ Rising', falling: '↓ Falling', edge: '↕ Any edge', high: '▔ High', low: '▁ Low' }
@@ -94,12 +95,13 @@ export function TopBar() {
           {dev.note}
         </div>
       )}
+      <ThemeMenu />
       <button className="icon-btn ghost" title={`Command palette (${MOD}K)`} onClick={() => set({ paletteOpen: true })}>
         <Command size={15} />
       </button>
       <button
         className="icon-btn ghost"
-        title={`Copy AI / diagnostic report (${MOD}⇧C)`}
+        title={`Copy diagnostic report (${MOD}⇧C)`}
         onClick={copyDiagnosticReport}
         disabled={status.samples === 0}
       >
@@ -352,17 +354,71 @@ function TriggerChip() {
   )
 }
 
+const THEME_OPTIONS: { mode: ThemeMode; label: string; desc: string }[] = [
+  { mode: 'dark', label: 'Dark', desc: 'Low-glare bench palette' },
+  { mode: 'light', label: 'Light', desc: 'High-contrast datasheet & lab notes' },
+  { mode: 'system', label: 'System', desc: 'Match operating system appearance' }
+]
+
+function ThemeMenu() {
+  const theme = useStore((s) => s.theme)
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+  }, [open])
+
+  const Icon = theme === 'light' ? Sun : theme === 'system' ? Monitor : Moon
+  const label = theme === 'light' ? 'Light' : theme === 'system' ? 'System' : 'Dark'
+  return (
+    <div className="theme-menu-wrap" ref={ref}>
+      <button
+        className={`icon-btn ghost ${open ? 'active' : ''}`}
+        aria-label="Theme"
+        data-theme-mode={theme}
+        title={`Appearance: ${label} (click to switch Dark / Light / System)`}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Icon size={15} />
+      </button>
+      {open && (
+        <div className="popover sm theme-popover" role="menu" aria-label="Appearance theme">
+          <div className="popover-title">Appearance</div>
+          <div className="gf-list">
+            {THEME_OPTIONS.map((opt) => (
+              <button
+                key={opt.mode}
+                role="menuitemradio"
+                aria-checked={theme === opt.mode}
+                className={`gf-opt theme-opt ${theme === opt.mode ? 'on' : ''}`}
+                onClick={() => {
+                  setTheme(opt.mode)
+                  setOpen(false)
+                }}
+              >
+                <span className="theme-opt-text">
+                  <span className="theme-opt-name">{opt.label}</span>
+                  <span className="theme-opt-desc">{opt.desc}</span>
+                </span>
+                {theme === opt.mode && <Check size={13} className="theme-opt-check" />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Logo({ busy }: { busy: boolean }) {
   return (
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" className={busy ? 'logo-busy' : undefined}>
-      <rect x="1" y="1" width="22" height="22" rx="6" fill="url(#lg)" />
-      <path d="M5 15h3V9h4v6h3V9h4" stroke="#fff" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
-      <defs>
-        <linearGradient id="lg" x1="0" y1="0" x2="24" y2="24">
-          <stop stopColor="#7c6cff" />
-          <stop offset="1" stopColor="#22d3ee" />
-        </linearGradient>
-      </defs>
+      <rect x="1" y="1" width="22" height="22" rx="6" fill="var(--logo-bg)" stroke="var(--logo-border)" strokeWidth="1" />
+      <path d="M5 15h3V9h4v6h3V9h4" stroke="var(--logo-stroke)" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
     </svg>
   )
 }

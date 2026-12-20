@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Crosshair, Pencil, Play, Plus, Sparkles, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Crosshair, Pencil, Play, Plus, ScanSearch, Trash2, X } from 'lucide-react'
 import {
   addContractRule,
   clearContractBracket,
@@ -263,7 +263,7 @@ export function ContractsPanel() {
           onClick={() => void suggestContractsFromDecoders()}
           title="Derive setup, hold, and clock-width contracts from active SPI/I²C/Parallel/UART decoders"
         >
-          <Sparkles size={11} />
+          <ScanSearch size={11} />
           Auto-Suggest
         </button>
         <button

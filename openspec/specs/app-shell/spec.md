@@ -31,7 +31,7 @@ Space SHALL start or stop a capture. Shortcuts SHALL be ignored while typing in 
 - **THEN** the space goes into the name and no capture starts
 
 ### Requirement: Top bar
-The top bar SHALL offer a device picker with a rescan button, a sample-rate picker limited to the device's rates, a duration picker (1 ms, 10 ms, 100 ms, 500 ms, 1 s, 2 s, 5 s, 10 s, 30 s, or Until stopped) showing each option's sample count, the trigger chip, the selected device's note, an open-file button, a clear button, and a capture button. These pickers SHALL be disabled while a capture is in progress. The capture button SHALL show Start, Stop, Armed while waiting for a trigger, or the progress message while starting, and SHALL fill in proportion to progress towards the sample limit.
+The top bar SHALL offer a device picker with a rescan button, a sample-rate picker limited to the device's rates, a duration picker (1 ms, 10 ms, 100 ms, 500 ms, 1 s, 2 s, 5 s, 10 s, 30 s, or Until stopped) showing each option's sample count, the trigger chip, the glitch filter chip, the selected device's note, an appearance theme switcher (Dark, Light, System), a command palette button, a diagnostic report button, an open-file button, a clear button, and a restrained high-contrast capture button. These capture pickers SHALL be disabled while a capture is in progress. The capture button SHALL show Start, Stop, Armed while waiting for a trigger, or the progress message while starting, and SHALL fill in proportion to progress towards the sample limit.
 
 #### Scenario: Progress fill
 - **WHEN** a 1 s capture is half complete
@@ -45,7 +45,7 @@ On launch, and every 3 seconds while no capture is in progress, the UI SHALL ref
 - **THEN** the board appears in the device picker within about 3 seconds and the demo stays selected
 
 ### Requirement: Status bar and notifications
-The status bar SHALL show the acquisition state (Ready, Starting, Waiting for trigger, Capturing, Done, Error), and, once samples exist, the sample count, capture duration, sample rate and time per grid division. Errors from actions and failed captures SHALL appear as a notification in the status bar for 4 seconds.
+The status bar SHALL show the acquisition state (Ready, Starting, Waiting for trigger, Capturing, Done with a subtle neutral/muted completion indicator, Error), and, once samples exist, the sample count and time per grid division without duplicating the top bar's sample rate or duration controls. Errors from actions and failed captures SHALL appear as a notification in the status bar for 4 seconds.
 
 #### Scenario: Capture error
 - **WHEN** a capture ends in the `error` state with a message
@@ -146,8 +146,15 @@ The top bar SHALL offer a Clear button next to the capture button. It SHALL be a
 - **THEN** the Clear button is disabled
 
 ### Requirement: Command palette
-Pressing Cmd/Ctrl+K or clicking the command icon in the top bar SHALL open a keyboard-searchable command palette providing quick access to auto-detection, adding any protocol analyzer, glitch filtering, inspector tabs, bookmarks, file/export actions, diagnostic report copy and capture controls.
+Pressing Cmd/Ctrl+K or clicking the command icon in the top bar SHALL open a keyboard-searchable command palette providing quick access to auto-detection, adding any protocol analyzer, glitch filtering, inspector tabs, bookmarks, file/export actions, diagnostic report copy, appearance theme switching and capture controls.
 
 #### Scenario: Run an action from the command palette
 - **WHEN** the user presses Cmd/Ctrl+K, types "PWM" and presses Enter
 - **THEN** the command palette closes and a PWM analyzer is added
+
+### Requirement: Appearance theme
+The app SHALL let the user switch between Dark, Light, and System themes from the top bar and the command palette, persist the chosen theme across launches, follow OS color-scheme changes while in System mode, and maintain clear contrast across waveforms, decoded pills, gridlines, overview strip, and inspector panels in both Dark and Light themes.
+
+#### Scenario: Switch to Light theme and persist across restart
+- **WHEN** the user selects Light in the top-bar appearance switcher and relaunches the app
+- **THEN** the UI and waveform canvas render with the Light palette both immediately and after restart

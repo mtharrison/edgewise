@@ -31,7 +31,7 @@ import {
   toggleCapture,
   toggleReverseChannels
 } from '../actions'
-import { get, set, useStore } from '../store'
+import { get, set, setTheme, useStore } from '../store'
 import type { DecoderKind } from '../types'
 
 interface PaletteItem {
@@ -53,7 +53,7 @@ export function CommandPalette() {
   const items = useMemo<PaletteItem[]>(
     () => [
       { id: 'auto-detect', category: 'Signal Intelligence', title: 'Auto-Detect Signals & Protocols', hint: '⌘⇧A', run: () => runAutoDetect() },
-      { id: 'copy-report', category: 'Signal Intelligence', title: 'Copy AI / Diagnostic Report (Markdown)', hint: '⌘⇧C', run: () => copyDiagnosticReport() },
+      { id: 'copy-report', category: 'Signal Intelligence', title: 'Copy Diagnostic Report (Markdown)', hint: '⌘⇧C', run: () => copyDiagnosticReport() },
       { id: 'tab-stats', category: 'Inspector', title: 'Open Per-Channel Range Statistics', run: () => set({ inspectorTab: 'stats' }) },
       { id: 'tab-anomalies', category: 'Inspector', title: 'Open Issues & Anomaly Hunter', run: () => set({ inspectorTab: 'anomalies' }) },
       { id: 'tab-diff', category: 'Inspector', title: 'Open Capture Diff (Golden vs. Suspect)', run: () => set({ inspectorTab: 'diff' }) },
@@ -194,6 +194,9 @@ export function CommandPalette() {
       { id: 'reverse-channels', category: 'Layout', title: 'Toggle Bottom-Up Channel Order', run: () => toggleReverseChannels() },
       { id: 'reset-track-order', category: 'Layout', title: 'Reset Custom Track Row Order', run: () => resetTrackOrder() },
       { id: 'clear-markers', category: 'Timing', title: 'Clear Markers A & B', hint: 'Esc', run: () => set({ markers: { a: null, b: null } }) },
+      { id: 'theme-dark', category: 'Appearance', title: 'Theme: Dark', run: () => setTheme('dark') },
+      { id: 'theme-light', category: 'Appearance', title: 'Theme: Light', run: () => setTheme('light') },
+      { id: 'theme-system', category: 'Appearance', title: 'Theme: System (Follow OS)', run: () => setTheme('system') },
       { id: 'clear-cap', category: 'Capture', title: 'Clear Capture…', run: () => clearCapture() },
       { id: 'reset', category: 'Capture', title: 'Reset Capture Settings', run: () => resetSettings() }
     ],
