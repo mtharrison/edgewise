@@ -805,6 +805,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
             note,
             missing_firmware,
             needs_winusb_driver: needs_winusb,
+            voltage_threshold: None,
         })
     })
     .collect()
@@ -1326,6 +1327,7 @@ mod tests {
             pulse_trigger: None,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
+            voltage_threshold: None,
         };
         e.start(opts).expect("engine.start failed");
         let deadline = Instant::now() + Duration::from_secs(10);

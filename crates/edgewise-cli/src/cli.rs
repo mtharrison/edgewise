@@ -56,6 +56,10 @@ pub struct CaptureArgs {
     #[arg(long, default_value_t = 0.1)]
     pub pretrigger: f64,
 
+    /// Input logic voltage threshold in volts (for programmable hardware such as SLogic16U3)
+    #[arg(long, value_name = "VOLTS")]
+    pub threshold: Option<f64>,
+
     /// Maximum wait time for trigger + capture completion (e.g. 15s)
     #[arg(long)]
     pub timeout: Option<String>,

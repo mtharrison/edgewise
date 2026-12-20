@@ -937,3 +937,38 @@ describe('sigrok host startup ordering', () => {
     }
   })
 })
+
+describe('SLogic16U3 voltage threshold', () => {
+  const slogic16: DeviceInfo = {
+    id: 'slogic:359f:3031:7',
+    name: 'Sipeed SLogic16U3',
+    driver: 'slogic',
+    channels: 16,
+    samplerates: [5_000_000, 100_000_000, 200_000_000, 400_000_000, 800_000_000],
+    defaultSamplerate: 100_000_000,
+    note: null,
+    missingFirmware: null,
+    voltageThreshold: { min: 0.0, max: 6.0, step: 0.1, default: 1.5 }
+  }
+
+  beforeEach(() => {
+    vi.mocked(engine.start).mockReset()
+    vi.mocked(engine.status).mockResolvedValue(status())
+  })
+
+  it('forwards configured voltageThreshold to engine.start only for devices that support it', async () => {
+    vi.mocked(engine.listDevices).mockResolvedValueOnce([slogic16, demo])
+    await refreshDevices()
+    selectDevice(slogic16.id)
+    useStore.setState({ voltageThreshold: 0.9 })
+    await startCapture()
+    expect(vi.mocked(engine.start).mock.calls[0][0]).toMatchObject({
+      deviceId: slogic16.id,
+      voltageThreshold: 0.9
+    })
+
+    selectDevice(demo.id)
+    await startCapture()
+    expect(vi.mocked(engine.start).mock.calls[1][0].voltageThreshold).toBeUndefined()
+  })
+})

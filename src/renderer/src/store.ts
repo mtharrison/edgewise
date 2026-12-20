@@ -144,6 +144,8 @@ export interface State {
   pretrigger: number
   /** Seconds kept before the trigger in an "Until stopped" capture. */
   pretriggerTime: number
+  /** Input logic voltage threshold in volts (used on hardware with programmable DACs such as SLogic16U3). */
+  voltageThreshold: number
   /** Optional pulse-width / glitch trigger condition. */
   pulseTrigger: PulseTrigger | null
   status: Status
@@ -188,6 +190,7 @@ export const useStore = create<State>(() => ({
   duration: 0.1,
   pretrigger: 0.1,
   pretriggerTime: 0.1,
+  voltageThreshold: 1.5,
   pulseTrigger: null,
   status: {
     state: 'idle',

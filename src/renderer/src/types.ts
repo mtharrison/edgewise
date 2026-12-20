@@ -1,3 +1,10 @@
+export interface VoltageThresholdSpec {
+  min: number
+  max: number
+  step: number
+  default: number
+}
+
 export interface DeviceInfo {
   id: string
   name: string
@@ -10,6 +17,8 @@ export interface DeviceInfo {
   missingFirmware: string | null
   /** On Windows, true when a supported FX2/Saleae board lacks a WinUSB driver binding. */
   needsWinusbDriver?: boolean
+  /** Software-adjustable logic threshold range (e.g. Sipeed SLogic16U3 0.0–6.0 V). */
+  voltageThreshold?: VoltageThresholdSpec | null
 }
 
 export type WinUsbInstallStatus =

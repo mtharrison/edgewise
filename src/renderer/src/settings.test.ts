@@ -182,4 +182,42 @@ describe('fitToDevice', () => {
   it('returns null with no devices listed', () => {
     expect(fitToDevice(customised(), [])).toBeNull()
   })
+
+  it('persists and clamps SLogic16U3 voltageThreshold across launches and port changes', () => {
+    const slogic16 = device('slogic:359f:3031:a1', {
+      name: 'Sipeed SLogic16U3',
+      driver: 'slogic',
+      channels: 16,
+      samplerates: [5_000_000, 100_000_000, 200_000_000, 400_000_000, 800_000_000],
+      defaultSamplerate: 100_000_000,
+      voltageThreshold: { min: 0.0, max: 6.0, step: 0.1, default: 1.5 }
+    })
+
+    const saved = toSaved({
+      deviceId: slogic16.id,
+      samplerate: 200_000_000,
+      duration: 0.1,
+      pretrigger: 0.1,
+      pretriggerTime: 0.1,
+      voltageThreshold: 1.8,
+      channels: makeChannels(16),
+      decoders: []
+    })
+    expect(saved.voltageThreshold).toBe(1.8)
+
+    const back = parseSaved(JSON.stringify(saved))!
+    expect(back.voltageThreshold).toBe(1.8)
+
+    // Replugged on a different USB port: reselects the same SLogic model and restores 1.8 V.
+    const moved = { ...slogic16, id: 'slogic:359f:3031:b2' }
+    const fitted = fitToDevice(back, [demo, moved])!
+    expect(fitted.deviceId).toBe('slogic:359f:3031:b2')
+    expect(fitted.samplerate).toBe(200_000_000)
+    expect(fitted.voltageThreshold).toBe(1.8)
+
+    // Invalid or out-of-range persisted threshold falls back to device default (1.5 V).
+    const bad = parseSaved(JSON.stringify({ ...saved, voltageThreshold: 9.5 }))!
+    expect(bad.voltageThreshold).toBeUndefined()
+    expect(fitToDevice(bad, [slogic16])?.voltageThreshold).toBe(1.5)
+  })
 })

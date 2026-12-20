@@ -11,7 +11,7 @@ import {
   restoreSessionChannels,
   restoreSessionUnifiedMarkers
 } from './session'
-import { fitToDevice, overlayChannels, type Saved, type SavedDecoder } from './settings'
+import { clampThreshold, fitToDevice, overlayChannels, type Saved, type SavedDecoder } from './settings'
 import {
   DECODER_COLORS,
   get,
@@ -67,7 +67,9 @@ export function toast(msg: string) {
 export function sameFx2Model(idA: string, idB: string): boolean {
   const vidPid = (id: string) => {
     const [driver, vid, pid] = id.split(':')
-    return (driver === 'fx2' || driver === 'saleae') && vid && pid ? `${driver}:${vid}:${pid}` : null
+    return (driver === 'fx2' || driver === 'saleae' || driver === 'slogic') && vid && pid
+      ? `${driver}:${vid}:${pid}`
+      : null
   }
   const a = vidPid(idA)
   return a !== null && a === vidPid(idB)
@@ -86,6 +88,7 @@ export function restoreSettings(saved: Saved | null) {
       duration: saved.duration,
       pretrigger: saved.pretrigger,
       pretriggerTime: saved.pretriggerTime,
+      ...(saved.voltageThreshold !== undefined ? { voltageThreshold: saved.voltageThreshold } : {}),
       decoderPlacement: saved.decoderPlacement ?? 'below',
       reverseChannels: saved.reverseChannels ?? false
     })
@@ -113,8 +116,17 @@ export async function refreshDevices({ rescan = false } = {}) {
   const fitted = pendingRestore && fitToDevice(pendingRestore, list)
   pendingRestore = null
   if (fitted) {
-    const { deviceId, samplerate, channels, decoderPlacement, reverseChannels, trackOrder } = fitted
-    set({ devices: list, deviceConnected: true, deviceId, samplerate, channels, decoderPlacement, reverseChannels })
+    const { deviceId, samplerate, voltageThreshold, channels, decoderPlacement, reverseChannels, trackOrder } = fitted
+    set({
+      devices: list,
+      deviceConnected: true,
+      deviceId,
+      samplerate,
+      voltageThreshold,
+      channels,
+      decoderPlacement,
+      reverseChannels
+    })
     await restoreDecoders(fitted.decoders, trackOrder)
     return
   }
@@ -147,7 +159,24 @@ export function selectDevice(id: string) {
   // user picks something else it must not be reselected if it reappears.
   const nextDevices = !deviceConnected && prevId && prevId !== id ? devices.filter((d) => d.id !== prevId) : devices
   const clearPrompt = prevId !== id ? { driverPromptDeviceId: null } : {}
-  set({ deviceId: id, samplerate: rate, deviceConnected: true, devices: nextDevices, ...clearPrompt })
+  const thresholdPatch = dev.voltageThreshold
+    ? {
+        voltageThreshold: clampThreshold(
+          get().voltageThreshold,
+          dev.voltageThreshold.min,
+          dev.voltageThreshold.max,
+          dev.voltageThreshold.step
+        )
+      }
+    : {}
+  set({
+    deviceId: id,
+    samplerate: rate,
+    deviceConnected: true,
+    devices: nextDevices,
+    ...thresholdPatch,
+    ...clearPrompt
+  })
   if (get().channels.length !== dev.channels) set({ channels: makeChannels(dev.channels) })
 }
 
@@ -169,7 +198,8 @@ export function resetSettings() {
     if (isSigrokConfig(d.config)) void bridge.sigrokRemoveDecoder?.(d.id)
     else engine.removeDecoder(d.id)
   }
-  const { duration, pretrigger, pretriggerTime, samplerate, table, contracts, pipeline } = useStore.getInitialState()
+  const { duration, pretrigger, pretriggerTime, voltageThreshold, samplerate, table, contracts, pipeline } =
+    useStore.getInitialState()
   set({
     decoders: [],
     decoderPlacement: 'below',
@@ -182,6 +212,7 @@ export function resetSettings() {
     duration,
     pretrigger,
     pretriggerTime,
+    voltageThreshold,
     samplerate,
     pulseTrigger: null
   })
@@ -288,7 +319,8 @@ export async function startCapture() {
       trigger,
       ...(pulseTrigger ? { pulseTrigger } : {}),
       pretrigger,
-      pretriggerTime
+      pretriggerTime,
+      ...(dev?.voltageThreshold ? { voltageThreshold: get().voltageThreshold } : {})
     })
     await pollStatus()
   } catch (e) {

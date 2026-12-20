@@ -415,6 +415,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
             pulse_trigger,
             pretrigger: args.pretrigger,
             pretrigger_time: 0.1,
+            voltage_threshold: args.threshold,
         })
         .map_err(CliError)?;
 
