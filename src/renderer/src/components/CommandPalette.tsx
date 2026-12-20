@@ -16,17 +16,20 @@ import {
   pageBy,
   pinReference,
   resetSettings,
+  resetTrackOrder,
   runAutoDetect,
   runCaptureDiff,
   runPipelineTrace,
   runTimingContracts,
   saveFile,
+  setDecoderPlacement,
   setGlitchFilter,
   showAllChannels,
   suggestContractsFromDecoders,
   suggestPipelinesFromContext,
   toast,
-  toggleCapture
+  toggleCapture,
+  toggleReverseChannels
 } from '../actions'
 import { get, set, useStore } from '../store'
 import type { DecoderKind } from '../types'
@@ -186,6 +189,10 @@ export function CommandPalette() {
         run: () => toast('Drag on the waveform with Shift or Right-Click to zoom to a span')
       },
       { id: 'show-all-ch', category: 'Channels', title: 'Show All Hidden Channels', run: () => showAllChannels() },
+      { id: 'decodes-above', category: 'Layout', title: 'Place Decoder Rows Above Signals', run: () => setDecoderPlacement('above') },
+      { id: 'decodes-below', category: 'Layout', title: 'Place Decoder Rows Below Signals', run: () => setDecoderPlacement('below') },
+      { id: 'reverse-channels', category: 'Layout', title: 'Toggle Bottom-Up Channel Order', run: () => toggleReverseChannels() },
+      { id: 'reset-track-order', category: 'Layout', title: 'Reset Custom Track Row Order', run: () => resetTrackOrder() },
       { id: 'clear-markers', category: 'Timing', title: 'Clear Markers A & B', hint: 'Esc', run: () => set({ markers: { a: null, b: null } }) },
       { id: 'clear-cap', category: 'Capture', title: 'Clear Capture…', run: () => clearCapture() },
       { id: 'reset', category: 'Capture', title: 'Reset Capture Settings', run: () => resetSettings() }

@@ -1,10 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, Zap } from 'lucide-react'
+import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, GripVertical, Rows3, Zap } from 'lucide-react'
 import { bridge, engine } from '../api'
-import { cycleTrigger, frameSpan, panBy, reorderChannels, showAllChannels, updateChannel, zoomAt, zoomToSpan } from '../actions'
+import {
+  cycleTrigger,
+  frameSpan,
+  panBy,
+  reorderTrack,
+  resetTrackOrder,
+  setDecoderPlacement,
+  setReverseChannels,
+  showAllChannels,
+  updateChannel,
+  zoomAt,
+  zoomToSpan
+} from '../actions'
 import { annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
 import { fmtFreq, fmtTime } from '../format'
-import { CH_H, layoutRows, RULER_H, type Row } from '../layout'
+import { CH_H, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
 import { get, PALETTE, set, useStore } from '../store'
 import type { Annotation, Channel, TriggerCondition } from '../types'
 import { annotationAt } from '../view'
@@ -56,19 +68,47 @@ const HIT_PX = 2
 export function Waveform() {
   const channels = useStore((s) => s.channels)
   const decoders = useStore((s) => s.decoders)
-  const rows = useMemo(() => layoutRows(channels, decoders), [channels, decoders])
+  const decoderPlacement = useStore((s) => s.decoderPlacement)
+  const reverseChannels = useStore((s) => s.reverseChannels)
+  const trackOrder = useStore((s) => s.trackOrder)
+  const rows = useMemo(
+    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder }),
+    [channels, decoders, decoderPlacement, reverseChannels, trackOrder]
+  )
   const totalH = (rows.at(-1)?.y ?? 0) + (rows.at(-1)?.h ?? 0)
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const plotRef = useRef<HTMLDivElement>(null)
   const gutterRef = useRef<HTMLDivElement>(null)
+  const layoutBtnRef = useRef<HTMLButtonElement>(null)
+  const layoutMenuRef = useRef<HTMLDivElement>(null)
   const size = useRef({ w: 0, h: 0, dpr: 1 })
   const rowsRef = useRef<Row[]>(rows)
   const scrollRef = useRef(0)
   rowsRef.current = rows
 
-  const [dragChannel, setDragChannel] = useState<number | null>(null)
-  const [dropTarget, setDropTarget] = useState<number | null>(null)
+  const [dragKey, setDragKey] = useState<string | null>(null)
+  const dragKeyRef = useRef<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const [layoutOpen, setLayoutOpen] = useState(false)
+
+  useEffect(() => {
+    if (!layoutOpen) return
+    const close = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (layoutMenuRef.current?.contains(target) || layoutBtnRef.current?.contains(target)) return
+      setLayoutOpen(false)
+    }
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLayoutOpen(false)
+    }
+    window.addEventListener('mousedown', close)
+    window.addEventListener('keydown', onEsc)
+    return () => {
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('keydown', onEsc)
+    }
+  }, [layoutOpen])
 
   // ---- zoom-to-annotation: modifier state and the annotation under the pointer ----
   const modRef = useRef(false)
@@ -566,6 +606,29 @@ export function Waveform() {
   }, [])
 
   const hidden = channels.filter((c) => !c.visible)
+  const layoutActive = decoderPlacement === 'above' || reverseChannels || trackOrder.length > 0
+  const rowKeys = rows.map(rowTrackKey)
+  const dragIdx = dragKey ? rowKeys.indexOf(dragKey) : -1
+
+  const beginDrag = (key: string, e: React.DragEvent) => {
+    dragKeyRef.current = key
+    setDragKey(key)
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', key)
+  }
+
+  const endDrag = () => {
+    dragKeyRef.current = null
+    setDragKey(null)
+    setDropTarget(null)
+  }
+
+  const handleDrop = (targetKey: string, e: React.DragEvent) => {
+    e.preventDefault()
+    const from = dragKeyRef.current || e.dataTransfer.getData('text/plain')
+    if (from && from !== targetKey) reorderTrack(from, targetKey)
+    endDrag()
+  }
 
   return (
     <div className="wave">
@@ -579,45 +642,119 @@ export function Waveform() {
       >
         <div className="gutter-head" style={{ height: RULER_H }}>
           <span>Channels</span>
-          {hidden.length > 0 && (
-            <button className="link" onClick={showAllChannels}>
-              Show {hidden.length} hidden
+          <div className="gutter-head-actions">
+            {hidden.length > 0 && (
+              <button className="link" onClick={showAllChannels}>
+                Show {hidden.length} hidden
+              </button>
+            )}
+            <button
+              ref={layoutBtnRef}
+              className={`icon-btn gutter-layout-btn ${layoutActive ? 'on' : ''}`}
+              title="Track layout & decoder placement"
+              aria-label="Track layout"
+              aria-expanded={layoutOpen}
+              onClick={() => setLayoutOpen((v) => !v)}
+            >
+              <Rows3 size={13} />
             </button>
-          )}
+          </div>
         </div>
         <div style={{ height: totalH + 40, position: 'relative' }}>
-          {rows.map((r) =>
-            r.kind === 'channel' ? (
+          {rows.map((r, idx) => {
+            const key = rowTrackKey(r)
+            const isTarget = dropTarget === key && dragKey !== key
+            const dropPos: 'none' | 'before' | 'after' = !isTarget
+              ? 'none'
+              : dragIdx >= 0 && dragIdx < idx
+                ? 'after'
+                : 'before'
+            return r.kind === 'channel' ? (
               <ChannelLabel
-                key={`c${r.ch.index}`}
+                key={key}
+                trackKey={key}
                 ch={r.ch}
                 top={r.y}
-                isDropTarget={dropTarget === r.ch.index && dragChannel !== r.ch.index}
-                onDragStart={() => setDragChannel(r.ch.index)}
+                isDragging={dragKey === key}
+                dropPos={dropPos}
+                onDragStart={(e) => beginDrag(key, e)}
                 onDragOver={(e) => {
                   e.preventDefault()
-                  if (dragChannel !== null) setDropTarget(r.ch.index)
+                  e.dataTransfer.dropEffect = 'move'
+                  if (dragKeyRef.current) setDropTarget(key)
                 }}
-                onDrop={() => {
-                  if (dragChannel !== null) reorderChannels(dragChannel, r.ch.index)
-                  setDragChannel(null)
-                  setDropTarget(null)
-                }}
-                onDragEnd={() => {
-                  setDragChannel(null)
-                  setDropTarget(null)
-                }}
+                onDrop={(e) => handleDrop(key, e)}
+                onDragEnd={endDrag}
               />
             ) : (
-              <div key={`d${r.dec.id}:${r.row}`} className="dec-label" style={{ top: r.y, height: r.h }}>
+              <div
+                key={key}
+                data-track-key={key}
+                className={`dec-label ${dragKey === key ? 'dragging' : ''} ${dropPos === 'before' ? 'drop-target' : dropPos === 'after' ? 'drop-target-after' : ''}`}
+                style={{ top: r.y, height: r.h }}
+                draggable
+                title="Drag to reorder"
+                onDragStart={(e) => beginDrag(key, e)}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = 'move'
+                  if (dragKeyRef.current) setDropTarget(key)
+                }}
+                onDrop={(e) => handleDrop(key, e)}
+                onDragEnd={endDrag}
+              >
+                <span className="dec-grip" aria-hidden="true">
+                  <GripVertical size={11} />
+                </span>
                 <span className="dot" style={{ background: r.dec.color }} />
                 <span className="dec-name">{r.dec.name}</span>
                 <span className="dec-row">{r.label}</span>
               </div>
             )
-          )}
+          })}
         </div>
       </div>
+      {layoutOpen && (
+        <div className="popover layout-menu" ref={layoutMenuRef}>
+          <div className="popover-title">Track layout</div>
+          <div className="layout-row">
+            <span className="layout-label">Decoder rows</span>
+            <div className="layout-seg" role="group" aria-label="Decoder row placement">
+              <button
+                className={decoderPlacement === 'below' ? 'on' : ''}
+                onClick={() => setDecoderPlacement('below')}
+              >
+                Below signals
+              </button>
+              <button
+                className={decoderPlacement === 'above' ? 'on' : ''}
+                onClick={() => setDecoderPlacement('above')}
+              >
+                Above signals
+              </button>
+            </div>
+          </div>
+          <div className="layout-row">
+            <span className="layout-label">Channel order</span>
+            <div className="layout-seg" role="group" aria-label="Channel order">
+              <button className={!reverseChannels ? 'on' : ''} onClick={() => setReverseChannels(false)}>
+                Top-down
+              </button>
+              <button className={reverseChannels ? 'on' : ''} onClick={() => setReverseChannels(true)}>
+                Bottom-up
+              </button>
+            </div>
+          </div>
+          <div className="layout-foot">
+            <span className="muted">Drag any channel or decoder row in the gutter to reorder.</span>
+            {trackOrder.length > 0 && (
+              <button className="link" onClick={resetTrackOrder}>
+                Reset order
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div
         className="plot"
         ref={plotRef}
@@ -645,20 +782,24 @@ export function Waveform() {
 }
 
 function ChannelLabel({
+  trackKey,
   ch,
   top,
-  isDropTarget,
+  isDragging,
+  dropPos,
   onDragStart,
   onDragOver,
   onDrop,
   onDragEnd
 }: {
+  trackKey: string
   ch: Channel
   top: number
-  isDropTarget: boolean
-  onDragStart: () => void
+  isDragging: boolean
+  dropPos: 'none' | 'before' | 'after'
+  onDragStart: (e: React.DragEvent) => void
   onDragOver: (e: React.DragEvent) => void
-  onDrop: () => void
+  onDrop: (e: React.DragEvent) => void
   onDragEnd: () => void
 }) {
   const [editing, setEditing] = useState(false)
@@ -674,7 +815,8 @@ function ChannelLabel({
 
   return (
     <div
-      className={`ch-label ${isDropTarget ? 'drop-target' : ''}`}
+      data-track-key={trackKey}
+      className={`ch-label ${isDragging ? 'dragging' : ''} ${dropPos === 'before' ? 'drop-target' : dropPos === 'after' ? 'drop-target-after' : ''}`}
       style={{ top, height: CH_H }}
       draggable={!editing}
       onDragStart={onDragStart}

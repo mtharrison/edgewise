@@ -54,6 +54,8 @@ export const DURATIONS = [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 0]
 
 export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'bookmarks' | 'diff' | 'contracts' | 'pipeline'
 
+export type DecoderPlacement = 'below' | 'above'
+
 export type PipelineStatusFilter = 'all' | CausalTraceStatus
 
 export interface PipelineState {
@@ -130,6 +132,10 @@ export interface State {
   status: Status
   channels: Channel[]
   decoders: DecoderInst[]
+  decoderPlacement: DecoderPlacement
+  reverseChannels: boolean
+  /** Custom interleaved gutter row order (`ch:<index>` and `dec:<id>:<row>`); empty = automatic. */
+  trackOrder: string[]
   view: View
   plotWidth: number
   follow: boolean
@@ -173,6 +179,9 @@ export const useStore = create<State>(() => ({
   },
   channels: makeChannels(8),
   decoders: [],
+  decoderPlacement: 'below',
+  reverseChannels: false,
+  trackOrder: [],
   view: { start: 0, spp: 1000 },
   plotWidth: 1000,
   follow: true,

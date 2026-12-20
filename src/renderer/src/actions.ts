@@ -1,5 +1,6 @@
 import { bridge, engine } from './api'
 import { fmtTime } from './format'
+import { layoutRows, rowTrackKey } from './layout'
 import { fitToDevice, overlayChannels, type Saved, type SavedDecoder } from './settings'
 import {
   BOOKMARK_COLORS,
@@ -10,6 +11,7 @@ import {
   useStore,
   type ContractScope,
   type ContractsState,
+  type DecoderPlacement,
   type PipelineState,
   type PipelineStatusFilter
 } from './store'
@@ -64,7 +66,15 @@ let pendingRestore: Saved | null = null
  */
 export function restoreSettings(saved: Saved | null) {
   pendingRestore = saved
-  if (saved) set({ duration: saved.duration, pretrigger: saved.pretrigger, pretriggerTime: saved.pretriggerTime })
+  if (saved) {
+    set({
+      duration: saved.duration,
+      pretrigger: saved.pretrigger,
+      pretriggerTime: saved.pretriggerTime,
+      decoderPlacement: saved.decoderPlacement ?? 'below',
+      reverseChannels: saved.reverseChannels ?? false
+    })
+  }
 }
 
 /**
@@ -88,9 +98,9 @@ export async function refreshDevices({ rescan = false } = {}) {
   const fitted = pendingRestore && fitToDevice(pendingRestore, list)
   pendingRestore = null
   if (fitted) {
-    const { deviceId, samplerate, channels } = fitted
-    set({ devices: list, deviceConnected: true, deviceId, samplerate, channels })
-    await restoreDecoders(fitted.decoders)
+    const { deviceId, samplerate, channels, decoderPlacement, reverseChannels, trackOrder } = fitted
+    set({ devices: list, deviceConnected: true, deviceId, samplerate, channels, decoderPlacement, reverseChannels })
+    await restoreDecoders(fitted.decoders, trackOrder)
     return
   }
   const { deviceId, devices: prevDevices } = get()
@@ -141,7 +151,20 @@ export function resetSettings() {
   inFlightPipelineToken = null
   for (const d of decoders) engine.removeDecoder(d.id)
   const { duration, pretrigger, pretriggerTime, samplerate, table, contracts, pipeline } = useStore.getInitialState()
-  set({ decoders: [], table, contracts, pipeline, duration, pretrigger, pretriggerTime, samplerate, pulseTrigger: null })
+  set({
+    decoders: [],
+    decoderPlacement: 'below',
+    reverseChannels: false,
+    trackOrder: [],
+    table,
+    contracts,
+    pipeline,
+    duration,
+    pretrigger,
+    pretriggerTime,
+    samplerate,
+    pulseTrigger: null
+  })
   if (devices.length) selectDevice(devices[0].id)
   set({ channels: makeChannels(get().channels.length) })
 }
@@ -396,6 +419,62 @@ export function reorderChannels(fromIndex: number, toIndex: number) {
   set({ channels: list })
 }
 
+export function setDecoderPlacement(decoderPlacement: DecoderPlacement) {
+  set({ decoderPlacement, trackOrder: [] })
+}
+
+export function toggleDecoderPlacement() {
+  setDecoderPlacement(get().decoderPlacement === 'above' ? 'below' : 'above')
+}
+
+export function setReverseChannels(reverseChannels: boolean) {
+  set({ reverseChannels, trackOrder: [] })
+}
+
+export function toggleReverseChannels() {
+  setReverseChannels(!get().reverseChannels)
+}
+
+export function resetTrackOrder() {
+  set({ trackOrder: [] })
+}
+
+/**
+ * Reorders any gutter row (`ch:<index>` or `dec:<id>:<row>`) relative to any other row.
+ * When dragging two channels with no custom decoder placement yet, updates `channels` directly
+ * so automatic decoder attachment continues to follow them; otherwise records an interleaved
+ * `trackOrder` that persists across reloads.
+ */
+export function reorderTrack(fromKey: string, toKey: string) {
+  if (fromKey === toKey) return
+  const { channels, decoders, decoderPlacement, reverseChannels, trackOrder } = get()
+  if (trackOrder.length === 0 && fromKey.startsWith('ch:') && toKey.startsWith('ch:')) {
+    const fromCh = Number(fromKey.slice(3))
+    const toCh = Number(toKey.slice(3))
+    if (!reverseChannels) {
+      reorderChannels(fromCh, toCh)
+      return
+    }
+    const visual = [...channels].reverse()
+    const a = visual.findIndex((c) => c.index === fromCh)
+    const b = visual.findIndex((c) => c.index === toCh)
+    if (a < 0 || b < 0) return
+    const [moved] = visual.splice(a, 1)
+    visual.splice(b, 0, moved)
+    set({ channels: visual.reverse() })
+    return
+  }
+  const visibleKeys = layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder }).map(rowTrackKey)
+  const a = visibleKeys.indexOf(fromKey)
+  const b = visibleKeys.indexOf(toKey)
+  if (a < 0 || b < 0) return
+  const [moved] = visibleKeys.splice(a, 1)
+  visibleKeys.splice(b, 0, moved)
+  const visibleSet = new Set(visibleKeys)
+  const hiddenPreserved = trackOrder.filter((k) => !visibleSet.has(k))
+  set({ trackOrder: [...visibleKeys, ...hiddenPreserved] })
+}
+
 /** Ordered channel names by hardware channel index (0..n-1) for engine calls. */
 export function hardwareChannelNames(): string[] {
   const chs = get().channels
@@ -499,25 +578,49 @@ export async function addDecoder(kindOrConfig: DecoderKind | DecoderConfig) {
 }
 
 /** Re-creates saved decoders; any the engine rejects is dropped without a toast. */
-async function restoreDecoders(saved: SavedDecoder[]) {
+async function restoreDecoders(saved: SavedDecoder[], savedTrackOrder: string[] = []) {
   const made = await Promise.all(
-    saved.map(async ({ config, visible }) => {
+    saved.map(async ({ config, visible }, origIdx) => {
       let id: number | undefined
       try {
         id = await engine.addDecoder(config)
         const rows = await engine.decoderRows(config)
-        return { id, config, rows, visible }
+        return { origIdx, id, config, rows, visible }
       } catch {
         if (id !== undefined) engine.removeDecoder(id)
         return null
       }
     })
   )
-  const decoders: DecoderInst[] = made
-    .filter((d) => d !== null)
-    .map((d, n) => ({ ...d, name: DECODER_NAMES[d.config.kind], color: DECODER_COLORS[n % DECODER_COLORS.length] }))
-  if (!decoders.length) return
-  set({ decoders, table: { ...get().table, decoder: decoders[0].id, row: 0, focus: null } })
+  const kept = made.filter((d): d is NonNullable<typeof d> => d !== null)
+  const origIdxToId = new Map<number, number>(kept.map((d) => [d.origIdx, d.id]))
+  const remappedOrder: string[] = []
+  for (const key of savedTrackOrder) {
+    if (key.startsWith('c:')) {
+      remappedOrder.push(`ch:${key.slice(2)}`)
+    } else if (key.startsWith('d:')) {
+      const parts = key.split(':')
+      const liveId = origIdxToId.get(Number(parts[1]))
+      if (liveId !== undefined) remappedOrder.push(`dec:${liveId}:${parts[2]}`)
+    }
+  }
+  const decoders: DecoderInst[] = kept.map((d, n) => ({
+    id: d.id,
+    config: d.config,
+    rows: d.rows,
+    visible: d.visible,
+    name: DECODER_NAMES[d.config.kind],
+    color: DECODER_COLORS[n % DECODER_COLORS.length]
+  }))
+  if (!decoders.length) {
+    if (remappedOrder.length > 0) set({ trackOrder: remappedOrder })
+    return
+  }
+  set({
+    decoders,
+    trackOrder: remappedOrder,
+    table: { ...get().table, decoder: decoders[0].id, row: 0, focus: null }
+  })
   for (const d of decoders) engine.decode(d.id)
 }
 
@@ -545,8 +648,11 @@ export function removeDecoder(id: number) {
     spec?.stages.some(
       (st) => (st.kind.kind === 'decoder' || st.kind.kind === 'pwmDutyShift') && st.kind.decoderId === id
     ) ?? false
+  const prefix = `dec:${id}:`
+  const nextTrackOrder = get().trackOrder.filter((k) => !k.startsWith(prefix))
   set({
     decoders,
+    trackOrder: nextTrackOrder,
     table,
     ...(refsDeleted ? { pipeline: resetPipelineReportState(curPipe) } : {})
   })
