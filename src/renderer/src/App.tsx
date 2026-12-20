@@ -3,6 +3,7 @@ import { bridge, engine } from './api'
 import {
   addBookmark,
   centerOn,
+  clearMarkers,
   copyDiagnosticReport,
   exportDecoded,
   fit,
@@ -17,6 +18,7 @@ import {
   restoreSettings,
   runAutoDetect,
   saveFile,
+  setNamedMarker,
   toggleCapture,
   zoomAt
 } from './actions'
@@ -61,7 +63,7 @@ function onKey(e: KeyboardEvent) {
   const t = e.target as HTMLElement | null
   if (t?.closest('input, select, textarea') || t?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return
   if (get().paletteOpen) return
-  const { plotWidth, hover, markers, view, status } = get()
+  const { plotWidth, hover, view, status } = get()
   const mid = hover?.x ?? plotWidth / 2
   switch (e.key) {
     case ' ':
@@ -108,14 +110,19 @@ function onKey(e: KeyboardEvent) {
       jumpToTrigger()
       break
     case 'a':
+    case 'A':
+      if (hover) setNamedMarker('A', hover.sample)
+      break
     case 'b':
-      if (hover) set({ markers: { ...markers, [e.key]: hover.sample } })
+    case 'B':
+      if (hover) setNamedMarker('B', hover.sample)
       break
     case 'm':
+    case 'M':
       if (status.samples > 0) addBookmark(hover?.sample ?? view.start + (view.spp * plotWidth) / 2)
       break
     case 'Escape':
-      set({ markers: { a: null, b: null } })
+      clearMarkers()
       break
     case '[':
       jumpEdge(false)

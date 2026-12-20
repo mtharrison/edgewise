@@ -1,19 +1,18 @@
 import { bridge, engine } from './api'
 import { fmtTime } from './format'
 import { layoutRows, rowTrackKey } from './layout'
+import { colorForBadge, getPrimaryMarkerSample, nextMarkerBadge, resolveMarkerRange } from './markers'
 import {
   buildSessionFromState,
   filterTimingContracts,
   parseSessionDecoder,
   remapPipelineSpecs,
   remapSegmentRules,
-  restoreSessionBookmarks,
   restoreSessionChannels,
-  restoreSessionMarkers
+  restoreSessionUnifiedMarkers
 } from './session'
 import { fitToDevice, overlayChannels, type Saved, type SavedDecoder } from './settings'
 import {
-  BOOKMARK_COLORS,
   DECODER_COLORS,
   get,
   makeChannels,
@@ -33,6 +32,7 @@ import type {
   DecoderKind,
   DetectedProtocol,
   DeviceInfo,
+  Marker,
   PipelineSpec,
   PipelineStage,
   PipelineTraceReport,
@@ -268,8 +268,8 @@ export async function startCapture() {
   try {
     set({
       follow: true,
-      markers: { a: null, b: null },
-      bookmarks: [],
+      markers: [],
+      markerRange: null,
       autoDetect: null,
       contracts: resetContractEvaluationState(get().contracts),
       pipeline: resetPipelineReportState(get().pipeline)
@@ -306,8 +306,8 @@ export async function clearCapture() {
   if (!(await bridge.confirmClear())) return
   await engine.clear()
   set({
-    markers: { a: null, b: null },
-    bookmarks: [],
+    markers: [],
+    markerRange: null,
     measurement: null,
     autoDetect: null,
     contracts: resetContractEvaluationState(get().contracts),
@@ -572,28 +572,82 @@ export function hardwareChannelNames(): string[] {
   return out
 }
 
-// ---- bookmarks ----
+// ---- unified markers ----
 
-export function addBookmark(sample: number, label?: string) {
-  const existing = get().bookmarks
-  const n = existing.length + 1
-  const id = `bm-${Date.now()}-${n}`
-  const bm = {
-    id,
-    sample: Math.round(sample),
-    label: label?.trim() || `Mark ${n}`,
-    color: BOOKMARK_COLORS[(n - 1) % BOOKMARK_COLORS.length]
+let markerSeq = 1
+
+export function addMarker(
+  sample: number,
+  opts: { badge?: string; label?: string; color?: string; silent?: boolean } = {}
+): Marker {
+  const existing = get().markers
+  const badge = opts.badge?.trim() || nextMarkerBadge(existing)
+  const label = opts.label?.trim() || badge
+  const color = opts.color || colorForBadge(badge, existing.length)
+  const marker: Marker = {
+    id: `m-${Date.now()}-${markerSeq++}`,
+    badge,
+    label,
+    sample,
+    color
   }
-  set({ bookmarks: [...existing, bm].sort((a, b) => a.sample - b.sample) })
-  toast(`Added bookmark "${bm.label}"`)
+  set({ markers: [...existing, marker] })
+  if (!opts.silent) toast(`Added marker "${marker.label}"`)
+  return marker
+}
+
+/** Places or moves quick-access marker 'A' or 'B' (preserving A/B keyboard shortcuts). */
+export function setNamedMarker(badge: 'A' | 'B', sample: number): Marker {
+  const existing = get().markers
+  const found = existing.find((m) => m.badge === badge)
+  if (found) {
+    const updated = { ...found, sample }
+    set({ markers: existing.map((m) => (m.id === found.id ? updated : m)) })
+    return updated
+  }
+  return addMarker(sample, { badge, label: badge, silent: true })
+}
+
+export function moveMarker(id: string, sample: number) {
+  set({ markers: get().markers.map((m) => (m.id === id ? { ...m, sample } : m)) })
+}
+
+export function renameMarker(id: string, label: string) {
+  set({ markers: get().markers.map((m) => (m.id === id ? { ...m, label } : m)) })
+}
+
+export function removeMarker(id: string) {
+  const next = get().markers.filter((m) => m.id !== id)
+  const curRange = get().markerRange
+  const nextRange = curRange && (curRange[0] === id || curRange[1] === id) ? null : curRange
+  set({ markers: next, markerRange: nextRange })
+}
+
+export function clearMarkers() {
+  set({ markers: [], markerRange: null })
+}
+
+export function setMarkerRange(fromId: string, toId: string) {
+  if (fromId === toId) return
+  const markers = get().markers
+  if (!markers.some((m) => m.id === fromId) || !markers.some((m) => m.id === toId)) return
+  set({ markerRange: [fromId, toId] })
+}
+
+/** Drops a named marker (used by M shortcut and Command Palette; unified with Markers). */
+export function addBookmark(sample: number, label?: string): Marker {
+  const existing = get().markers
+  const markCount = existing.filter((m) => /^Mark \d+$/.test(m.label)).length
+  const resolvedLabel = label?.trim() || `Mark ${markCount + 1}`
+  return addMarker(Math.round(sample), { label: resolvedLabel })
 }
 
 export function removeBookmark(id: string) {
-  set({ bookmarks: get().bookmarks.filter((b) => b.id !== id) })
+  removeMarker(id)
 }
 
 export function renameBookmark(id: string, label: string) {
-  set({ bookmarks: get().bookmarks.map((b) => (b.id === id ? { ...b, label: label.trim() || b.label } : b)) })
+  renameMarker(id, label.trim() || get().markers.find((m) => m.id === id)?.label || '')
 }
 
 // ---- decoders ----
@@ -881,8 +935,7 @@ export async function openFile() {
         }
       }
 
-      const markers = restoreSessionMarkers(session)
-      const bookmarks = restoreSessionBookmarks(session)
+      const markers = restoreSessionUnifiedMarkers(session)
       const segmentRules = remapSegmentRules(session.segmentRules, decoderIdMap)
       const contractRules = filterTimingContracts(session.timingContracts?.rules, names.length)
       const contractScope: ContractScope = session.timingContracts?.scope === 'markers' ? 'markers' : 'full'
@@ -899,7 +952,7 @@ export async function openFile() {
         decoders: restoredDecoders,
         follow: true,
         markers,
-        bookmarks,
+        markerRange: null,
         segmentRules,
         measurement: null,
         autoDetect: null,
@@ -922,8 +975,8 @@ export async function openFile() {
       set({
         channels: makeChannels(names.length, names),
         follow: true,
-        markers: { a: null, b: null },
-        bookmarks: [],
+        markers: [],
+        markerRange: null,
         segmentRules: [],
         autoDetect: null,
         contracts: resetContractEvaluationState(get().contracts),
@@ -986,7 +1039,8 @@ export function diffInputKey(s = get()): string {
   for (const c of s.channels) {
     if (c.index >= 0 && c.index < chNames.length) chNames[c.index] = c.name
   }
-  const markerA = s.markers.a !== null ? Math.round(s.markers.a) : 'null'
+  const primary = getPrimaryMarkerSample(s.markers, s.markerRange)
+  const markerA = primary !== null ? Math.round(primary) : 'null'
   return [
     ref.sourceLabel,
     ref.samples,
@@ -1009,7 +1063,7 @@ let inFlightDiffPromise: Promise<CaptureDiffReport | null> | null = null
 let inFlightDiffToken: symbol | null = null
 
 export async function pinReference(): Promise<ReferenceSummary | null> {
-  const { status, markers } = get()
+  const { status, markers, markerRange } = get()
   if (status.samples === 0) {
     toast('Capture or open a trace first')
     return null
@@ -1023,7 +1077,8 @@ export async function pinReference(): Promise<ReferenceSummary | null> {
     return null
   }
   try {
-    const ma = markers.a !== null ? Math.round(markers.a) : null
+    const primary = getPrimaryMarkerSample(markers, markerRange)
+    const ma = primary !== null ? Math.round(primary) : null
     const ref = await engine.pinReference(ma, hardwareChannelNames())
     const cur = get().diff
     const nextAnchor = cur.anchor === 'trigger' && ref.trigger === null && ref.firstEdgeSample !== null ? 'firstEdge' : cur.anchor
@@ -1123,7 +1178,8 @@ export async function runCaptureDiff(): Promise<CaptureDiffReport | null> {
   set({ diff: { ...st.diff, computing: true, error: null } })
   const runPromise = (async (): Promise<CaptureDiffReport | null> => {
     try {
-      const curMarkerA = st.markers.a !== null ? Math.round(st.markers.a) : null
+      const primary = getPrimaryMarkerSample(st.markers, st.markerRange)
+      const curMarkerA = primary !== null ? Math.round(primary) : null
       const report = await engine.computeDiff(
         st.diff.anchor,
         curMarkerA,
@@ -1204,11 +1260,13 @@ function resetContractEvaluationState(contracts: ContractsState): ContractsState
 }
 
 export function contractBoundsSamples(s = get()): [number | null, number | null] {
-  if (s.contracts.scope !== 'markers' || s.markers.a === null || s.markers.b === null || s.status.samples === 0) {
+  if (s.contracts.scope !== 'markers' || s.status.samples === 0) {
     return [null, null]
   }
-  const lo = Math.max(0, Math.floor(Math.min(s.markers.a, s.markers.b)))
-  const hi = Math.min(s.status.samples, Math.ceil(Math.max(s.markers.a, s.markers.b)))
+  const pair = resolveMarkerRange(s.markers, s.markerRange)
+  if (!pair) return [null, null]
+  const lo = Math.max(0, Math.floor(Math.min(pair[0].sample, pair[1].sample)))
+  const hi = Math.min(s.status.samples, Math.ceil(Math.max(pair[0].sample, pair[1].sample)))
   return lo < hi ? [lo, hi] : [null, null]
 }
 

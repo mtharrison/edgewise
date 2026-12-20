@@ -227,7 +227,11 @@ describe('Timing Contracts actions & store', () => {
     // Markers A -> B scope
     useStore.setState({
       status: makeStatus({ state: 'done', samples: 2000, samplerate: 20_000_000, captureId: 5 }),
-      markers: { a: 500.4, b: 100.2 }
+      markers: [
+        { id: 'ma', badge: 'A', label: 'A', sample: 500.4, color: '#22d3ee' },
+        { id: 'mb', badge: 'B', label: 'B', sample: 100.2, color: '#ff9f43' }
+      ],
+      markerRange: null
     })
     setContractScope('markers')
     expect(contractBoundsSamples()).toEqual([100, 501])
@@ -400,8 +404,7 @@ describe('drawFrame cross-channel contract bracket', () => {
       scrollY: 0,
       wave: null,
       annotations: new Map(),
-      markers: { a: null, b: null },
-      bookmarks: [],
+      markers: [],
       hover: null,
       measurement: null,
       hoverChannel: null,

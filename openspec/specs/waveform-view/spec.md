@@ -83,11 +83,11 @@ An overview strip above the waveform SHALL show activity across the whole captur
 - **THEN** all indicators appear at their proportional positions inside and outside the viewport highlight box, and hovering an indicator displays its label and timestamp tooltip
 
 ### Requirement: Time markers
-The user SHALL be able to place markers A and B by clicking the ruler (A first, then B), by pressing `A` or `B` at the pointer, and move them by dragging near them on the ruler. Double-clicking the ruler, pressing Escape, or "Clear" in the Timing panel SHALL remove both. The Timing panel SHALL show the cursor, A and B times, the A-to-B interval, and its reciprocal as a frequency. The region between A and B SHALL be tinted.
+The user SHALL be able to place two or more unified measurement markers (`A`, `B`, `C`, `D`… or named markers) by clicking the ruler, pressing `A` or `B` at the pointer for quick two-marker placement, pressing `M` at the pointer, or clicking Add in the unified Markers tab, and move any marker by dragging near it on the ruler (holding Shift to snap to the nearest visible channel edge). Double-clicking the ruler, pressing Escape, or clicking Clear in the Markers tab SHALL remove all markers, and individual markers SHALL be deletable and editable in name. The unified Markers tab SHALL show a compact scrollable list of each marker's trigger-relative timestamp, editable name, click-to-glide navigation, an active scope pair selector (`Δ` and `1 / Δ`), and consecutive pairwise deltas (`A→B`, `B→C`, `C→D`…). The region between the active scoped marker pair SHALL be tinted on the waveform and overview strip.
 
-#### Scenario: Measure an interval
-- **WHEN** the user places A and B 1 ms apart
-- **THEN** the Timing panel shows Δ A→B of 1 ms and 1 / Δ of 1 kHz
+#### Scenario: Measure intervals across multiple markers
+- **WHEN** the user places four markers `A`, `B`, `C`, `D` on the ruler and opens the Markers tab
+- **THEN** the Markers tab lists all four markers with editable names and trigger-relative timestamps, displays pairwise `Δ` and `1 / Δ` for `A→B`, `B→C`, and `C→D`, and allows selecting any pair to scope Range Stats and Timing Contracts
 
 ### Requirement: Edge navigation
 Pressing `]` or `[` SHALL move to the next or previous transition on the channel under the pointer (or the first visible channel), starting from the pointer (or the centre of the view), and centre the view on it.
@@ -236,12 +236,12 @@ A table SHALL list one decoder row's annotations with index, time and value, sho
 - **THEN** the waveform centres on that annotation and the entry is highlighted
 
 
-### Requirement: Per-channel range statistics, anomaly hunter and bookmarks
-The Timing inspector SHALL offer tabs for Markers, Stats, Issues and Marks. The Stats tab SHALL display per-channel edge count, frequency, duty cycle and minimum pulse width over the A-to-B marker span when both markers are set or the full capture otherwise. The Issues tab SHALL list detected protocol errors, warnings, runt pulses and clock period dropouts across the capture, and clicking an issue SHALL glide the view to its span. The user SHALL be able to drop unlimited named bookmarks with `M` or from the Marks tab, edit their labels, see them flagged on the ruler, and click any bookmark to glide to it. Holding Shift while placing or dragging markers A or B SHALL snap to the nearest visible channel edge.
+### Requirement: Per-channel range statistics, anomaly hunter and unified markers
+The Inspector SHALL unify Markers and Bookmarks into a single Markers tab alongside Stats, Issues, Diff, Contracts and Pipeline. The Stats tab SHALL display per-channel edge count, frequency, duty cycle and minimum pulse width over the active scoped marker pair when two or more markers are set, or the full capture otherwise. The Issues tab SHALL list detected protocol errors, warnings, runt pulses and clock period dropouts across the capture, and clicking an issue SHALL glide the view to its span. Holding Shift while placing or dragging any marker on the ruler SHALL snap to the nearest visible channel edge.
 
-#### Scenario: Range statistics between markers
-- **WHEN** the user places markers A and B around a PWM burst and opens the Stats tab
-- **THEN** the Stats tab reports scope `Markers A → B` and shows the edge count, frequency and duty cycle for every channel in that span
+#### Scenario: Range statistics between selected markers
+- **WHEN** the user places markers `A`, `B`, `C` around a capture, selects `B → C` as the scope pair, and opens the Stats tab
+- **THEN** the Stats tab reports scope `Markers B → C` and shows the edge count, frequency and duty cycle for every channel in that span
 
 #### Scenario: Jump to a detected anomaly
 - **WHEN** a capture contains an I²C NACK or runt pulse and the user clicks it in the Issues tab

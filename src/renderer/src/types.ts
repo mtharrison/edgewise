@@ -138,12 +138,20 @@ export interface Anomaly {
   message: string
 }
 
-export interface Bookmark {
+export interface Marker {
   id: string
-  sample: number
+  /** Short badge displayed on the ruler and overview ('A', 'B', 'C', …). */
+  badge: string
+  /** Editable user-facing label (defaults to the badge or a custom name). */
   label: string
+  /** Sample position (fractional allowed for sub-sample precision). */
+  sample: number
+  /** Accent color for vertical line, ruler flag, overview tick, and list swatch. */
   color: string
 }
+
+/** Unified alias retained for compatibility. */
+export type Bookmark = Marker
 
 export type TriggerCondition = 'rising' | 'falling' | 'edge' | 'high' | 'low'
 
@@ -507,6 +515,13 @@ export interface SessionPipelines {
   specs: PipelineSpec[]
 }
 
+export interface SessionBookmark {
+  id: string
+  sample: number
+  label: string
+  color: string
+}
+
 export interface EdgewiseSession {
   version: number
   channels: SessionChannel[]
@@ -515,7 +530,7 @@ export interface EdgewiseSession {
   glitchFilter: number
   decoders: SessionDecoder[]
   markers: SessionMarkers
-  bookmarks: Bookmark[]
+  bookmarks: SessionBookmark[]
   segmentRules: SegmentRule[]
   timingContracts: SessionTimingContracts
   pipelineSpecs: SessionPipelines

@@ -180,15 +180,14 @@ export default async ({ page, app, shot }) => {
     assert((await label(7).count()) === 0 && (await page.getByText('Show 1 hidden').isVisible()), 'restored D7 hidden state')
     assert((await cards.count()) === 2, 'restored both active analyzers')
 
-    // Check bookmarks restored.
-    await inspector.locator('[data-testid="tab-bookmarks"]').click()
-    await page.waitForTimeout(200)
-    assert((await inspector.locator('.bm-input').first().inputValue()) === 'Mark 1', 'restored bookmark Mark 1')
-
-    // Check timing markers A/B restored.
+    // Check unified markers (A, B, and Mark 1) restored in the Markers tab.
     await inspector.locator('[data-testid="tab-timing"]').click()
     await page.waitForTimeout(200)
-    const deltaMetric = await inspector.locator('.metric', { hasText: 'Δ A→B' }).innerText()
+    assert(
+      (await inspector.locator('.marker-row .marker-name', { hasText: 'Mark 1' }).count()) === 1,
+      'restored bookmark Mark 1'
+    )
+    const deltaMetric = await inspector.locator('[data-testid="active-marker-delta"]').innerText()
     assert(deltaMetric.includes('Δ A→B') && !deltaMetric.includes('—'), `restored markers A & B (${deltaMetric.replace(/\s+/g, ' ')})`)
 
     // Check contracts restored.

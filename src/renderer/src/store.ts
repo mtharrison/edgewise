@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { MARKER_COLORS } from './markers'
 import {
   getActiveResolvedTheme,
   loadThemeMode,
@@ -10,7 +11,6 @@ import {
 } from './theme'
 import type {
   AutoDetectResult,
-  Bookmark,
   CaptureDiffReport,
   CausalTraceStatus,
   Channel,
@@ -18,6 +18,7 @@ import type {
   DecoderInst,
   DeviceInfo,
   DiffAnchor,
+  Marker,
   Measurement,
   PipelineSpec,
   PipelineTraceReport,
@@ -34,7 +35,8 @@ export const PALETTE = [
   '#ffa94d', '#a9e34b', '#3bc9db', '#748ffc', '#da77f2', '#ff8787', '#63e6be', '#e599f7'
 ]
 export const DECODER_COLORS = ['#7c6cff', '#22d3ee', '#ff9f43', '#51cf66', '#ff6b9a', '#ffd43b']
-export const BOOKMARK_COLORS = ['#a78bfa', '#38bdf8', '#4ade80', '#fb923c', '#f472b6', '#facc15']
+export const BOOKMARK_COLORS = MARKER_COLORS
+export { MARKER_COLORS }
 
 export function makeChannels(n: number, names?: string[]): Channel[] {
   return Array.from({ length: n }, (_, i) => ({
@@ -62,7 +64,7 @@ export interface Hover {
 
 export const DURATIONS = [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 0]
 
-export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'bookmarks' | 'diff' | 'contracts' | 'pipeline'
+export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'diff' | 'contracts' | 'pipeline'
 
 export type DecoderPlacement = 'below' | 'above'
 
@@ -153,8 +155,10 @@ export interface State {
   view: View
   plotWidth: number
   follow: boolean
-  markers: { a: number | null; b: number | null }
-  bookmarks: Bookmark[]
+  /** Unified measurement markers & named bookmarks (A, B, C, D…). */
+  markers: Marker[]
+  /** Explicit `[fromId, toId]` pair scoping Range Stats, Timing Contracts, and shaded band (null = auto A→B or first two). */
+  markerRange: [string, string] | null
   segmentRules: SegmentRule[]
   hover: Hover | null
   measurement: Measurement | null
@@ -204,8 +208,8 @@ export const useStore = create<State>(() => ({
   view: { start: 0, spp: 1000 },
   plotWidth: 1000,
   follow: true,
-  markers: { a: null, b: null },
-  bookmarks: [],
+  markers: [],
+  markerRange: null,
   segmentRules: [],
   hover: null,
   measurement: null,

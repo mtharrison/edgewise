@@ -2,8 +2,11 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElem
 import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, GripVertical, Rows3, Zap } from 'lucide-react'
 import { bridge, engine } from '../api'
 import {
+  addMarker,
+  clearMarkers,
   cycleTrigger,
   frameSpan,
+  moveMarker,
   panBy,
   reorderTrack,
   resetTrackOrder,
@@ -17,6 +20,7 @@ import {
 import { annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
 import { fmtFreq, fmtTime } from '../format'
 import { CH_H, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
+import { getPrimaryMarkerSample } from '../markers'
 import { get, PALETTE, set, useStore } from '../store'
 import type { Annotation, Channel, TriggerCondition } from '../types'
 import { annotationAt } from '../view'
@@ -167,7 +171,8 @@ export function Waveform() {
         if (ch.index >= 0 && ch.index < chNames.length) chNames[ch.index] = ch.name
       }
       const refActive = Boolean(diff.reference && diff.ghostOverlay && status.samples > 0 && status.samplerate > 0)
-      const markerAKey = diff.anchor === 'markerA' ? (markers.a !== null ? Math.round(markers.a) : 'null') : '-'
+      const primaryMarker = getPrimaryMarkerSample(markers, st.markerRange)
+      const markerAKey = diff.anchor === 'markerA' ? (primaryMarker !== null ? Math.round(primaryMarker) : 'null') : '-'
       const refKey = refActive
         ? `${waveKey}:${diff.reference!.sourceLabel}:${diff.reference!.samples}:${diff.reference!.markerA ?? 'null'}:${diff.anchor}:${markerAKey}:${chNames.join(',')}`
         : 'off'
@@ -203,7 +208,7 @@ export function Waveform() {
                 view.spp / dpr / status.samplerate,
                 cols,
                 diff.anchor,
-                markers.a !== null ? Math.round(markers.a) : null,
+                primaryMarker !== null ? Math.round(primaryMarker) : null,
                 chNames
               )
               .catch(() => null)
@@ -265,7 +270,7 @@ export function Waveform() {
         wave: c.wave,
         annotations: c.anns,
         markers: st.markers,
-        bookmarks: st.bookmarks,
+        markerRange: st.markerRange,
         hover: st.hover,
         measurement: st.measurement,
         hoverChannel: st.hover?.channel ?? null,
@@ -458,7 +463,7 @@ export function Waveform() {
   }, [requestDraw])
 
   // ---- pointer interaction ----
-  const drag = useRef<{ kind: 'pan' | 'marker' | 'marquee'; marker?: 'a' | 'b'; x0: number; last: number; moved: boolean } | null>(
+  const drag = useRef<{ kind: 'pan' | 'marker' | 'marquee'; markerId?: string; x0: number; last: number; moved: boolean } | null>(
     null
   )
 
@@ -503,14 +508,22 @@ export function Waveform() {
     if (e.button !== 0) return
     ;(e.target as Element).setPointerCapture(e.pointerId)
     if (y < RULER_H) {
-      const near = (s: number | null) => s !== null && Math.abs((s - view.start) / view.spp - x) < 8
-      const marker: 'a' | 'b' = near(markers.b) ? 'b' : near(markers.a) ? 'a' : markers.a === null ? 'a' : 'b'
-      const raw = view.start + x * view.spp
-      set({ markers: { ...markers, [marker]: raw } })
-      if (e.shiftKey) {
-        snapToEdge(raw, view.spp).then((snapped) => set({ markers: { ...get().markers, [marker]: snapped } }))
+      let nearestId: string | null = null
+      let nearestDist = 9
+      for (const m of markers) {
+        const dist = Math.abs((m.sample - view.start) / view.spp - x)
+        if (dist < nearestDist) {
+          nearestDist = dist
+          nearestId = m.id
+        }
       }
-      drag.current = { kind: 'marker', marker, x0: x, last: x, moved: false }
+      const raw = view.start + x * view.spp
+      const markerId = nearestId ?? addMarker(raw, { silent: true }).id
+      if (nearestId) moveMarker(markerId, raw)
+      if (e.shiftKey) {
+        snapToEdge(raw, view.spp).then((snapped) => moveMarker(markerId, snapped))
+      }
+      drag.current = { kind: 'marker', markerId, x0: x, last: x, moved: false }
     } else {
       drag.current = { kind: 'pan', x0: x, last: x, moved: false }
     }
@@ -539,10 +552,11 @@ export function Waveform() {
       }
       if (Math.abs(x - dr.x0) > 3) dr.moved = true
       if (dr.kind === 'pan') panBy(dr.last - x)
-      else {
-        set({ markers: { ...get().markers, [dr.marker!]: sample } })
+      else if (dr.markerId) {
+        moveMarker(dr.markerId, sample)
         if (e.shiftKey) {
-          snapToEdge(sample, view.spp).then((snapped) => set({ markers: { ...get().markers, [dr.marker!]: snapped } }))
+          const id = dr.markerId
+          snapToEdge(sample, view.spp).then((snapped) => moveMarker(id, snapped))
         }
       }
       dr.last = x
@@ -780,7 +794,7 @@ export function Waveform() {
           if (!drag.current) set({ hover: null, measurement: null })
           requestDraw()
         }}
-        onDoubleClick={(e) => local(e).y < RULER_H && set({ markers: { a: null, b: null } })}
+        onDoubleClick={(e) => local(e).y < RULER_H && clearMarkers()}
         onWheel={onWheel}
         style={marquee ? { cursor: 'zoom-in' } : highlight || burst ? { cursor: 'pointer' } : undefined}
       >

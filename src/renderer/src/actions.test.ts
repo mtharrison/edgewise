@@ -30,19 +30,25 @@ import { bridge, engine } from './api'
 import {
   addBookmark,
   addDecoder,
+  addMarker,
   applyAllDetected,
   clearCapture,
+  clearMarkers,
+  contractBoundsSamples,
   copyDiagnosticReport,
   cycleTrigger,
   DECODER_DEFAULTS,
   exportDecoded,
   installUsbDriver,
   jumpToTrigger,
+  moveMarker,
   pageBy,
   pollStatus,
   refreshDevices,
   removeBookmark,
   removeDecoder,
+  removeMarker,
+  renameMarker,
   reorderChannels,
   reorderTrack,
   resetSettings,
@@ -51,8 +57,11 @@ import {
   runAutoDetect,
   sameFx2Model,
   selectDevice,
+  setContractScope,
   setDecoderPlacement,
   setGlitchFilter,
+  setMarkerRange,
+  setNamedMarker,
   setPulseTrigger,
   setReverseChannels,
   setTrigger,
@@ -406,7 +415,13 @@ describe('clearCapture', () => {
     vi.mocked(bridge.confirmClear).mockReset()
     vi.mocked(engine.clear).mockReset()
     vi.mocked(engine.status).mockResolvedValue(status({ captureId: 4 }))
-    useStore.setState({ status: captured, markers: { a: 100, b: 200 } })
+    useStore.setState({
+      status: captured,
+      markers: [
+        { id: 'ma', badge: 'A', label: 'A', sample: 100, color: '#22d3ee' },
+        { id: 'mb', badge: 'B', label: 'B', sample: 200, color: '#ff9f43' }
+      ]
+    })
   })
 
   it('clears the capture and markers once confirmed', async () => {
@@ -414,7 +429,8 @@ describe('clearCapture', () => {
     await clearCapture()
     expect(engine.clear).toHaveBeenCalledOnce()
     const s = useStore.getState()
-    expect(s.markers).toEqual({ a: null, b: null })
+    expect(s.markers).toEqual([])
+    expect(s.markerRange).toBeNull()
     expect(s.measurement).toBeNull()
     expect(s.status).toMatchObject({ state: 'idle', samples: 0 })
   })
@@ -423,7 +439,11 @@ describe('clearCapture', () => {
     vi.mocked(bridge.confirmClear).mockResolvedValueOnce(false)
     await clearCapture()
     expect(engine.clear).not.toHaveBeenCalled()
-    expect(useStore.getState()).toMatchObject({ status: captured, markers: { a: 100, b: 200 } })
+    expect(useStore.getState().status).toEqual(captured)
+    expect(useStore.getState().markers.map((m) => [m.badge, m.sample])).toEqual([
+      ['A', 100],
+      ['B', 200]
+    ])
   })
 
   it('does not ask while capturing or with nothing captured', async () => {
@@ -536,17 +556,17 @@ describe('v0.4.0 signal intelligence, bookmarks, glitch filter and exports', () 
     expect(useStore.getState().decoders).toHaveLength(1)
   })
 
-  it('reorders channels and manages bookmarks', () => {
+  it('reorders channels and manages unified markers', () => {
     reorderChannels(3, 0)
     expect(useStore.getState().channels.slice(0, 4).map((c) => c.index)).toEqual([3, 0, 1, 2])
-    addBookmark(500, 'Start')
-    addBookmark(100, 'Early')
-    expect(useStore.getState().bookmarks.map((b) => [b.label, b.sample])).toEqual([
-      ['Early', 100],
-      ['Start', 500]
+    const m1 = addBookmark(500, 'Start')
+    const m2 = addBookmark(100, 'Early')
+    expect(useStore.getState().markers.map((b) => [b.label, b.sample])).toEqual([
+      ['Start', 500],
+      ['Early', 100]
     ])
-    removeBookmark(useStore.getState().bookmarks[0].id)
-    expect(useStore.getState().bookmarks).toHaveLength(1)
+    removeBookmark(m1.id)
+    expect(useStore.getState().markers.map((m) => m.id)).toEqual([m2.id])
   })
 
   it('applies non-destructive glitch filter and pulse-width trigger', async () => {
@@ -766,5 +786,42 @@ describe('Windows WinUSB driver provisioning', () => {
     expect(ok).toBe(true)
     expect(useStore.getState().toast).toContain('already using the WinUSB driver')
     expect(useStore.getState().driverPromptDeviceId).toBeNull()
+  })
+})
+
+describe('unified multi-markers and scope pair selection', () => {
+  it('supports placing 4+ markers, A/B quick shortcuts, moving, renaming, deleting, and scoping contracts', () => {
+    useStore.setState({ status: status({ state: 'done', samples: 10_000, samplerate: 1_000_000 }) })
+    const a = setNamedMarker('A', 1000)
+    const b = setNamedMarker('B', 2000)
+    const c = addMarker(4000, { silent: true })
+    const d = addMarker(7000, { silent: true })
+
+    expect(useStore.getState().markers.map((m) => m.badge)).toEqual(['A', 'B', 'C', 'D'])
+
+    // Moving A via quick shortcut updates existing A instead of duplicating.
+    setNamedMarker('A', 1200)
+    expect(useStore.getState().markers).toHaveLength(4)
+    expect(useStore.getState().markers.find((m) => m.id === a.id)?.sample).toBe(1200)
+
+    // Move and rename individual markers.
+    moveMarker(c.id, 4500)
+    renameMarker(c.id, 'CS Low')
+    expect(useStore.getState().markers.find((m) => m.id === c.id)).toMatchObject({ sample: 4500, label: 'CS Low' })
+
+    // Scope contracts to custom pair B -> D.
+    setContractScope('markers')
+    expect(contractBoundsSamples()).toEqual([1200, 2000])
+    setMarkerRange(b.id, d.id)
+    expect(contractBoundsSamples()).toEqual([2000, 7000])
+
+    // Deleting a marker in the active range resets range cleanly to default A -> B.
+    removeMarker(d.id)
+    expect(useStore.getState().markerRange).toBeNull()
+    expect(contractBoundsSamples()).toEqual([1200, 2000])
+
+    clearMarkers()
+    expect(useStore.getState().markers).toEqual([])
+    expect(contractBoundsSamples()).toEqual([null, null])
   })
 })
