@@ -226,4 +226,57 @@ describe('layoutRows', () => {
     expect(bezierCalls.length).toBeGreaterThan(0)
     expect(bezierCalls[0][5]).toBeCloseTo(i2cRow.y + i2cRow.h / 2, 2)
   })
+
+  it('groups stacked child decoder rows directly beneath (or above) their parent recursively', () => {
+    const chs = makeChannels(4)
+    const parent = i2cDec(2)
+    const filter: DecoderInst = {
+      id: 10,
+      name: 'I2C Filter',
+      color: '#f59e0b',
+      config: { kind: 'sigrok', decoderId: 'i2cfilter', channels: {}, options: {}, parentId: 2 },
+      rows: ['Filtered'],
+      visible: true
+    }
+    const eeprom: DecoderInst = {
+      id: 11,
+      name: '24xx EEPROM',
+      color: '#34d399',
+      config: { kind: 'sigrok', decoderId: 'eeprom24xx', channels: {}, options: {}, parentId: 10 },
+      rows: ['Operations', 'Warnings'],
+      visible: true
+    }
+
+    const below = layoutRows(chs, [uartDec(1), parent, filter, eeprom], { decoderPlacement: 'below' })
+    expect(below.map(rowTrackKey)).toEqual([
+      'ch:0',
+      'dec:1:0',
+      'dec:1:1',
+      'ch:1',
+      'ch:2',
+      'dec:2:0',
+      'dec:2:1',
+      'dec:10:0',
+      'dec:11:0',
+      'dec:11:1',
+      'ch:3'
+    ])
+    const filterRowBelow = below.find((r) => r.kind === 'decoder' && r.dec.id === 10)!
+    const eepromRowBelow = below.find((r) => r.kind === 'decoder' && r.dec.id === 11)!
+    expect(filterRowBelow.kind === 'decoder' && filterRowBelow.stackDepth).toBe(1)
+    expect(eepromRowBelow.kind === 'decoder' && eepromRowBelow.stackDepth).toBe(2)
+
+    const above = layoutRows(chs, [parent, filter, eeprom], { decoderPlacement: 'above' })
+    expect(above.map(rowTrackKey)).toEqual([
+      'ch:0',
+      'dec:11:0',
+      'dec:11:1',
+      'dec:10:0',
+      'dec:2:0',
+      'dec:2:1',
+      'ch:1',
+      'ch:2',
+      'ch:3'
+    ])
+  })
 })

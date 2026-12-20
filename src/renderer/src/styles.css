@@ -4144,3 +4144,56 @@ input[type='checkbox'] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- stacked protocol decoders (#127) ---------- */
+
+.stacked-node {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card.stacked {
+  border-left: 2px solid var(--accent);
+}
+
+.stack-arrow {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  flex: none;
+}
+
+.stack-picker-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pill.stack-btn {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  gap: 3px;
+}
+
+.stack-menu {
+  top: calc(100% + 4px);
+  right: 0;
+  left: auto;
+  width: 280px;
+  z-index: 40;
+}
+
+.stack-note {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 2px 0;
+}
+
+.dec-stack-indent {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  flex: none;
+}

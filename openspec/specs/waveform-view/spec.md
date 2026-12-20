@@ -125,6 +125,13 @@ Each visible decoder's rows SHALL default to being placed directly under the bot
 - **WHEN** the user drags a decoder row above D0 in the gutter
 - **THEN** that decoder row moves above D0 in both the gutter and waveform canvas, hit-testing stays aligned, and the custom order persists across reloads
 
+### Requirement: Stacked decoder row grouping
+When a decoder is stacked onto a parent decoder, its rows SHALL default to grouping directly beneath its parent decoder's rows when decoder placement is Below signals (or directly above when placement is Above signals), recursively for multi-stage stacks, with an indented `↳` indicator in the gutter so protocol hierarchy stays visually clear.
+
+#### Scenario: Stacked child grouped beneath parent
+- **WHEN** `eeprom24xx` is stacked onto an I²C decoder with default Below signals placement
+- **THEN** `eeprom24xx`'s rows appear immediately beneath I²C's rows with a `↳` indicator in the gutter
+
 ### Requirement: Zoom to an annotation
 While Cmd (macOS) or Ctrl (Windows and Linux) is held, the annotation on a decoder row under the pointer SHALL be highlighted, including when the key is pressed or released without moving the pointer. Cmd/Ctrl+click on an annotation SHALL zoom and pan the view so that the annotation is centred and fills the plot width except for a small margin on each side, within the normal zoom limits, and SHALL turn follow mode off. When the annotation is a merged block of narrow annotations, the whole block SHALL be framed. Cmd/Ctrl+click where there is no annotation SHALL change nothing. A modified click SHALL NOT start a pan or select a row in the decoded-data table.
 

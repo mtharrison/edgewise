@@ -44,6 +44,14 @@ export interface SigrokDecoderConfig {
   decoderId: string
   channels: Record<string, number | null>
   options: Record<string, string | number>
+  /** When set, this decoder is stacked onto the parent decoder instance's structured frames. */
+  parentId?: number | null
+}
+
+export interface ProtocolFrame {
+  start: number
+  end: number
+  data: unknown
 }
 
 export interface SigrokAnnotation {
@@ -78,6 +86,17 @@ export interface SigrokDecodePayload {
   timeoutMs?: number
 }
 
+export interface SigrokStackedDecodePayload {
+  decoderId: string
+  samplerate: number
+  totalSamples: number
+  frames: ProtocolFrame[]
+  options: Record<string, string | number>
+  maxAnnotations?: number
+  capturePython?: boolean
+  timeoutMs?: number
+}
+
 export interface SigrokDecodeOutcome {
   ok: boolean
   cancelled?: boolean
@@ -94,6 +113,15 @@ export interface EngineExternalBridge {
   updateExternalDecoder: (id: number, name: string, rowNames: string[]) => void
   setExternalDecoderBusy: (id: number, busy: boolean) => void
   setExternalAnnotations: (id: number, rows: SigrokAnnotation[][]) => void
+  setExternalFrames?: (id: number, frames: ProtocolFrame[]) => void
+  decoderBusy?: (id: number) => boolean
+  decoderFrames?: (id: number) => {
+    captureId: number
+    samplerate: number
+    totalSamples: number
+    busy: boolean
+    frames: ProtocolFrame[]
+  }
   removeDecoder: (id: number) => void
   extractTransitions: (
     channelMask: bigint,
@@ -632,6 +660,105 @@ export class SigrokHost {
     }
   }
 
+  /**
+   * Run a stacked sigrok decoder directly on structured `OUTPUT_PYTHON`-style parent frames,
+   * with preemptive cancellation keyed by `instanceId`.
+   */
+  async decodeStackedDirect(instanceId: number, payload: SigrokStackedDecodePayload): Promise<SigrokDecodeOutcome> {
+    if (!this.pythonInfo) this.pythonInfo = findPythonExecutable()
+    if (!this.pythonInfo) {
+      return { ok: false, rows: [], annotationCount: 0, error: 'Python 3 not found' }
+    }
+    const dirs = this.getDirs()
+    if (dirs.length === 0) {
+      return { ok: false, rows: [], annotationCount: 0, error: 'No sigrok decoder directory configured' }
+    }
+
+    let inst = this.instances.get(instanceId)
+    if (!inst) {
+      inst = {
+        config: { kind: 'sigrok', decoderId: payload.decoderId, channels: {}, options: payload.options, parentId: null },
+        meta: {
+          id: payload.decoderId,
+          name: payload.decoderId,
+          longname: payload.decoderId,
+          desc: '',
+          license: '',
+          inputs: [],
+          outputs: [],
+          tags: [],
+          channels: [],
+          optionalChannels: [],
+          options: [],
+          rows: ['Annotations']
+        },
+        worker: null,
+        runToken: 0
+      }
+      this.instances.set(instanceId, inst)
+    }
+
+    inst.runToken += 1
+    const myToken = inst.runToken
+    if (inst.worker && inst.worker.busy) {
+      inst.worker.kill()
+      inst.worker = null
+    }
+    if (!inst.worker) {
+      inst.worker = new WorkerProcess(this.pythonInfo.path, this.workerScript)
+    }
+    const worker = inst.worker
+
+    try {
+      const compactFrames = payload.frames.map((f) => [f.start, f.end, f.data])
+      const res = await worker.request(
+        {
+          cmd: 'decode_stacked',
+          dirs,
+          decoderId: payload.decoderId,
+          samplerate: payload.samplerate,
+          totalSamples: payload.totalSamples,
+          frames: compactFrames,
+          options: payload.options,
+          maxAnnotations: payload.maxAnnotations ?? DEFAULT_MAX_ANNOTATIONS,
+          capturePython: payload.capturePython ?? false
+        },
+        payload.timeoutMs ?? DEFAULT_DECODE_TIMEOUT_MS
+      )
+      const current = this.instances.get(instanceId)
+      if (!current || current.runToken !== myToken) {
+        return { ok: false, cancelled: true, rows: [], annotationCount: 0 }
+      }
+      if (!res?.ok) {
+        return {
+          ok: false,
+          rows: [],
+          annotationCount: 0,
+          error: String(res?.error ?? 'Stacked sigrok decoder failed')
+        }
+      }
+      return {
+        ok: true,
+        rows: Array.isArray(res.rows) ? res.rows : [],
+        rowNames: Array.isArray(res.rowNames) ? res.rowNames : undefined,
+        annotationCount: Number(res.annotationCount ?? 0),
+        truncated: Boolean(res.truncated),
+        ...(Array.isArray(res.pythonOutputs) ? { pythonOutputs: res.pythonOutputs } : {})
+      }
+    } catch (err) {
+      const current = this.instances.get(instanceId)
+      if (!current || current.runToken !== myToken) {
+        return { ok: false, cancelled: true, rows: [], annotationCount: 0 }
+      }
+      return {
+        ok: false,
+        rows: [],
+        annotationCount: 0,
+        error: err instanceof Error ? err.message : String(err)
+      }
+    }
+  }
+
   /** Register a sigrok decoder instance against the native Rust Engine's external annotation store. */
   addEngineInstance(engine: EngineExternalBridge, config: SigrokDecoderConfig, meta: SigrokDecoderInfo): number {
     const rowNames = meta.rows.length > 0 ? meta.rows : ['Annotations']
@@ -641,7 +768,8 @@ export class SigrokHost {
         kind: 'sigrok',
         decoderId: config.decoderId,
         channels: { ...config.channels },
-        options: { ...config.options }
+        options: { ...config.options },
+        ...(config.parentId != null ? { parentId: config.parentId } : {})
       },
       meta,
       worker: null,
@@ -657,7 +785,8 @@ export class SigrokHost {
       kind: 'sigrok',
       decoderId: config.decoderId,
       channels: { ...config.channels },
-      options: { ...config.options }
+      options: { ...config.options },
+      ...(config.parentId != null ? { parentId: config.parentId } : {})
     }
     this.cancelInstance(id)
     engine.setExternalDecoderBusy(id, false)
@@ -687,7 +816,7 @@ export class SigrokHost {
     engine.setExternalDecoderBusy(id, false)
   }
 
-  /** Extract transitions from Rust `Engine`, decode out-of-process, and store annotations back in `Engine`. */
+  /** Extract transitions or parent frames from Rust `Engine`, decode out-of-process, and store annotations & frames back in `Engine`. */
   async decodeEngineInstance(
     engine: EngineExternalBridge,
     id: number
@@ -697,14 +826,94 @@ export class SigrokHost {
       return { ok: false, annotationCount: 0, error: `Unknown sigrok decoder instance ${id}` }
     }
 
-    // Validate required channels are assigned.
+    const emptyRows = () => inst.meta.rows.map(() => [])
+    const toFrames = (raw?: unknown[][]): ProtocolFrame[] =>
+      Array.isArray(raw)
+        ? raw
+            .filter((item): item is unknown[] => Array.isArray(item) && item.length >= 3)
+            .map((item) => ({
+              start: Math.max(0, Number(item[0] ?? 0)),
+              end: Math.max(0, Number(item[1] ?? item[0] ?? 0)),
+              data: item[2]
+            }))
+        : []
+
+    // Stacked decoder: consume structured parent frames instead of raw logic transitions.
+    if (inst.config.parentId != null) {
+      const parentId = inst.config.parentId
+      inst.runToken += 1
+      const waitToken = inst.runToken
+      if (inst.worker && inst.worker.busy) {
+        inst.worker.kill()
+        inst.worker = null
+      }
+
+      if (!engine.decoderFrames) {
+        engine.setExternalFrames?.(id, [])
+        engine.setExternalAnnotations(id, emptyRows())
+        return { ok: false, annotationCount: 0, error: 'Engine does not expose parent protocol frames' }
+      }
+
+      engine.setExternalDecoderBusy(id, true)
+      if (engine.decoderBusy) {
+        const deadline = Date.now() + DEFAULT_DECODE_TIMEOUT_MS
+        while (engine.decoderBusy(parentId)) {
+          const cur = this.instances.get(id)
+          if (!cur || cur.runToken !== waitToken) {
+            return { ok: false, cancelled: true, annotationCount: 0 }
+          }
+          if (Date.now() > deadline) {
+            engine.setExternalFrames?.(id, [])
+            engine.setExternalAnnotations(id, emptyRows())
+            return { ok: false, annotationCount: 0, error: 'Timed out waiting for parent decoder to finish' }
+          }
+          await new Promise((r) => setTimeout(r, 15))
+        }
+      }
+
+      const curAfterWait = this.instances.get(id)
+      if (!curAfterWait || curAfterWait.runToken !== waitToken) {
+        return { ok: false, cancelled: true, annotationCount: 0 }
+      }
+
+      const parent = engine.decoderFrames(parentId)
+      if (parent.totalSamples === 0 || parent.frames.length === 0) {
+        engine.setExternalFrames?.(id, [])
+        engine.setExternalAnnotations(id, emptyRows())
+        return { ok: true, annotationCount: 0 }
+      }
+
+      const outcome = await this.decodeStackedDirect(id, {
+        decoderId: inst.config.decoderId,
+        samplerate: parent.samplerate,
+        totalSamples: parent.totalSamples,
+        frames: parent.frames,
+        options: inst.config.options,
+        capturePython: inst.meta.outputs.length > 0
+      })
+
+      if (outcome.cancelled || !this.instances.has(id)) {
+        return { ok: false, cancelled: true, annotationCount: 0 }
+      }
+      if (!outcome.ok) {
+        engine.setExternalFrames?.(id, [])
+        engine.setExternalAnnotations(id, emptyRows())
+        return { ok: false, annotationCount: 0, error: outcome.error }
+      }
+
+      engine.setExternalFrames?.(id, toFrames(outcome.pythonOutputs))
+      engine.setExternalAnnotations(id, outcome.rows)
+      return { ok: true, annotationCount: outcome.annotationCount }
+    }
+
+    // Physical-layer sigrok decoder: validate required channels are assigned.
     const missingReq = inst.meta.channels.filter((ch) => {
       const assigned = inst.config.channels[ch.id]
       return typeof assigned !== 'number' || assigned < 0
     })
     if (missingReq.length > 0) {
-      const empty = inst.meta.rows.map(() => [])
-      engine.setExternalAnnotations(id, empty)
+      engine.setExternalFrames?.(id, [])
+      engine.setExternalAnnotations(id, emptyRows())
       return {
         ok: false,
         annotationCount: 0,
@@ -721,8 +930,8 @@ export class SigrokHost {
 
     const stream = engine.extractTransitions(channelMask, DEFAULT_MAX_TRANSITIONS)
     if (stream.totalSamples === 0) {
-      const empty = inst.meta.rows.map(() => [])
-      engine.setExternalAnnotations(id, empty)
+      engine.setExternalFrames?.(id, [])
+      engine.setExternalAnnotations(id, emptyRows())
       return { ok: true, annotationCount: 0 }
     }
 
@@ -734,7 +943,8 @@ export class SigrokHost {
       initialValue: stream.initialValue,
       transitions: stream.data,
       channels: inst.config.channels,
-      options: inst.config.options
+      options: inst.config.options,
+      capturePython: inst.meta.outputs.length > 0
     })
 
     if (outcome.cancelled) {
@@ -745,11 +955,12 @@ export class SigrokHost {
     }
 
     if (!outcome.ok) {
-      const empty = inst.meta.rows.map(() => [])
-      engine.setExternalAnnotations(id, empty)
+      engine.setExternalFrames?.(id, [])
+      engine.setExternalAnnotations(id, emptyRows())
       return { ok: false, annotationCount: 0, error: outcome.error }
     }
 
+    engine.setExternalFrames?.(id, toFrames(outcome.pythonOutputs))
     engine.setExternalAnnotations(id, outcome.rows)
     return { ok: true, annotationCount: outcome.annotationCount }
   }

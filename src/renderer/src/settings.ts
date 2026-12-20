@@ -1,6 +1,6 @@
 import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
 import { DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
-import type { Channel, DecoderConfig, DeviceInfo, TriggerCondition } from './types'
+import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type TriggerCondition } from './types'
 
 /** The capture settings kept across launches (spec: app-shell, Remembered capture settings). */
 export interface SavedChannel {
@@ -13,6 +13,8 @@ export interface SavedChannel {
 export interface SavedDecoder {
   config: DecoderConfig
   visible: boolean
+  /** Index of parent decoder in `Saved.decoders` when stacked. */
+  parentIndex?: number
 }
 
 export interface Saved {
@@ -95,7 +97,14 @@ export function toSaved(
     ...(s.decoderPlacement === 'above' ? { decoderPlacement: 'above' as const } : {}),
     ...(s.reverseChannels ? { reverseChannels: true } : {}),
     ...(savedTrackOrder.length > 0 ? { trackOrder: savedTrackOrder } : {}),
-    decoders: s.decoders.map(({ config, visible }) => ({ config, visible }))
+    decoders: s.decoders.map(({ config, visible }) => {
+      if (isStackedConfig(config)) {
+        const parentIndex = decIdToIdx.get(config.parentId)
+        const { parentId: _drop, ...rest } = config
+        return { config: rest, visible, ...(parentIndex !== undefined ? { parentIndex } : {}) }
+      }
+      return { config, visible }
+    })
   }
 }
 
@@ -131,9 +140,14 @@ function parseDecoder(v: unknown): SavedDecoder | null {
         }
       }
     }
+    const parentIndex =
+      typeof v.parentIndex === 'number' && Number.isInteger(v.parentIndex) && v.parentIndex >= 0
+        ? v.parentIndex
+        : undefined
     return {
       config: { kind: 'sigrok', decoderId: decoderId.trim(), channels, options },
-      visible: typeof v.visible === 'boolean' ? v.visible : true
+      visible: typeof v.visible === 'boolean' ? v.visible : true,
+      ...(parentIndex !== undefined ? { parentIndex } : {})
     }
   }
   if (typeof kind !== 'string' || !(kind in DECODER_DEFAULTS)) return null
@@ -262,12 +276,27 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
   if (!dev) return null
   const oldToNewIdx = new Map<number, number>()
   const decoders: SavedDecoder[] = []
-  saved.decoders.forEach((d, oldIdx) => {
-    if (decoderChannels(d.config).every((ch) => ch < dev.channels)) {
-      oldToNewIdx.set(oldIdx, decoders.length)
-      decoders.push(d)
-    }
-  })
+  // Admit root decoders whose channels fit, then iteratively admit stacked children whose parents were admitted.
+  let progress = true
+  while (progress) {
+    progress = false
+    saved.decoders.forEach((d, oldIdx) => {
+      if (oldToNewIdx.has(oldIdx)) return
+      if (d.parentIndex !== undefined) {
+        const mappedParent = oldToNewIdx.get(d.parentIndex)
+        if (mappedParent === undefined) return
+        oldToNewIdx.set(oldIdx, decoders.length)
+        decoders.push({ ...d, parentIndex: mappedParent })
+        progress = true
+        return
+      }
+      if (decoderChannels(d.config).every((ch) => ch < dev.channels)) {
+        oldToNewIdx.set(oldIdx, decoders.length)
+        decoders.push(d)
+        progress = true
+      }
+    })
+  }
   const trackOrder: string[] = []
   for (const key of saved.trackOrder ?? []) {
     if (key.startsWith('c:')) {

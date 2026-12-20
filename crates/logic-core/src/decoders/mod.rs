@@ -59,6 +59,15 @@ pub struct Annotation {
     pub text: String,
 }
 
+/// Structured protocol frame compatible with sigrok's `OUTPUT_PYTHON` model
+/// (`(start_sample, end_sample, data)`), used to feed stacked higher-level decoders.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProtocolFrame {
+    pub start: u64,
+    pub end: u64,
+    pub data: serde_json::Value,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexedAnnotation {
@@ -171,19 +180,42 @@ impl DecoderConfig {
         }
     }
 
+    pub fn output_protocol(&self) -> Option<&'static str> {
+        match self {
+            DecoderConfig::I2c(_) => Some("i2c"),
+            DecoderConfig::Spi(_) => Some("spi"),
+            DecoderConfig::Uart(_) => Some("uart"),
+            DecoderConfig::OneWire(_) => Some("onewire_link"),
+            DecoderConfig::Can(_) => Some("can"),
+            _ => None,
+        }
+    }
+
     /// Decode the snapshot. Returns annotations per row, each sorted by start.
     pub fn decode(&self, snap: &Snapshot, cancel: &AtomicBool) -> Vec<Vec<Annotation>> {
+        self.decode_with_frames(snap, cancel).0
+    }
+
+    /// Decode the snapshot, returning both visual annotations per row and structured
+    /// `OUTPUT_PYTHON`-compatible frames for downstream stacked decoders.
+    pub fn decode_with_frames(
+        &self,
+        snap: &Snapshot,
+        cancel: &AtomicBool,
+    ) -> (Vec<Vec<Annotation>>, Vec<ProtocolFrame>) {
         let mut rows = vec![Vec::new(); self.rows().len()];
+        let mut frames = Vec::new();
         if snap.len < 2 {
-            return rows;
+            return (rows, frames);
         }
         let mut out = |a: Annotation| rows[a.row as usize].push(a);
+        let mut fout = |f: ProtocolFrame| frames.push(f);
         match self {
-            DecoderConfig::Uart(c) => uart::decode(c, snap, cancel, &mut out),
-            DecoderConfig::I2c(c) => i2c::decode(c, snap, cancel, &mut out),
-            DecoderConfig::Spi(c) => spi::decode(c, snap, cancel, &mut out),
-            DecoderConfig::Can(c) => can::decode(c, snap, cancel, &mut out),
-            DecoderConfig::OneWire(c) => onewire::decode(c, snap, cancel, &mut out),
+            DecoderConfig::Uart(c) => uart::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
+            DecoderConfig::I2c(c) => i2c::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
+            DecoderConfig::Spi(c) => spi::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
+            DecoderConfig::Can(c) => can::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
+            DecoderConfig::OneWire(c) => onewire::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::I2s(c) => i2s::decode(c, snap, cancel, &mut out),
             DecoderConfig::Parallel(c) => parallel::decode(c, snap, cancel, &mut out),
             DecoderConfig::Ws2812(c) => ws2812::decode(c, snap, cancel, &mut out),
@@ -192,7 +224,7 @@ impl DecoderConfig {
         for r in &mut rows {
             r.sort_by_key(|a| a.start);
         }
-        rows
+        (rows, frames)
     }
 }
 
@@ -571,5 +603,137 @@ mod tests {
         assert_eq!(ctrl_lines.len(), 1);
         assert_eq!(ctrl_lines[0].text, "S ACK P");
         assert_eq!(ctrl_lines[0].hex, "S ACK P");
+    }
+
+    #[test]
+    fn native_decoders_emit_structured_protocol_frames() {
+        use crate::capture::Capture;
+        let cancel = AtomicBool::new(false);
+
+        // I2C: write 0x42 to 7-bit address 0x50 on ch0=SCL, ch1=SDA
+        let i2c_cfg = DecoderConfig::I2c(i2c::I2cConfig { scl: 0, sda: 1, format: Format::Hex });
+        assert_eq!(i2c_cfg.output_protocol(), Some("i2c"));
+        let mut i2c_samples = Vec::new();
+        let push_i2c = |buf: &mut Vec<u8>, scl: u8, sda: u8, n: usize| {
+            let v = scl | (sda << 1);
+            buf.extend(std::iter::repeat(v).take(n));
+        };
+        let write_byte = |buf: &mut Vec<u8>, byte: u8| {
+            for b in (0..8).rev() {
+                let bit = (byte >> b) & 1;
+                buf.extend(std::iter::repeat(bit << 1).take(4));
+                buf.extend(std::iter::repeat(1 | (bit << 1)).take(4));
+                buf.extend(std::iter::repeat(bit << 1).take(2));
+            }
+            buf.extend(std::iter::repeat(0u8).take(4));
+            buf.extend(std::iter::repeat(1u8).take(4));
+            buf.extend(std::iter::repeat(0u8).take(2));
+        };
+        push_i2c(&mut i2c_samples, 1, 1, 10);
+        push_i2c(&mut i2c_samples, 1, 0, 5);
+        push_i2c(&mut i2c_samples, 0, 0, 5);
+        write_byte(&mut i2c_samples, (0x50 << 1) | 0);
+        write_byte(&mut i2c_samples, 0x42);
+        push_i2c(&mut i2c_samples, 0, 0, 4);
+        push_i2c(&mut i2c_samples, 1, 0, 4);
+        push_i2c(&mut i2c_samples, 1, 1, 10);
+        let cap_i2c = Capture::new(1_000_000, 2);
+        cap_i2c.append(&i2c_samples);
+        let (_rows, i2c_frames) = i2c_cfg.decode_with_frames(&cap_i2c.snapshot(), &cancel);
+        let tags: Vec<&str> = i2c_frames
+            .iter()
+            .filter_map(|f| f.data.get(0).and_then(|v| v.as_str()))
+            .collect();
+        assert!(tags.contains(&"START"), "{tags:?}");
+        assert!(tags.contains(&"BITS"), "{tags:?}");
+        assert!(tags.contains(&"ADDRESS WRITE"), "{tags:?}");
+        assert!(tags.contains(&"DATA WRITE"), "{tags:?}");
+        assert!(tags.contains(&"ACK"), "{tags:?}");
+        assert!(tags.contains(&"STOP"), "{tags:?}");
+
+        // SPI: mode 0 word 0xA5/0x3C on ch0=CLK, ch1=MOSI, ch2=MISO, ch3=CS#
+        let spi_cfg = DecoderConfig::Spi(spi::SpiConfig {
+            clk: 0,
+            mosi: Some(1),
+            miso: Some(2),
+            cs: Some(3),
+            cs_active_low: true,
+            cpol: 0,
+            cpha: 0,
+            word_bits: 8,
+            msb_first: true,
+            format: Format::Hex,
+        });
+        assert_eq!(spi_cfg.output_protocol(), Some("spi"));
+        let mut spi_samples = Vec::new();
+        let mut push_spi = |clk: u8, mosi: u8, miso: u8, cs: u8, n: usize| {
+            let v = clk | (mosi << 1) | (miso << 2) | (cs << 3);
+            spi_samples.extend(std::iter::repeat(v).take(n));
+        };
+        push_spi(0, 0, 0, 1, 8);
+        push_spi(0, 0, 0, 0, 4);
+        for b in (0..8).rev() {
+            let mo = (0xA5u8 >> b) & 1;
+            let mi = (0x3Cu8 >> b) & 1;
+            push_spi(0, mo, mi, 0, 4);
+            push_spi(1, mo, mi, 0, 4);
+        }
+        push_spi(0, 0, 0, 1, 8);
+        let cap_spi = Capture::new(1_000_000, 4);
+        cap_spi.append(&spi_samples);
+        let (_rows, spi_frames) = spi_cfg.decode_with_frames(&cap_spi.snapshot(), &cancel);
+        assert!(spi_frames.iter().any(|f| f.data.get(0).and_then(|v| v.as_str()) == Some("CS-CHANGE")));
+        assert!(spi_frames.iter().any(|f| {
+            f.data.get(0).and_then(|v| v.as_str()) == Some("DATA")
+                && f.data.get(1).and_then(|v| v.as_u64()) == Some(0xA5)
+                && f.data.get(2).and_then(|v| v.as_u64()) == Some(0x3C)
+        }));
+
+        // UART: 8N1 byte 'H' (0x48) at 100kbaud / 1MHz
+        let uart_cfg = DecoderConfig::Uart(uart::UartConfig {
+            channel: 0,
+            baud: 100_000.0,
+            data_bits: 8,
+            parity: uart::Parity::None,
+            stop_bits: 1.0,
+            invert: false,
+            msb_first: false,
+            format: Format::Hex,
+        });
+        assert_eq!(uart_cfg.output_protocol(), Some("uart"));
+        let mut uart_samples = vec![1u8; 20];
+        uart_samples.extend(std::iter::repeat(0u8).take(10)); // start bit
+        for b in 0..8 {
+            uart_samples.extend(std::iter::repeat((0x48u8 >> b) & 1).take(10));
+        }
+        uart_samples.extend(std::iter::repeat(1u8).take(20)); // stop + idle
+        let cap_uart = Capture::new(1_000_000, 1);
+        cap_uart.append(&uart_samples);
+        let (_rows, uart_frames) = uart_cfg.decode_with_frames(&cap_uart.snapshot(), &cancel);
+        assert!(uart_frames.iter().any(|f| f.data.get(0).and_then(|v| v.as_str()) == Some("FRAME")));
+
+        // 1-Wire reset + presence
+        let ow_cfg = DecoderConfig::OneWire(onewire::OneWireConfig {
+            channel: 0,
+            overdrive: false,
+            format: Format::Hex,
+        });
+        assert_eq!(ow_cfg.output_protocol(), Some("onewire_link"));
+        let mut ow_samples = vec![1u8; 20];
+        ow_samples.extend(std::iter::repeat(0u8).take(500)); // 500 us reset low
+        ow_samples.extend(std::iter::repeat(1u8).take(30));  // 30 us release
+        ow_samples.extend(std::iter::repeat(0u8).take(100)); // 100 us presence low
+        ow_samples.extend(std::iter::repeat(1u8).take(400)); // recovery high
+        let cap_ow = Capture::new(1_000_000, 1);
+        cap_ow.append(&ow_samples);
+        let (_rows, ow_frames) = ow_cfg.decode_with_frames(&cap_ow.snapshot(), &cancel);
+        assert!(ow_frames.iter().any(|f| {
+            f.data.get(0).and_then(|v| v.as_str()) == Some("RESET/PRESENCE")
+                && f.data.get(1).and_then(|v| v.as_bool()) == Some(true)
+        }));
+
+        // CAN output protocol declared
+        let can_cfg = DecoderConfig::Can(can::CanConfig::default());
+        assert_eq!(can_cfg.output_protocol(), Some("can"));
     }
 }

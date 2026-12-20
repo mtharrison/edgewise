@@ -25,6 +25,7 @@ import {
   addDecoder,
   addMarker,
   addSigrokDecoder,
+  addStackedDecoder,
   applyAllDetected,
   applyDetectedProtocol,
   autoDetectUartBaud,
@@ -61,7 +62,10 @@ import { fmtCount, fmtFreq, fmtTime } from '../format'
 import { computeConsecutiveDeltas, computePairDelta, resolveMarkerRange, sortMarkersBySample } from '../markers'
 import { get, set, useStore, type InspectorTab } from '../store'
 import {
+  compatibleStackedDecoders,
+  decoderOutputs,
   isSigrokConfig,
+  isStackedConfig,
   type Anomaly,
   type ChannelStats,
   type ClassFilter,
@@ -332,9 +336,35 @@ function Analyzers() {
         <div className="hint">Click Auto to detect protocols automatically, or add UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812 or PWM.</div>
       )}
       <div className="cards">
-        {decoders.map((d) => (
-          <AnalyzerCard key={d.id} d={d} defaultOpen={decoders.length === 1} />
-        ))}
+        {(() => {
+          const byId = new Map<number, DecoderInst>(decoders.map((d) => [d.id, d]))
+          const childrenByParent = new Map<number, DecoderInst[]>()
+          const roots: DecoderInst[] = []
+          for (const d of decoders) {
+            if (isStackedConfig(d.config) && byId.has(d.config.parentId) && d.config.parentId !== d.id) {
+              const list = childrenByParent.get(d.config.parentId) ?? []
+              list.push(d)
+              childrenByParent.set(d.config.parentId, list)
+            } else {
+              roots.push(d)
+            }
+          }
+          const renderNode = (d: DecoderInst, depth: number, parent?: DecoderInst): React.ReactNode => {
+            const kids = childrenByParent.get(d.id) ?? []
+            return (
+              <div key={d.id} className={depth > 0 ? 'stacked-node' : undefined}>
+                <AnalyzerCard
+                  d={d}
+                  depth={depth}
+                  parent={parent}
+                  defaultOpen={decoders.length === 1 || depth > 0}
+                />
+                {kids.map((kid) => renderNode(kid, depth + 1, d))}
+              </div>
+            )
+          }
+          return roots.map((r) => renderNode(r, 0))
+        })()}
       </div>
     </Section>
   )
@@ -428,16 +458,62 @@ const FIELDS: Record<NativeDecoderKind, FieldDef[]> = {
   ]
 }
 
-function AnalyzerCard({ d, defaultOpen = true }: { d: DecoderInst; defaultOpen?: boolean }) {
+function AnalyzerCard({
+  d,
+  depth = 0,
+  parent,
+  defaultOpen = true
+}: {
+  d: DecoderInst
+  depth?: number
+  parent?: DecoderInst
+  defaultOpen?: boolean
+}) {
   const channels = useStore((s) => s.channels)
   const samples = useStore((s) => s.status.samples)
+  const sigrokHost = useStore((s) => s.sigrokHost)
   const [open, setOpen] = useState(defaultOpen)
+  const [stackOpen, setStackOpen] = useState(false)
+  const [stackQuery, setStackQuery] = useState('')
+  const stackRef = useRef<HTMLDivElement>(null)
   const byIndex = useMemo(() => [...channels].sort((a, b) => a.index - b.index), [channels])
+
+  const outputs = useMemo(() => decoderOutputs(d), [d])
+  const stackOptions = useMemo(
+    () => compatibleStackedDecoders(d, sigrokHost.decoders),
+    [d, sigrokHost.decoders]
+  )
+  const filteredStackOptions = useMemo(() => {
+    const q = stackQuery.trim().toLowerCase()
+    if (!q) return stackOptions
+    return stackOptions.filter(
+      (info) =>
+        info.id.toLowerCase().includes(q) ||
+        info.name.toLowerCase().includes(q) ||
+        info.longname.toLowerCase().includes(q) ||
+        info.desc.toLowerCase().includes(q)
+    )
+  }, [stackOptions, stackQuery])
+
+  useEffect(() => {
+    if (!stackOpen) return
+    if (sigrokHost.decoders.length === 0 && !sigrokHost.error) {
+      void refreshSigrokDecoders(false)
+    }
+    const close = (e: MouseEvent) => !stackRef.current?.contains(e.target as Node) && setStackOpen(false)
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+  }, [stackOpen])
+
+  const stacked = isStackedConfig(d.config)
 
   const summary = (() => {
     const c = d.config
     const name = (i: unknown) => (typeof i === 'number' ? byIndex.find((x) => x.index === i)?.name ?? `D${i}` : '—')
     if (isSigrokConfig(c)) {
+      if (isStackedConfig(c)) {
+        return parent ? `on ${parent.name}` : `stacked (${c.decoderId})`
+      }
       const assigned = Object.entries(c.channels)
         .filter(([, idx]) => typeof idx === 'number')
         .map(([cid, idx]) => `${cid.toUpperCase()} ${name(idx)}`)
@@ -456,17 +532,98 @@ function AnalyzerCard({ d, defaultOpen = true }: { d: DecoderInst; defaultOpen?:
 
   const sigrokCfg = isSigrokConfig(d.config) ? d.config : null
   const sigrokMeta = d.sigrokMeta
+  const canStack = outputs.length > 0 && stackOptions.length > 0
 
   return (
-    <div className="card" data-testid={`analyzer-card-${d.id}`}>
+    <div
+      className={`card ${depth > 0 ? 'stacked' : ''}`}
+      data-testid={`analyzer-card-${d.id}`}
+      data-stacked={stacked ? 'true' : undefined}
+      style={
+        depth > 0
+          ? { marginLeft: Math.min(depth, 3) * 14, borderLeftColor: parent?.color ?? d.color }
+          : undefined
+      }
+    >
       <div className="card-head">
         <button className="icon-btn" onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
+        {depth > 0 && (
+          <span className="stack-arrow" title={parent ? `Stacked on ${parent.name}` : 'Stacked decoder'}>
+            ↳
+          </span>
+        )}
         <span className="dot" style={{ background: d.color }} />
         <span className="card-title">{d.name}</span>
         {sigrokCfg && <span className="analyzer-badge">sigrok</span>}
         <span className="card-sub">{summary}</span>
+        {canStack && (
+          <div className="stack-picker-wrap" ref={stackRef}>
+            <button
+              type="button"
+              className="pill stack-btn"
+              data-testid={`stack-btn-${d.id}`}
+              title={`Stack a higher-level protocol decoder onto ${d.name} (${outputs.join(', ')})`}
+              onClick={() => {
+                setStackOpen(!stackOpen)
+                if (stackOpen) setStackQuery('')
+              }}
+            >
+              <Layers size={10} />
+              Stack
+            </button>
+            {stackOpen && (
+              <div className="popover analyzer-menu stack-menu" data-testid={`stack-menu-${d.id}`}>
+                <div className="popover-title">
+                  Stack on {d.name}{' '}
+                  <span className="analyzer-badge">{outputs.join(', ')}</span>
+                </div>
+                <div className="analyzer-search">
+                  <Search size={12} />
+                  <input
+                    type="text"
+                    autoFocus
+                    data-testid="stack-search"
+                    placeholder={`Search ${outputs.join('/')} decoders…`}
+                    value={stackQuery}
+                    onChange={(e) => setStackQuery(e.target.value)}
+                  />
+                  {stackQuery && (
+                    <button type="button" className="icon-btn" onClick={() => setStackQuery('')}>
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+                <div className="analyzer-list">
+                  {filteredStackOptions.length === 0 ? (
+                    <div className="analyzer-empty">No compatible decoders match “{stackQuery}”.</div>
+                  ) : (
+                    filteredStackOptions.map((info) => (
+                      <button
+                        type="button"
+                        key={info.id}
+                        className="analyzer-opt"
+                        data-testid={`stack-opt-${info.id}`}
+                        onClick={() => {
+                          void addStackedDecoder(d.id, info)
+                          setStackOpen(false)
+                          setStackQuery('')
+                        }}
+                      >
+                        <span className="analyzer-opt-row">
+                          <span className="analyzer-opt-name">{info.name}</span>
+                          <span className="analyzer-badge">{info.id}</span>
+                        </span>
+                        <span className="analyzer-opt-desc">{info.desc || info.longname}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         <button className="icon-btn" title={d.visible ? 'Hide rows' : 'Show rows'} onClick={() => toggleDecoderVisible(d.id)}>
           {d.visible ? <Eye size={13} /> : <EyeOff size={13} />}
         </button>
@@ -484,53 +641,60 @@ function AnalyzerCard({ d, defaultOpen = true }: { d: DecoderInst; defaultOpen?:
           )}
           {sigrokCfg && sigrokMeta ? (
             <>
-              {sigrokMeta.channels.map((ch) => {
-                const val = sigrokCfg.channels[ch.id]
-                return (
-                  <label key={`ch:${ch.id}`} className="form-row" title={ch.desc}>
-                    <span>{ch.name}</span>
-                    <select
-                      data-testid={`sigrok-ch-${ch.id}`}
-                      value={val === null || val === undefined ? '' : String(val)}
-                      onChange={(e) =>
-                        void updateDecoder(d.id, {
-                          channels: { [ch.id]: e.target.value === '' ? null : Number(e.target.value) }
-                        })
-                      }
-                    >
-                      {byIndex.map((c) => (
-                        <option key={c.index} value={c.index}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )
-              })}
-              {sigrokMeta.optionalChannels.map((ch) => {
-                const val = sigrokCfg.channels[ch.id]
-                return (
-                  <label key={`optch:${ch.id}`} className="form-row" title={ch.desc}>
-                    <span>{ch.name} (opt)</span>
-                    <select
-                      data-testid={`sigrok-ch-${ch.id}`}
-                      value={val === null || val === undefined ? '' : String(val)}
-                      onChange={(e) =>
-                        void updateDecoder(d.id, {
-                          channels: { [ch.id]: e.target.value === '' ? null : Number(e.target.value) }
-                        })
-                      }
-                    >
-                      <option value="">None</option>
-                      {byIndex.map((c) => (
-                        <option key={c.index} value={c.index}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )
-              })}
+              {!stacked &&
+                sigrokMeta.channels.map((ch) => {
+                  const val = sigrokCfg.channels[ch.id]
+                  return (
+                    <label key={`ch:${ch.id}`} className="form-row" title={ch.desc}>
+                      <span>{ch.name}</span>
+                      <select
+                        data-testid={`sigrok-ch-${ch.id}`}
+                        value={val === null || val === undefined ? '' : String(val)}
+                        onChange={(e) =>
+                          void updateDecoder(d.id, {
+                            channels: { [ch.id]: e.target.value === '' ? null : Number(e.target.value) }
+                          })
+                        }
+                      >
+                        {byIndex.map((c) => (
+                          <option key={c.index} value={c.index}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )
+                })}
+              {!stacked &&
+                sigrokMeta.optionalChannels.map((ch) => {
+                  const val = sigrokCfg.channels[ch.id]
+                  return (
+                    <label key={`optch:${ch.id}`} className="form-row" title={ch.desc}>
+                      <span>{ch.name} (opt)</span>
+                      <select
+                        data-testid={`sigrok-ch-${ch.id}`}
+                        value={val === null || val === undefined ? '' : String(val)}
+                        onChange={(e) =>
+                          void updateDecoder(d.id, {
+                            channels: { [ch.id]: e.target.value === '' ? null : Number(e.target.value) }
+                          })
+                        }
+                      >
+                        <option value="">None</option>
+                        {byIndex.map((c) => (
+                          <option key={c.index} value={c.index}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )
+                })}
+              {stacked && sigrokMeta.options.length === 0 && (
+                <div className="stack-note">
+                  Consumes <code>{sigrokMeta.inputs.join(', ')}</code> frames from {parent?.name ?? 'parent decoder'}.
+                </div>
+              )}
               {sigrokMeta.options.map((opt) => {
                 const val = sigrokCfg.options[opt.id] ?? opt.default
                 const commitOpt = (next: string | number) =>
@@ -1372,7 +1536,7 @@ function DataTable() {
               >
                 {decoders.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.name}
+                    {isStackedConfig(d.config) ? `↳ ${d.name}` : d.name}
                   </option>
                 ))}
               </select>

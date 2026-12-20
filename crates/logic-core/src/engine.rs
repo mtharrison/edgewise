@@ -6,7 +6,7 @@ use crate::analyze::{self, Anomaly, AutoDetectResult, ChannelStats};
 use crate::bursts::{self, SegmentDetail, SegmentPage};
 use crate::capture::{channel_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::contracts::{self, TimingContractResult, TimingContractRule};
-use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, TerminalLine};
+use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, ProtocolFrame, TerminalLine};
 use crate::devices::{self, sigrok};
 use crate::diff::{
     self, CaptureDiffReport, DiffAnchor, ReferenceCapture, ReferenceDecoder, ReferenceSummary,
@@ -110,6 +110,16 @@ pub struct TransitionStream {
     pub transitions: Vec<(u64, u64)>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecoderFrames {
+    pub capture_id: u64,
+    pub samplerate: u64,
+    pub total_samples: u64,
+    pub busy: bool,
+    pub frames: Vec<ProtocolFrame>,
+}
+
 struct Acquisition {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
@@ -152,6 +162,7 @@ impl DecoderSource {
 struct Decoder {
     source: DecoderSource,
     rows: Arc<RwLock<Vec<Vec<Annotation>>>>,
+    frames: Arc<RwLock<Vec<ProtocolFrame>>>,
     cancel: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
 }
@@ -798,6 +809,7 @@ impl Engine {
             Decoder {
                 source: DecoderSource::Native(config),
                 rows: Arc::new(RwLock::new(vec![Vec::new(); rows])),
+                frames: Arc::new(RwLock::new(Vec::new())),
                 cancel: Arc::new(AtomicBool::new(false)),
                 busy: Arc::new(AtomicBool::new(false)),
             },
@@ -822,6 +834,7 @@ impl Engine {
             Decoder {
                 source: DecoderSource::External { kind, name, row_names },
                 rows: Arc::new(RwLock::new(vec![Vec::new(); rows])),
+                frames: Arc::new(RwLock::new(Vec::new())),
                 cancel: Arc::new(AtomicBool::new(false)),
                 busy: Arc::new(AtomicBool::new(false)),
             },
@@ -868,8 +881,44 @@ impl Engine {
         let (rows, busy, gen) = (d.rows.clone(), d.busy.clone(), self.decode_gen.clone());
         drop(decs);
         *rows.write() = new_rows;
-        busy.store(false, Ordering::Relaxed);
-        gen.fetch_add(1, Ordering::Relaxed);
+        busy.store(false, Ordering::Release);
+        gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Store structured `OUTPUT_PYTHON`-style protocol frames produced by an
+    /// out-of-process decoder so downstream stacked decoders can consume them.
+    pub fn set_external_frames(&self, id: u32, frames: Vec<ProtocolFrame>) {
+        let decs = self.decoders.lock();
+        let Some(d) = decs.get(&id) else { return };
+        let dst = d.frames.clone();
+        drop(decs);
+        *dst.write() = frames;
+    }
+
+    /// Return whether a single decoder instance currently has an active decode in flight.
+    pub fn decoder_busy(&self, id: u32) -> bool {
+        self.decoders
+            .lock()
+            .get(&id)
+            .map_or(false, |d| d.busy.load(Ordering::Acquire))
+    }
+
+    /// Retrieve structured protocol frames emitted by a native or external parent decoder.
+    pub fn decoder_frames(&self, id: u32) -> DecoderFrames {
+        let snap = self.snapshot();
+        let capture_id = self.capture_id.load(Ordering::Relaxed);
+        let (frames_arc, busy) = match self.decoders.lock().get(&id) {
+            Some(d) => (Some(d.frames.clone()), d.busy.load(Ordering::Acquire)),
+            None => (None, false),
+        };
+        let frames = frames_arc.map_or_else(Vec::new, |f| f.read().clone());
+        DecoderFrames {
+            capture_id,
+            samplerate: snap.meta.samplerate,
+            total_samples: snap.len,
+            busy,
+            frames,
+        }
     }
 
     /// Extract edge-change transitions on `channel_mask` via the mipmap summary tree
@@ -930,13 +979,19 @@ impl Engine {
         let cancel = Arc::new(AtomicBool::new(false));
         d.cancel = cancel.clone();
         d.busy.store(true, Ordering::Relaxed);
-        let (rows, busy, gen) = (d.rows.clone(), d.busy.clone(), self.decode_gen.clone());
+        let (rows, frames, busy, gen) = (
+            d.rows.clone(),
+            d.frames.clone(),
+            d.busy.clone(),
+            self.decode_gen.clone(),
+        );
         std::thread::spawn(move || {
-            let result = config.decode(&snap, &cancel);
+            let (result, new_frames) = config.decode_with_frames(&snap, &cancel);
             if !cancel.load(Ordering::Relaxed) {
                 *rows.write() = result;
-                busy.store(false, Ordering::Relaxed);
-                gen.fetch_add(1, Ordering::Relaxed);
+                *frames.write() = new_frames;
+                busy.store(false, Ordering::Release);
+                gen.fetch_add(1, Ordering::Release);
             }
         });
     }

@@ -625,44 +625,33 @@ def _handle_list(req: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "decoders": decoders, "errors": errors[:20]}
 
 
-def _handle_decode(req: dict[str, Any]) -> dict[str, Any]:
-    dirs = [str(d) for d in req.get("dirs", []) if isinstance(d, str) and os.path.isdir(d)]
-    decoder_id = str(req.get("decoderId", ""))
-    samplerate = int(req.get("samplerate", 0))
-    total_samples = int(req.get("totalSamples", 0))
-    initial_value = int(str(req.get("initialValue", 0)), 0)
-    transitions_b64 = req.get("transitionsB64", "")
-    channel_map = req.get("channels", {}) or {}
-    user_options = req.get("options", {}) or {}
-    max_annotations = max(1, int(req.get("maxAnnotations", 250_000)))
-    capture_python = bool(req.get("capturePython", False))
+def _json_safe(obj: Any, depth: int = 0) -> Any:
+    """Convert arbitrary Python OUTPUT_PYTHON payloads into JSON-serializable values."""
+    if depth > 12:
+        return repr(obj)
+    if obj is None or isinstance(obj, (bool, int, str)):
+        return obj
+    if isinstance(obj, float):
+        return obj if (obj == obj and obj != float("inf") and obj != float("-inf")) else None
+    if isinstance(obj, (bytes, bytearray)):
+        return list(obj)
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(item, depth + 1) for item in obj]
+    if isinstance(obj, (set, frozenset)):
+        return [_json_safe(item, depth + 1) for item in obj]
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v, depth + 1) for k, v in obj.items()}
+    return str(obj)
 
-    cls = _find_decoder_class(dirs, decoder_id)
-    if cls is None:
-        return {"ok": False, "error": f"Sigrok decoder '{decoder_id}' not found in configured directories"}
 
-    # Build ordered logical channel -> hardware channel index list.
-    all_ch_defs = list(getattr(cls, "channels", ()) or ()) + list(getattr(cls, "optional_channels", ()) or ())
-    pin_hw: list[int | None] = []
-    for ch_def in all_ch_defs:
-        cid = str(ch_def["id"])
-        mapped = channel_map.get(cid)
-        if mapped is None or mapped == "":
-            pin_hw.append(None)
-        else:
-            pin_hw.append(int(mapped))
-
-    # Unpack little-endian <QQ (u64 sample index, u64 channel mask) transition stream.
-    raw = base64.b64decode(transitions_b64) if transitions_b64 else b""
-    t_pos: list[int] = []
-    t_val: list[int] = []
-    if raw:
-        usable = len(raw) - (len(raw) % 16)
-        for sample_idx, val in struct.iter_unpack("<QQ", memoryview(raw)[:usable]):
-            t_pos.append(sample_idx)
-            t_val.append(val)
-
-    # Merge options with defaults & coerce types.
+def _prepare_decoder_run(
+    cls: type,
+    user_options: dict[str, Any],
+    total_samples: int,
+    max_annotations: int,
+    capture_python: bool,
+    max_python_outputs: int,
+) -> tuple[dict[str, Any], list[str], list[list[dict[str, Any]]], list[list[Any]], dict[str, Any], Any]:
     merged_options: dict[str, Any] = {}
     for opt in getattr(cls, "options", ()) or ():
         oid = str(opt["id"])
@@ -676,16 +665,14 @@ def _handle_decode(req: dict[str, Any]) -> dict[str, Any]:
 
     rows: list[list[dict[str, Any]]] = [[] for _ in range(max(1, len(row_names)))]
     python_outputs: list[list[Any]] = []
-    ann_count = 0
-    truncated = False
+    stats: dict[str, Any] = {"ann_count": 0, "truncated": False}
 
     def sink(ss: int, es: int, output_id: Any, data: Any) -> None:
-        nonlocal ann_count, truncated
         if not isinstance(output_id, _OutputHandle):
             return
         if output_id.kind == OUTPUT_ANN:
-            if ann_count >= max_annotations:
-                truncated = True
+            if stats["ann_count"] >= max_annotations:
+                stats["truncated"] = True
                 return
             if not isinstance(data, (list, tuple)) or len(data) < 2:
                 return
@@ -714,9 +701,57 @@ def _handle_decode(req: dict[str, Any]) -> dict[str, Any]:
                     "text": text,
                 }
             )
-            ann_count += 1
+            stats["ann_count"] += 1
         elif output_id.kind == OUTPUT_PYTHON and capture_python:
-            python_outputs.append([int(ss), int(es), data])
+            if len(python_outputs) < max_python_outputs:
+                s_clamped = max(0, int(ss))
+                e_clamped = max(s_clamped, int(es))
+                python_outputs.append([s_clamped, e_clamped, _json_safe(data)])
+
+    return merged_options, row_names, rows, python_outputs, stats, sink
+
+
+def _handle_decode(req: dict[str, Any]) -> dict[str, Any]:
+    dirs = [str(d) for d in req.get("dirs", []) if isinstance(d, str) and os.path.isdir(d)]
+    decoder_id = str(req.get("decoderId", ""))
+    samplerate = int(req.get("samplerate", 0))
+    total_samples = int(req.get("totalSamples", 0))
+    initial_value = int(str(req.get("initialValue", 0)), 0)
+    transitions_b64 = req.get("transitionsB64", "")
+    channel_map = req.get("channels", {}) or {}
+    user_options = req.get("options", {}) or {}
+    max_annotations = max(1, int(req.get("maxAnnotations", 250_000)))
+    capture_python = bool(req.get("capturePython", False))
+    max_python_outputs = max(1, int(req.get("maxPythonOutputs", 250_000)))
+
+    cls = _find_decoder_class(dirs, decoder_id)
+    if cls is None:
+        return {"ok": False, "error": f"Sigrok decoder '{decoder_id}' not found in configured directories"}
+
+    # Build ordered logical channel -> hardware channel index list.
+    all_ch_defs = list(getattr(cls, "channels", ()) or ()) + list(getattr(cls, "optional_channels", ()) or ())
+    pin_hw: list[int | None] = []
+    for ch_def in all_ch_defs:
+        cid = str(ch_def["id"])
+        mapped = channel_map.get(cid)
+        if mapped is None or mapped == "":
+            pin_hw.append(None)
+        else:
+            pin_hw.append(int(mapped))
+
+    # Unpack little-endian <QQ (u64 sample index, u64 channel mask) transition stream.
+    raw = base64.b64decode(transitions_b64) if transitions_b64 else b""
+    t_pos: list[int] = []
+    t_val: list[int] = []
+    if raw:
+        usable = len(raw) - (len(raw) % 16)
+        for sample_idx, val in struct.iter_unpack("<QQ", memoryview(raw)[:usable]):
+            t_pos.append(sample_idx)
+            t_val.append(val)
+
+    merged_options, row_names, rows, python_outputs, stats, sink = _prepare_decoder_run(
+        cls, user_options, total_samples, max_annotations, capture_python, max_python_outputs
+    )
 
     runner = _SignalRunner(total_samples, initial_value, t_pos, t_val, pin_hw)
     dec = cls()
@@ -743,8 +778,69 @@ def _handle_decode(req: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "rows": rows,
         "rowNames": row_names,
-        "annotationCount": ann_count,
-        "truncated": truncated,
+        "annotationCount": stats["ann_count"],
+        "truncated": stats["truncated"],
+    }
+    if capture_python:
+        resp["pythonOutputs"] = python_outputs
+    return resp
+
+
+def _handle_decode_stacked(req: dict[str, Any]) -> dict[str, Any]:
+    dirs = [str(d) for d in req.get("dirs", []) if isinstance(d, str) and os.path.isdir(d)]
+    decoder_id = str(req.get("decoderId", ""))
+    samplerate = int(req.get("samplerate", 0))
+    total_samples = int(req.get("totalSamples", 0))
+    frames = req.get("frames", []) or []
+    user_options = req.get("options", {}) or {}
+    max_annotations = max(1, int(req.get("maxAnnotations", 250_000)))
+    capture_python = bool(req.get("capturePython", False))
+    max_python_outputs = max(1, int(req.get("maxPythonOutputs", 250_000)))
+
+    cls = _find_decoder_class(dirs, decoder_id)
+    if cls is None:
+        return {"ok": False, "error": f"Sigrok decoder '{decoder_id}' not found in configured directories"}
+
+    merged_options, row_names, rows, python_outputs, stats, sink = _prepare_decoder_run(
+        cls, user_options, total_samples, max_annotations, capture_python, max_python_outputs
+    )
+
+    dec = cls()
+    dec.options = merged_options
+    setattr(dec, "_ew_runner", None)
+    setattr(dec, "_ew_sink", sink)
+
+    try:
+        dec.start()
+        if samplerate > 0:
+            dec.metadata(SRD_CONF_SAMPLERATE, samplerate)
+        for frame in frames:
+            if isinstance(frame, dict):
+                ss = int(frame.get("start", 0))
+                es = int(frame.get("end", ss))
+                data = frame.get("data")
+            elif isinstance(frame, (list, tuple)) and len(frame) >= 3:
+                ss = int(frame[0])
+                es = int(frame[1])
+                data = frame[2]
+            else:
+                continue
+            dec.decode(ss, es, data)
+    except _EndOfStream:
+        pass
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "traceback": traceback.format_exc(limit=8),
+        }
+
+    resp: dict[str, Any] = {
+        "ok": True,
+        "rows": rows,
+        "rowNames": row_names,
+        "annotationCount": stats["ann_count"],
+        "truncated": stats["truncated"],
     }
     if capture_python:
         resp["pythonOutputs"] = python_outputs
@@ -787,6 +883,8 @@ def main() -> None:
                     reply = {"v": PROTOCOL_VERSION, "id": req_id, **_handle_list(req)}
                 elif cmd == "decode":
                     reply = {"v": PROTOCOL_VERSION, "id": req_id, **_handle_decode(req)}
+                elif cmd == "decode_stacked":
+                    reply = {"v": PROTOCOL_VERSION, "id": req_id, **_handle_decode_stacked(req)}
                 else:
                     reply = {"v": PROTOCOL_VERSION, "id": req_id, "ok": False, "error": f"Unknown command: {cmd}"}
         except Exception as exc:

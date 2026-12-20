@@ -1,6 +1,7 @@
-use super::{bit, class, fmt_value, Annotation, Format};
+use super::{bit, class, fmt_value, Annotation, Format, ProtocolFrame};
 use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,6 +41,16 @@ pub(crate) fn crc15(bits: &[bool]) -> u16 {
 }
 
 pub fn decode(c: &CanConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn FnMut(Annotation)) {
+    decode_with_frames(c, s, cancel, out, &mut |_| {});
+}
+
+pub fn decode_with_frames(
+    c: &CanConfig,
+    s: &Snapshot,
+    cancel: &AtomicBool,
+    out: &mut dyn FnMut(Annotation),
+    fout: &mut dyn FnMut(ProtocolFrame),
+) {
     let spb = s.meta.samplerate as f64 / c.bitrate;
     if spb < 4.0 || !spb.is_finite() {
         return;
@@ -304,6 +315,19 @@ pub fn decode(c: &CanConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn Fn
                 class::DATA
             };
             out(Annotation { start: e, end: frame_end, row: 0, class: frame_cls, text: summary });
+            fout(ProtocolFrame {
+                start: e,
+                end: frame_end,
+                data: json!(["FRAME", {
+                    "id": id,
+                    "extended": extended,
+                    "rtr": rtr,
+                    "dlc": dlc_raw,
+                    "data": payload,
+                    "crcOk": crc_ok,
+                    "ackOk": acked
+                }]),
+            });
             for f in fields {
                 out(f);
             }

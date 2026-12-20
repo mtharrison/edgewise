@@ -182,12 +182,22 @@ export function parseSessionDecoder(raw: SessionDecoder, channelCount: number, i
         }
       }
     }
+    const parentId =
+      typeof rawCfg.parentId === 'number' && Number.isInteger(rawCfg.parentId) && rawCfg.parentId >= 0
+        ? rawCfg.parentId
+        : null
     return {
       id: typeof raw.id === 'number' && Number.isInteger(raw.id) ? raw.id : idx + 1,
       name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : decoderId.trim(),
       color: validColor(raw.color, DECODER_COLORS[idx % DECODER_COLORS.length]),
       visible: typeof raw.visible === 'boolean' ? raw.visible : true,
-      config: { kind: 'sigrok', decoderId: decoderId.trim(), channels, options }
+      config: {
+        kind: 'sigrok',
+        decoderId: decoderId.trim(),
+        channels,
+        options,
+        ...(parentId !== null ? { parentId } : {})
+      }
     }
   }
   if (typeof kind !== 'string' || !(kind in DECODER_DEFAULTS)) return null

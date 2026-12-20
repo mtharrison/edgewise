@@ -1,6 +1,7 @@
-use super::{class, fmt_value, Annotation, Format};
+use super::{class, fmt_value, Annotation, Format, ProtocolFrame};
 use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -36,6 +37,16 @@ impl Default for SpiConfig {
 }
 
 pub fn decode(c: &SpiConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn FnMut(Annotation)) {
+    decode_with_frames(c, s, cancel, out, &mut |_| {});
+}
+
+pub fn decode_with_frames(
+    c: &SpiConfig,
+    s: &Snapshot,
+    cancel: &AtomicBool,
+    out: &mut dyn FnMut(Annotation),
+    fout: &mut dyn FnMut(ProtocolFrame),
+) {
     let bits_per_word = c.word_bits.clamp(1, 32) as u32;
     let clk_m = channel_mask(c.clk);
     let cs_m = c.cs.map_or(0u64, channel_mask);
@@ -45,6 +56,13 @@ pub fn decode(c: &SpiConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn Fn
     let get = |v: u64, ch: Option<u8>| ch.map(|ch| ((v & channel_mask(ch)) != 0) as u32);
 
     let mut prev = s.get(0);
+    if cs_m != 0 {
+        let init_cs = if prev & cs_m != 0 { 1 } else { 0 };
+        fout(ProtocolFrame { start: 0, end: 0, data: json!(["CS-CHANGE", null, init_cs]) });
+    } else {
+        fout(ProtocolFrame { start: 0, end: 0, data: json!(["CS-CHANGE", null, null]) });
+    }
+
     let mut pos = 0u64;
     let mut nbits = 0u32;
     let (mut mosi, mut miso) = (0u32, 0u32);
@@ -62,6 +80,9 @@ pub fn decode(c: &SpiConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn Fn
         prev = v;
         pos = e;
         if changed & cs_m != 0 {
+            let old_cs = if was & cs_m != 0 { 1 } else { 0 };
+            let new_cs = if v & cs_m != 0 { 1 } else { 0 };
+            fout(ProtocolFrame { start: e, end: e, data: json!(["CS-CHANGE", old_cs, new_cs]) });
             nbits = 0; // word boundary on any CS transition
         }
         if changed & clk_m == 0 || !cs_active(v) || !cs_active(was) {
@@ -99,6 +120,11 @@ pub fn decode(c: &SpiConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn Fn
             if c.miso.is_some() {
                 out(Annotation { start: word_start, end, row: 1, class: class::ADDRESS, text: fmt_value(miso, w, c.format) });
             }
+            fout(ProtocolFrame {
+                start: word_start,
+                end,
+                data: json!(["DATA", c.mosi.map(|_| mosi), c.miso.map(|_| miso)]),
+            });
             nbits = 0;
         }
     }

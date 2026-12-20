@@ -125,3 +125,14 @@ The system SHALL expose a documented, versioned JavaScript plugin API (v1) execu
 #### Scenario: Live-reload a custom decoder and catch runtime errors cleanly
 - **WHEN** a user runs or edits a custom JS decoder against the active capture and introduces a runtime error
 - **THEN** valid runs install or update the external decoder annotations immediately in-place, and failing runs report the error message and line number without crashing the renderer or engine
+
+### Requirement: Stacked protocol decoders
+The system SHALL support chaining higher-level protocol decoders onto the structured protocol frame outputs (`OUTPUT_PYTHON`-compatible frames) of compatible parent decoders. Native Rust I²C, SPI, UART, 1-Wire, and CAN decoders and out-of-process sigrok Python decoders SHALL emit structured protocol frames alongside visual annotations. When a parent decoder has compatible stacked decoders available in the catalog, its analyzer card SHALL offer a picker to attach one or more stacked child decoders (including multi-stage stacks where an intermediate stacked decoder feeds another stacked decoder). Stacked decoders SHALL expose their own options without requiring raw channel re-assignment, SHALL automatically re-run in strict topological order after their parent completes (cancelling stale downstream runs) whenever the capture or a parent decoder's settings change, and SHALL be persisted with remapped parent references in saved settings and `.sr` session metadata.
+
+#### Scenario: Stack a sigrok decoder onto a native Rust decoder
+- **WHEN** the user adds a native I²C decoder and clicks Stack to attach `eeprom24xx`
+- **THEN** `eeprom24xx` consumes the native I²C decoder's structured protocol frames inside the isolated Python worker and renders its annotations on the waveform canvas and in the Decoded Data table
+
+#### Scenario: Cascade parent option changes in topological order
+- **WHEN** a parent decoder feeds a multi-stage stack and the user modifies the parent's configuration or replaces the capture
+- **THEN** stale downstream runs are cancelled and the stack re-runs parent before child in topological order
