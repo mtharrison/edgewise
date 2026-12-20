@@ -1,4 +1,13 @@
 import { create } from 'zustand'
+import {
+  getActiveResolvedTheme,
+  loadThemeMode,
+  resolveTheme,
+  saveThemeMode,
+  setActiveResolvedTheme,
+  type ResolvedTheme,
+  type ThemeMode
+} from './theme'
 import type {
   AutoDetectResult,
   Bookmark,
@@ -154,6 +163,8 @@ export interface State {
   diff: DiffState
   contracts: ContractsState
   pipeline: PipelineState
+  theme: ThemeMode
+  resolvedTheme: ResolvedTheme
 }
 
 export const useStore = create<State>(() => ({
@@ -230,8 +241,24 @@ export const useStore = create<State>(() => ({
     running: false,
     error: null,
     reportKey: null
-  }
+  },
+  theme: loadThemeMode(),
+  resolvedTheme: getActiveResolvedTheme()
 }))
 
 export const set = useStore.setState
 export const get = useStore.getState
+
+export function setTheme(mode: ThemeMode) {
+  saveThemeMode(mode)
+  const resolved = resolveTheme(mode)
+  setActiveResolvedTheme(resolved)
+  set({ theme: mode, resolvedTheme: resolved })
+}
+
+export function syncSystemTheme() {
+  const { theme } = get()
+  const resolved = resolveTheme(theme)
+  setActiveResolvedTheme(resolved)
+  if (get().resolvedTheme !== resolved) set({ resolvedTheme: resolved })
+}

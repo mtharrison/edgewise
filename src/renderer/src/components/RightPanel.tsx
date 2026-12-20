@@ -9,8 +9,8 @@ import {
   Eye,
   EyeOff,
   Plus,
+  ScanSearch,
   Search,
-  Sparkles,
   Terminal,
   Table2,
   Trash2,
@@ -111,7 +111,7 @@ function Analyzers() {
             disabled={samples === 0 || detecting}
             title="Automatically detect signals, baud rates and protocols (⌘⇧A)"
           >
-            <Sparkles size={11} className={detecting ? 'spin' : undefined} />
+            <ScanSearch size={11} className={detecting ? 'spin' : undefined} />
             {detecting ? 'Scanning…' : 'Auto'}
           </button>
           {(['uart', 'i2c', 'spi'] as const).map((k) => (
@@ -151,7 +151,7 @@ function Analyzers() {
         <div className="detect-panel">
           <div className="detect-head">
             <span className="detect-title">
-              <Sparkles size={12} />
+              <ScanSearch size={12} />
               {autoDetect.protocols.length
                 ? `Detected ${autoDetect.protocols.length} protocol${autoDetect.protocols.length === 1 ? '' : 's'}`
                 : 'No standard protocols found'}

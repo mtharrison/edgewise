@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Pencil, Play, Plus, Sparkles, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Pencil, Play, Plus, ScanSearch, Trash2, X } from 'lucide-react'
 import {
   addPipelineSpec,
   clearCausalTraceSelection,
@@ -315,7 +315,7 @@ export function PipelinePanel() {
           onClick={() => void suggestPipelinesFromContext()}
           title="Auto-template cross-protocol causal pipelines from active decoders & channels"
         >
-          <Sparkles size={11} />
+          <ScanSearch size={11} />
           Auto-Template
         </button>
         <button

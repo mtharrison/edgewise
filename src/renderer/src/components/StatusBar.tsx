@@ -1,5 +1,6 @@
+import { Check } from 'lucide-react'
 import { bridge } from '../api'
-import { fmtCount, fmtRate, fmtTime } from '../format'
+import { fmtCount, fmtTime } from '../format'
 import { useStore } from '../store'
 
 const MOD = bridge.platform === 'darwin' ? '⌘' : 'Ctrl'
@@ -13,16 +14,16 @@ export function StatusBar() {
   const perDiv = (view.spp * 120) / s.samplerate
   return (
     <footer className="statusbar">
-      <span className={`state-dot ${s.state}`} />
-      <span>{STATE_LABEL[s.state]}</span>
+      {s.state === 'done' ? (
+        <Check size={12} className="state-done-icon" aria-hidden="true" />
+      ) : (
+        <span className={`state-dot ${s.state}`} />
+      )}
+      <span className={`state-label ${s.state}`}>{STATE_LABEL[s.state]}</span>
       {s.samples > 0 && (
         <>
           <span className="sep" />
           <span className="mono">{fmtCount(s.samples)} samples</span>
-          <span className="sep" />
-          <span className="mono">{fmtTime(s.samples / s.samplerate)}</span>
-          <span className="sep" />
-          <span className="mono">@ {fmtRate(s.samplerate)}</span>
           <span className="sep" />
           <span className="mono">{fmtTime(perDiv)} / div</span>
         </>
