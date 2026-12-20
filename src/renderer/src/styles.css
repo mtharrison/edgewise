@@ -1808,6 +1808,211 @@ input[type='checkbox'] {
   background: var(--panel) !important;
 }
 
+/* unified multi-markers inspector */
+
+.markers-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.marker-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.marker-cursor {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.marker-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.marker-list-scroll {
+  max-height: 138px;
+  overflow: auto;
+}
+
+.marker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.marker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 5px;
+  min-height: 25px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.marker-row:hover {
+  border-color: var(--border-2);
+  background: var(--panel-3);
+}
+
+.marker-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: #0a0b0f;
+  font: 700 10px var(--font);
+  flex: none;
+}
+
+.marker-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 3px;
+}
+
+.marker-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 20px !important;
+  padding: 0 5px !important;
+  border-color: var(--accent) !important;
+  background: var(--panel) !important;
+  font-size: 11.5px;
+}
+
+.marker-time {
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.marker-edit,
+.marker-del {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.marker-edit {
+  opacity: 0.45;
+}
+
+.marker-row:hover .marker-edit {
+  opacity: 1;
+}
+
+.marker-deltas-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
+}
+
+.marker-scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.marker-pair-sel {
+  flex: 1;
+  min-width: 0;
+  height: 23px !important;
+  padding: 0 22px 0 7px !important;
+  font-size: 11px;
+}
+
+.marker-delta-active {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(124, 108, 255, 0.35);
+  font-size: 11.5px;
+}
+
+.marker-delta-val {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.marker-delta-freq {
+  font-size: 10.5px;
+}
+
+.marker-deltas {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 92px;
+  overflow: auto;
+}
+
+.marker-delta-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  font-size: 11px;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.marker-delta-row:hover {
+  background: var(--panel-2);
+  border-color: var(--border);
+}
+
+.marker-delta-row.on {
+  background: var(--panel-2);
+  border-color: rgba(124, 108, 255, 0.4);
+}
+
+.marker-delta-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 550;
+  color: var(--text-2);
+}
+
+.marker-delta-pair .dot {
+  width: 6px;
+  height: 6px;
+}
+
 /* decoded search, filters & terminal */
 
 .icon-btn.active {
@@ -2078,7 +2283,7 @@ input[type='checkbox'] {
 .inspector-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 3px;
+  gap: 2px;
   row-gap: 4px;
   margin-bottom: 8px;
   padding-bottom: 2px;
@@ -2086,7 +2291,8 @@ input[type='checkbox'] {
 
 .inspector-tabs .tab {
   flex: none;
-  padding: 0 7px;
+  padding: 0 6px;
+  font-size: 11px;
   white-space: nowrap;
 }
 

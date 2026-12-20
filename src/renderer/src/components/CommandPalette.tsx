@@ -4,6 +4,7 @@ import {
   addBookmark,
   addDecoder,
   clearCapture,
+  clearMarkers,
   clearReference,
   copyDiagnosticReport,
   DECODER_DESC,
@@ -142,12 +143,12 @@ export function CommandPalette() {
       {
         id: 'add-bookmark',
         category: 'Inspector',
-        title: 'Add Named Bookmark at Cursor',
+        title: 'Add Named Marker at Cursor',
         hint: 'M',
         run: () => {
           const { hover, view, plotWidth } = get()
           addBookmark(hover?.sample ?? view.start + (view.spp * plotWidth) / 2)
-          set({ inspectorTab: 'bookmarks' })
+          set({ inspectorTab: 'timing' })
         }
       },
       { id: 'term-view', category: 'Decoded Data', title: 'Switch to Live Serial Terminal View', run: () => set({ table: { ...get().table, mode: 'terminal' } }) },
@@ -193,7 +194,7 @@ export function CommandPalette() {
       { id: 'decodes-below', category: 'Layout', title: 'Place Decoder Rows Below Signals', run: () => setDecoderPlacement('below') },
       { id: 'reverse-channels', category: 'Layout', title: 'Toggle Bottom-Up Channel Order', run: () => toggleReverseChannels() },
       { id: 'reset-track-order', category: 'Layout', title: 'Reset Custom Track Row Order', run: () => resetTrackOrder() },
-      { id: 'clear-markers', category: 'Timing', title: 'Clear Markers A & B', hint: 'Esc', run: () => set({ markers: { a: null, b: null } }) },
+      { id: 'clear-markers', category: 'Timing', title: 'Clear All Markers', hint: 'Esc', run: () => clearMarkers() },
       { id: 'theme-dark', category: 'Appearance', title: 'Theme: Dark', run: () => setTheme('dark') },
       { id: 'theme-light', category: 'Appearance', title: 'Theme: Light', run: () => setTheme('light') },
       { id: 'theme-system', category: 'Appearance', title: 'Theme: System (Follow OS)', run: () => setTheme('system') },

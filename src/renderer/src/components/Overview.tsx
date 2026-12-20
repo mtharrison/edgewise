@@ -2,24 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { engine } from '../api'
 import { clampView } from '../actions'
 import { fmtTime } from '../format'
+import { markerTooltipLabel, resolveMarkerRange } from '../markers'
 import { get, set, useStore } from '../store'
 import { adaptTraceColor, getCanvasTheme, type CanvasTheme } from '../theme'
-import type { Bookmark } from '../types'
+import type { Marker } from '../types'
 
 export interface OverviewIndicator {
   id: string
-  kind: 'trigger' | 'marker' | 'bookmark'
-  badge: string | null
+  kind: 'trigger' | 'marker'
+  badge: string
   label: string
   sample: number
   color: string
 }
 
-/** Collects in-range overview indicators ordered back-to-front (bookmarks, trigger, markers). */
+/** Collects in-range overview indicators ordered back-to-front (trigger, then unified markers). */
 export function buildOverviewIndicators(
   trigger: number | null,
-  markers: { a: number | null; b: number | null },
-  bookmarks: Bookmark[],
+  markers: Marker[],
   samples: number,
   theme: CanvasTheme = getCanvasTheme()
 ): OverviewIndicator[] {
@@ -27,17 +27,6 @@ export function buildOverviewIndicators(
   const out: OverviewIndicator[] = []
   const inRange = (s: number) => Number.isFinite(s) && s >= 0 && s <= samples
 
-  for (const bm of bookmarks) {
-    if (!inRange(bm.sample)) continue
-    out.push({
-      id: `bm:${bm.id}`,
-      kind: 'bookmark',
-      badge: null,
-      label: bm.label.trim() || 'Bookmark',
-      sample: bm.sample,
-      color: adaptTraceColor(bm.color, theme.mode)
-    })
-  }
   if (trigger !== null && inRange(trigger)) {
     out.push({
       id: 'trigger',
@@ -48,24 +37,17 @@ export function buildOverviewIndicators(
       color: theme.trigger
     })
   }
-  if (markers.a !== null && inRange(markers.a)) {
+  for (const m of markers) {
+    if (!inRange(m.sample)) continue
+    const color =
+      m.badge === 'A' ? theme.markerA : m.badge === 'B' ? theme.markerB : adaptTraceColor(m.color, theme.mode)
     out.push({
-      id: 'marker:a',
+      id: `marker:${m.id}`,
       kind: 'marker',
-      badge: 'A',
-      label: 'Marker A',
-      sample: markers.a,
-      color: theme.markerA
-    })
-  }
-  if (markers.b !== null && inRange(markers.b)) {
-    out.push({
-      id: 'marker:b',
-      kind: 'marker',
-      badge: 'B',
-      label: 'Marker B',
-      sample: markers.b,
-      color: theme.markerB
+      badge: m.badge,
+      label: markerTooltipLabel(m),
+      sample: m.sample,
+      color
     })
   }
   return out
@@ -86,7 +68,7 @@ export function hitOverviewIndicators(
   radius = 8
 ): OverviewIndicator[] {
   if (samples <= 0 || width <= 0) return []
-  const priority = (kind: OverviewIndicator['kind']) => (kind === 'marker' ? 0 : kind === 'trigger' ? 1 : 2)
+  const priority = (kind: OverviewIndicator['kind']) => (kind === 'marker' ? 0 : 1)
   return indicators
     .map((ind) => ({ ind, dist: Math.abs(indicatorX(ind.sample, samples, width) - mouseX) }))
     .filter((entry) => entry.dist <= radius)
@@ -117,15 +99,15 @@ export function Overview() {
   const plotWidth = useStore((s) => s.plotWidth)
   const channels = useStore((s) => s.channels)
   const markers = useStore((s) => s.markers)
-  const bookmarks = useStore((s) => s.bookmarks)
+  const markerRange = useStore((s) => s.markerRange)
   const resolvedTheme = useStore((s) => s.resolvedTheme)
   const theme = useMemo(() => getCanvasTheme(resolvedTheme), [resolvedTheme])
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [hoverTip, setHoverTip] = useState<HoverTip | null>(null)
 
   const indicators = useMemo(
-    () => buildOverviewIndicators(status.trigger, markers, bookmarks, status.samples, theme),
-    [status.trigger, markers, bookmarks, status.samples, theme]
+    () => buildOverviewIndicators(status.trigger, markers, status.samples, theme),
+    [status.trigger, markers, status.samples, theme]
   )
 
   const hoveredIds = useMemo(() => new Set(hoverTip?.items.map((i) => i.id) ?? []), [hoverTip])
@@ -197,10 +179,17 @@ export function Overview() {
         }
       }
 
-      // Subtle A-to-B span tint behind the viewport frame.
-      if (markers.a !== null && markers.b !== null && markers.a >= 0 && markers.a <= n && markers.b >= 0 && markers.b <= n) {
-        const ax = indicatorX(markers.a, n, w)
-        const bx = indicatorX(markers.b, n, w)
+      // Subtle active marker range span tint behind the viewport frame.
+      const rangePair = resolveMarkerRange(markers, markerRange)
+      if (
+        rangePair &&
+        rangePair[0].sample >= 0 &&
+        rangePair[0].sample <= n &&
+        rangePair[1].sample >= 0 &&
+        rangePair[1].sample <= n
+      ) {
+        const ax = indicatorX(rangePair[0].sample, n, w)
+        const bx = indicatorX(rangePair[1].sample, n, w)
         const left = Math.min(ax, bx)
         const spanW = Math.max(Math.abs(bx - ax), 1)
         ctx.fillStyle = theme.overviewRangeBand
@@ -244,43 +233,25 @@ export function Overview() {
         ctx.stroke()
         ctx.setLineDash([])
 
-        if (ind.badge) {
-          // Compact top flag for Trigger (T) and measurement markers (A, B, ...).
-          const bw = 12
-          const bh = 11
-          const bx = Math.max(1, Math.min(w - bw - 1, Math.round(rawX - bw / 2)))
-          const by = 1
-          ctx.fillStyle = ind.color
-          ctx.strokeStyle = isHovered ? theme.overviewHoverRing : theme.overviewHalo
-          ctx.lineWidth = 1
-          ctx.beginPath()
-          ctx.roundRect(bx + 0.5, by + 0.5, bw - 1, bh - 1, 2.5)
-          ctx.fill()
-          ctx.stroke()
+        // Compact top flag for Trigger (T) and unified markers (A, B, C, D, …).
+        const bw = ind.badge.length > 1 ? Math.max(14, ind.badge.length * 6 + 6) : 12
+        const bh = 11
+        const bx = Math.max(1, Math.min(w - bw - 1, Math.round(rawX - bw / 2)))
+        const by = 1
+        ctx.fillStyle = ind.color
+        ctx.strokeStyle = isHovered ? theme.overviewHoverRing : theme.overviewHalo
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.roundRect(bx + 0.5, by + 0.5, bw - 1, bh - 1, 2.5)
+        ctx.fill()
+        ctx.stroke()
 
-          ctx.fillStyle = theme.flagText
-          ctx.font = '700 8.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, sans-serif'
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'middle'
-          ctx.fillText(ind.badge, bx + bw / 2, by + bh / 2 + 0.5)
-          ctx.textAlign = 'left'
-        } else {
-          // Bottom-anchored diamond for named Bookmarks so they stay distinct from top T/A/B flags.
-          const cx = Math.max(4, Math.min(w - 4, Math.round(rawX)))
-          const cy = h - 5
-          const r = isHovered ? 4 : 3.5
-          ctx.fillStyle = ind.color
-          ctx.strokeStyle = isHovered ? theme.overviewHoverRing : theme.overviewHalo
-          ctx.lineWidth = 1
-          ctx.beginPath()
-          ctx.moveTo(cx, cy - r)
-          ctx.lineTo(cx + r, cy)
-          ctx.lineTo(cx, cy + r)
-          ctx.lineTo(cx - r, cy)
-          ctx.closePath()
-          ctx.fill()
-          ctx.stroke()
-        }
+        ctx.fillStyle = theme.flagText
+        ctx.font = '700 8.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(ind.badge, bx + bw / 2, by + bh / 2 + 0.5)
+        ctx.textAlign = 'left'
       }
     }
 
@@ -299,7 +270,7 @@ export function Overview() {
     return () => {
       cancelled = true
     }
-  }, [status.captureId, status.samples, status.trigger, view, plotWidth, channels, markers, bookmarks, indicators, hoveredIds, size.w, size.h, theme])
+  }, [status.captureId, status.samples, status.trigger, view, plotWidth, channels, markers, markerRange, indicators, hoveredIds, size.w, size.h, theme])
 
   const jump = (e: React.PointerEvent) => {
     if (e.buttons !== 1) return

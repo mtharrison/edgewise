@@ -45,15 +45,14 @@ export default async ({ app, page, shot }) => {
 
   const plot = await page.locator('.plot').boundingBox()
   const y = plot.y + plot.height * 0.45
-  const metric = (label) =>
-    page.locator('.metric', { has: page.locator('.metric-label', { hasText: new RegExp(`^${label}$`) }) }).locator('.metric-value')
+  const markerTime = (badge) => page.locator(`.marker-row[data-marker-badge="${badge}"] .marker-time`)
 
   const edges = async () => {
     await page.mouse.move(plot.x + 1, y)
     await page.keyboard.press('a')
     await page.mouse.move(plot.x + plot.width - 1, y)
     await page.keyboard.press('b')
-    const e = { start: parseTime(await metric('A').innerText()), end: parseTime(await metric('B').innerText()) }
+    const e = { start: parseTime(await markerTime('A').innerText()), end: parseTime(await markerTime('B').innerText()) }
     await page.keyboard.press('Escape')
     return e
   }

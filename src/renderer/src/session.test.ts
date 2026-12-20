@@ -88,8 +88,11 @@ describe('session serialization and restoration', () => {
     setTrigger(2, 'rising')
     reorderChannels(2, 0) // Order becomes [2, 0, 1, 3]
     useStore.setState({
-      markers: { a: 100, b: 500 },
-      bookmarks: [{ id: 'bm-1', sample: 300, label: 'Start of burst', color: '#38bdf8' }],
+      markers: [
+        { id: 'ma', badge: 'A', label: 'A', sample: 100, color: '#22d3ee' },
+        { id: 'mb', badge: 'B', label: 'B', sample: 500, color: '#ff9f43' },
+        { id: 'bm-1', badge: 'C', sample: 300, label: 'Start of burst', color: '#38bdf8' }
+      ],
       decoders: [
         {
           id: 5,
@@ -184,7 +187,12 @@ describe('session serialization and restoration', () => {
     const i2cId = (await addDecoder({ ...DECODER_DEFAULTS.i2c, scl: 1, sda: 2 }))!
     toggleDecoderVisible(i2cId)
 
-    useStore.setState({ markers: { a: 400, b: 1200 } })
+    useStore.setState({
+      markers: [
+        { id: 'ma', badge: 'A', label: 'A', sample: 400, color: '#22d3ee' },
+        { id: 'mb', badge: 'B', label: 'B', sample: 1200, color: '#ff9f43' }
+      ]
+    })
     addBookmark(750, 'Glitch event')
     setSegmentRule(uartId, { mode: 'delimiter', bytes: [0x0d, 0x0a], position: 'end' })
     setContractScope('markers')
@@ -260,10 +268,12 @@ describe('session serialization and restoration', () => {
     expect(restored.decoders[0].config.baud).toBe(9600)
     expect(restored.decoders[1]).toMatchObject({ id: 41, visible: false })
 
-    // Verify markers, bookmarks, segment rules (remapped!), timing contracts, and pipeline specs (remapped!).
-    expect(restored.markers).toEqual({ a: 400, b: 1200 })
-    expect(restored.bookmarks).toHaveLength(1)
-    expect(restored.bookmarks[0].label).toBe('Glitch event')
+    // Verify unified markers (A, B, and named marker), segment rules (remapped!), timing contracts, and pipeline specs (remapped!).
+    expect(restored.markers.map((m) => [m.badge, m.label, m.sample])).toEqual([
+      ['A', 'A', 400],
+      ['B', 'B', 1200],
+      ['C', 'Glitch event', 750]
+    ])
     expect(restored.segmentRules).toEqual([
       { decoderId: 40, rule: { mode: 'delimiter', bytes: [0x0d, 0x0a], position: 'end' } }
     ])
@@ -291,8 +301,7 @@ describe('session serialization and restoration', () => {
 
     const s = useStore.getState()
     expect(s.channels.map((c) => c.name)).toEqual(['CLK', 'DATA'])
-    expect(s.markers).toEqual({ a: null, b: null })
-    expect(s.bookmarks).toEqual([])
+    expect(s.markers).toEqual([])
     expect(s.toast).toBe('Opened pulseview.sr')
   })
 

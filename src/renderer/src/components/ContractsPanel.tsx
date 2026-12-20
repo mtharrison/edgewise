@@ -14,6 +14,7 @@ import {
   updateContractRule
 } from '../actions'
 import { fmtRate, fmtTime } from '../format'
+import { resolveMarkerRange } from '../markers'
 import { useStore } from '../store'
 import type {
   EdgeKind,
@@ -117,6 +118,7 @@ export function ContractsPanel() {
   const status = useStore((s) => s.status)
   const channels = useStore((s) => s.channels)
   const markers = useStore((s) => s.markers)
+  const markerRange = useStore((s) => s.markerRange)
 
   const byIndex = useMemo(() => [...channels].sort((a, b) => a.index - b.index), [channels])
   const maxCh = Math.max(0, (byIndex.at(-1)?.index ?? 0))
@@ -132,10 +134,12 @@ export function ContractsPanel() {
 
   const currentKey = useMemo(
     () => contractsInputKey(),
-    [contracts.rules, contracts.scope, status.captureId, status.samples, status.samplerate, status.glitchFilter, markers.a, markers.b]
+    [contracts.rules, contracts.scope, status.captureId, status.samples, status.samplerate, status.glitchFilter, markers, markerRange]
   )
   const isStale = Boolean(contracts.resultKey && contracts.resultKey !== currentKey && !contracts.running)
-  const hasMarkers = markers.a !== null && markers.b !== null
+  const activePair = useMemo(() => resolveMarkerRange(markers, markerRange), [markers, markerRange])
+  const hasMarkers = activePair !== null
+  const pairLabel = activePair ? `${activePair[0].badge} → ${activePair[1].badge}` : 'A → B'
   const busy = isBusy(status)
   const quantumNs = status.samplerate > 0 ? 1e9 / status.samplerate : 0
 
@@ -315,9 +319,9 @@ export function ContractsPanel() {
             data-testid="contracts-scope-markers"
             disabled={!hasMarkers}
             onClick={() => setContractScope('markers')}
-            title={hasMarkers ? 'Evaluate only within Markers A → B' : 'Place both Markers A and B to scope evaluation'}
+            title={hasMarkers ? `Evaluate only within Markers ${pairLabel}` : 'Place at least two markers to scope evaluation'}
           >
-            A → B
+            {pairLabel}
           </button>
         </div>
         {contracts.running && <span className="diff-status">Evaluating…</span>}

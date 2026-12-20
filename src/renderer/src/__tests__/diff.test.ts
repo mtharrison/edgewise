@@ -114,7 +114,7 @@ describe('Capture Diff actions', () => {
     useStore.setState({
       status: makeStatus({ state: 'done', samples: 2000, samplerate: 10_000_000, captureId: 2, trigger: 200, decoding: false }),
       channels: makeChannels(2, ['TX', 'RX']),
-      markers: { a: 123.6, b: null }
+      markers: [{ id: 'ma', badge: 'A', label: 'A', sample: 123.6, color: '#22d3ee' }]
     })
     vi.mocked(engine.pinReference).mockResolvedValueOnce(ref)
     vi.mocked(engine.computeDiff).mockResolvedValueOnce(report)
@@ -189,7 +189,7 @@ describe('Capture Diff actions', () => {
     expect(diffInputKey()).not.toBe(k0)
 
     const k1 = diffInputKey()
-    useStore.setState({ markers: { a: 50, b: null } })
+    useStore.setState({ markers: [{ id: 'ma', badge: 'A', label: 'A', sample: 50, color: '#22d3ee' }] })
     expect(diffInputKey()).not.toBe(k1)
 
     const k2 = diffInputKey()
@@ -343,8 +343,7 @@ describe('drawFrame Ghost Reference & divergence ribbons', () => {
       rows: [{ kind: 'channel', ch: makeChannels(1, ['TX'])[0], y: 0, h: 44 }],
       scrollY: 0,
       annotations: new Map(),
-      markers: { a: null, b: null },
-      bookmarks: [],
+      markers: [],
       hover: null,
       measurement: null,
       hoverChannel: null,

@@ -1,8 +1,9 @@
 import { fmtTick, fmtTime, niceStep } from './format'
 import { RULER_H, type Row } from './layout'
+import { markerRulerTag, resolveMarkerRange } from './markers'
 import type { ContractBracket, View } from './store'
 import { adaptTraceColor, DARK_CANVAS_THEME, getCanvasTheme, type CanvasTheme } from './theme'
-import { ANN, type Annotation, type Bookmark, type CausalRowKey, type CausalTrace, type Measurement } from './types'
+import { ANN, type Annotation, type CausalRowKey, type CausalTrace, type Marker, type Measurement } from './types'
 
 export const THEME = DARK_CANVAS_THEME
 
@@ -80,8 +81,8 @@ export interface Frame {
   /** Either per-pixel (first, mask) pairs, or raw samples when zoomed in. */
   wave: { kind: 'lod'; data: WaveData; start: number; spp: number } | { kind: 'raw'; data: WaveData; first: number } | null
   annotations: Map<string, Annotation[]>
-  markers: { a: number | null; b: number | null }
-  bookmarks: Bookmark[]
+  markers: Marker[]
+  markerRange?: [string, string] | null
   hover: { sample: number; channel: number | null } | null
   measurement: Measurement | null
   hoverChannel: number | null
@@ -222,7 +223,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   if (f.causalTrace) drawCausalTrace(ctx, w, h, f.causalTrace, f.causalBottleneckHop ?? null, f, x, theme)
   ctx.restore()
 
-  // Trigger, bookmarks, markers, cursor span the plot.
+  // Trigger, markers, active range band, cursor span the plot.
   const vline = (s: number, color: string, dash: number[] = []) => {
     const px = Math.round(x(s)) + 0.5
     if (px < 0 || px > w) return
@@ -234,15 +235,17 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     ctx.stroke()
     ctx.setLineDash([])
   }
-  for (const bm of f.bookmarks) vline(bm.sample, hexA(adaptTraceColor(bm.color, theme.mode), 0.72), [2, 4])
   if (f.trigger !== null) vline(f.trigger, theme.trigger, [4, 3])
-  if (f.markers.a !== null && f.markers.b !== null) {
-    const a = x(f.markers.a)
+  const rangePair = resolveMarkerRange(f.markers, f.markerRange ?? null)
+  if (rangePair) {
+    const a = x(rangePair[0].sample)
+    const b = x(rangePair[1].sample)
     ctx.fillStyle = theme.markerBand
-    ctx.fillRect(a, RULER_H, x(f.markers.b) - a, h - RULER_H)
+    ctx.fillRect(Math.min(a, b), RULER_H, Math.abs(b - a), h - RULER_H)
   }
-  if (f.markers.a !== null) vline(f.markers.a, theme.markerA)
-  if (f.markers.b !== null) vline(f.markers.b, theme.markerB)
+  const markerColor = (m: Marker) =>
+    m.badge === 'A' ? theme.markerA : m.badge === 'B' ? theme.markerB : adaptTraceColor(m.color, theme.mode)
+  for (const m of f.markers) vline(m.sample, markerColor(m))
   if (f.hover) vline(f.hover.sample, theme.cursor, [2, 3])
 
   if (f.marquee) {
@@ -311,43 +314,29 @@ function drawRuler(
     ctx.fillText(fmtTick(t, step), px + 5, 12)
   }
 
-  // Bookmarks on ruler.
-  for (const bm of f.bookmarks) {
-    const px = Math.round(x(bm.sample))
-    if (px < -40 || px > w + 40) continue
-    const tag = bm.label.length > 10 ? bm.label.slice(0, 9) + '…' : bm.label
-    ctx.font = 'bold 9.5px -apple-system, Inter, sans-serif'
-    const tw = ctx.measureText(tag).width
-    const bw = Math.max(18, tw + 10)
-    ctx.fillStyle = adaptTraceColor(bm.color, theme.mode)
+  const flag = (s: number | null, label: string, color: string) => {
+    if (s === null) return
+    const px = Math.round(x(s))
+    if (px < -60 || px > w + 60) return
+    ctx.font = 'bold 10px -apple-system, Inter, sans-serif'
+    const tw = ctx.measureText(label).width
+    const bw = Math.max(18, Math.ceil(tw) + 10)
+    ctx.fillStyle = color
     ctx.beginPath()
     ctx.roundRect(px - bw / 2, RULER_H - 17, bw, 15, 4)
     ctx.fill()
     ctx.fillStyle = theme.flagText
     ctx.textAlign = 'center'
-    ctx.fillText(tag, px, RULER_H - 9)
-    ctx.textAlign = 'left'
-    ctx.font = theme.font
-  }
-
-  const flag = (s: number | null, label: string, color: string) => {
-    if (s === null) return
-    const px = Math.round(x(s))
-    if (px < -20 || px > w + 20) return
-    ctx.fillStyle = color
-    ctx.beginPath()
-    ctx.roundRect(px - 9, RULER_H - 17, 18, 15, 4)
-    ctx.fill()
-    ctx.fillStyle = theme.flagText
-    ctx.font = 'bold 10px -apple-system, Inter, sans-serif'
-    ctx.textAlign = 'center'
     ctx.fillText(label, px, RULER_H - 9)
     ctx.textAlign = 'left'
     ctx.font = theme.font
   }
+  const markerColor = (m: Marker) =>
+    m.badge === 'A' ? theme.markerA : m.badge === 'B' ? theme.markerB : adaptTraceColor(m.color, theme.mode)
   flag(f.trigger, 'T', theme.trigger)
-  flag(f.markers.a, 'A', theme.markerA)
-  flag(f.markers.b, 'B', theme.markerB)
+  for (const m of f.markers) {
+    flag(m.sample, markerRulerTag(m), markerColor(m))
+  }
 }
 
 function drawChannel(

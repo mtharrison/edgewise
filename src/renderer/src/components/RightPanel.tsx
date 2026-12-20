@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
-  Bookmark as BookmarkIcon,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
   Eye,
   EyeOff,
+  Pencil,
   Plus,
   ScanSearch,
   Search,
@@ -19,12 +19,13 @@ import {
 } from 'lucide-react'
 import { engine } from '../api'
 import {
-  addBookmark,
   addDecoder,
+  addMarker,
   applyAllDetected,
   applyDetectedProtocol,
   autoDetectUartBaud,
   centerOn,
+  clearMarkers,
   contractsInputKey,
   DECODER_DESC,
   DECODER_NAMES,
@@ -35,13 +36,14 @@ import {
   hardwareChannelNames,
   isBusy,
   pipelineInputKey,
-  removeBookmark,
   removeDecoder,
-  renameBookmark,
+  removeMarker,
+  renameMarker,
   runAutoDetect,
   runCaptureDiff,
   runPipelineTrace,
   runTimingContracts,
+  setMarkerRange,
   toggleDecoderVisible,
   updateDecoder
 } from '../actions'
@@ -49,6 +51,7 @@ import { ContractsPanel } from './ContractsPanel'
 import { DiffPanel } from './DiffPanel'
 import { PipelinePanel } from './PipelinePanel'
 import { fmtCount, fmtFreq, fmtTime } from '../format'
+import { computeConsecutiveDeltas, computePairDelta, resolveMarkerRange, sortMarkersBySample } from '../markers'
 import { get, set, useStore, type InspectorTab } from '../store'
 import type {
   Anomaly,
@@ -432,7 +435,7 @@ function NumberInput({ value, onCommit }: { value: number; onCommit: (v: number)
 function Inspector() {
   const tab = useStore((s) => s.inspectorTab)
   const markers = useStore((s) => s.markers)
-  const bookmarks = useStore((s) => s.bookmarks)
+  const markerRange = useStore((s) => s.markerRange)
   const status = useStore((s) => s.status)
   const channels = useStore((s) => s.channels)
   const diff = useStore((s) => s.diff)
@@ -440,6 +443,8 @@ function Inspector() {
   const pipeline = useStore((s) => s.pipeline)
   const [anomalies, setAnomalies] = useState<Anomaly[]>([])
   const [stats, setStats] = useState<ChannelStats[]>([])
+
+  const activeRange = useMemo(() => resolveMarkerRange(markers, markerRange), [markers, markerRange])
 
   // Refresh anomalies whenever capture or decoders finish updating.
   useEffect(() => {
@@ -488,7 +493,8 @@ function Inspector() {
     status.samples,
     status.state,
     status.decodeGen,
-    markers.a,
+    markers,
+    markerRange,
     channelNamesKey
   ])
 
@@ -498,15 +504,14 @@ function Inspector() {
       if (status.samples === 0) setStats([])
       return
     }
-    const hasRange = markers.a !== null && markers.b !== null
-    const lo = hasRange ? Math.max(0, Math.floor(Math.min(markers.a!, markers.b!))) : 0
-    const hi = hasRange ? Math.min(status.samples, Math.ceil(Math.max(markers.a!, markers.b!))) : status.samples
+    const lo = activeRange ? Math.max(0, Math.floor(Math.min(activeRange[0].sample, activeRange[1].sample))) : 0
+    const hi = activeRange ? Math.min(status.samples, Math.ceil(Math.max(activeRange[0].sample, activeRange[1].sample))) : status.samples
     let live = true
     engine.channelStats(lo, hi).then((list) => live && setStats(list))
     return () => {
       live = false
     }
-  }, [tab, status.captureId, status.samples, markers.a, markers.b])
+  }, [tab, status.captureId, status.samples, activeRange])
 
   // Debounced Timing Contracts refresh when rules, scope, markers, or capture change.
   useEffect(() => {
@@ -536,8 +541,8 @@ function Inspector() {
     status.samplerate,
     status.glitchFilter,
     status.state,
-    markers.a,
-    markers.b
+    markers,
+    markerRange
   ])
 
   // Debounced Bus Pipeline Tracer refresh when active pipeline, decoders, or capture change.
@@ -612,6 +617,7 @@ function Inspector() {
           onClick={() => setTab('timing')}
         >
           Markers
+          {markers.length > 0 && <span className="badge">{markers.length}</span>}
         </button>
         <button
           type="button"
@@ -633,17 +639,6 @@ function Inspector() {
         >
           Issues
           {anomalies.length > 0 && <span className="badge warn">{anomalies.length}</span>}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'bookmarks'}
-          data-testid="tab-bookmarks"
-          className={`tab ${tab === 'bookmarks' ? 'on' : ''}`}
-          onClick={() => setTab('bookmarks')}
-        >
-          Marks
-          {bookmarks.length > 0 && <span className="badge">{bookmarks.length}</span>}
         </button>
         <button
           type="button"
@@ -691,10 +686,15 @@ function Inspector() {
           ) : null}
         </button>
       </div>
-      {tab === 'timing' && <TimingView />}
-      {tab === 'stats' && <StatsView stats={stats} channels={channels} hasRange={markers.a !== null && markers.b !== null} />}
+      {tab === 'timing' && <MarkersView />}
+      {tab === 'stats' && (
+        <StatsView
+          stats={stats}
+          channels={channels}
+          scopeLabel={activeRange ? `Markers ${activeRange[0].badge} → ${activeRange[1].badge}` : 'Full capture'}
+        />
+      )}
       {tab === 'anomalies' && <AnomaliesView anomalies={anomalies} rate={status.samplerate} trigger={status.trigger} />}
-      {tab === 'bookmarks' && <BookmarksView rate={status.samplerate} trigger={status.trigger} />}
       {tab === 'diff' && <DiffPanel />}
       {tab === 'contracts' && <ContractsPanel />}
       {tab === 'pipeline' && <PipelinePanel />}
@@ -702,68 +702,236 @@ function Inspector() {
   )
 }
 
-function TimingView() {
+function MarkersView() {
   const markers = useStore((s) => s.markers)
+  const markerRange = useStore((s) => s.markerRange)
   const rate = useStore((s) => s.status.samplerate)
   const trigger = useStore((s) => s.status.trigger)
   const hover = useStore((s) => s.hover)
   const samples = useStore((s) => s.status.samples)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const origin = trigger ?? 0
   const t = (s: number) => fmtTime((s - origin) / rate, 6)
-  const dt = markers.a !== null && markers.b !== null ? Math.abs(markers.b - markers.a) / rate : null
+
+  const sorted = useMemo(() => sortMarkersBySample(markers), [markers])
+  const activePair = useMemo(() => resolveMarkerRange(markers, markerRange), [markers, markerRange])
+  const activeDelta = useMemo(
+    () => (activePair ? computePairDelta(activePair[0], activePair[1], rate) : null),
+    [activePair, rate]
+  )
+  const consecutive = useMemo(() => computeConsecutiveDeltas(markers, rate), [markers, rate])
+
+  const isSelectedPair = (fromId: string, toId: string) =>
+    activePair !== null &&
+    ((activePair[0].id === fromId && activePair[1].id === toId) ||
+      (activePair[0].id === toId && activePair[1].id === fromId))
 
   return (
-    <>
-      <div className="metrics">
-        <Metric label="Cursor" value={hover ? t(hover.sample) : '—'} />
-        <Metric label="A" value={markers.a !== null ? t(markers.a) : '—'} color="var(--marker-a)" />
-        <Metric label="B" value={markers.b !== null ? t(markers.b) : '—'} color="var(--marker-b)" />
-        <Metric label="Δ A→B" value={dt !== null ? fmtTime(dt, 6) : '—'} strong />
-        <Metric label="1 / Δ" value={dt ? fmtFreq(1 / dt) : '—'} />
-        <div className="metric metric-actions">
-          <span className="metric-label">Actions</span>
-          <div className="metric-btns">
-            {(markers.a !== null || markers.b !== null) && (
-              <button className="link" onClick={() => set({ markers: { a: null, b: null } })}>
-                Clear
-              </button>
-            )}
-            <button
-              className="link"
-              disabled={samples === 0}
-              onClick={() => {
-                const { view, plotWidth } = get()
-                addBookmark(markers.a ?? view.start + (view.spp * plotWidth) / 2)
-                set({ inspectorTab: 'bookmarks' })
-              }}
-            >
-              + Mark
+    <div className="markers-panel">
+      <div className="marker-toolbar">
+        <div className="marker-cursor">
+          <span className="muted">Cursor</span>
+          <span className="mono">{hover ? t(hover.sample) : '—'}</span>
+        </div>
+        <div className="marker-toolbar-actions">
+          {markers.length > 0 && (
+            <button type="button" className="link" onClick={clearMarkers}>
+              Clear
             </button>
-          </div>
+          )}
+          <button
+            type="button"
+            className="pill"
+            disabled={samples === 0}
+            title="Add marker at cursor or viewport center"
+            onClick={() => {
+              const { hover: h, view, plotWidth } = get()
+              addMarker(h?.sample ?? view.start + (view.spp * plotWidth) / 2, { silent: true })
+            }}
+          >
+            <Plus size={10} /> Add
+          </button>
         </div>
       </div>
-      {markers.a === null && (
-        <div className="hint">Click ruler to drop A/B (hold Shift to snap to edge). Press M for a named bookmark.</div>
+
+      {markers.length === 0 ? (
+        <div className="hint">Click ruler to place A, B, C… (hold Shift to snap to edge). Press A / B or M at cursor.</div>
+      ) : (
+        <>
+          <div className="marker-list-scroll">
+            <div className="marker-list">
+              {sorted.map((m) => {
+                const isEditing = editingId === m.id
+                return (
+                  <div
+                    key={m.id}
+                    className="marker-row"
+                    data-marker-id={m.id}
+                    data-marker-badge={m.badge}
+                    title="Click to glide waveform · Double-click name to rename"
+                    onClick={() => !isEditing && glideToSample(m.sample)}
+                  >
+                    <span className="marker-badge" style={{ background: m.color }}>
+                      {m.badge}
+                    </span>
+                    {isEditing ? (
+                      <input
+                        autoFocus
+                        className="marker-name-input"
+                        aria-label={`Marker ${m.badge} name`}
+                        defaultValue={m.label}
+                        onClick={(e) => e.stopPropagation()}
+                        onBlur={(e) => {
+                          renameMarker(m.id, e.target.value.trim() || m.badge)
+                          setEditingId(null)
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === 'Escape') {
+                            e.stopPropagation()
+                            if (e.key === 'Escape') setEditingId(null)
+                            else (e.target as HTMLInputElement).blur()
+                          }
+                        }}
+                      />
+                    ) : (
+                      <span
+                        className="marker-name"
+                        onDoubleClick={(e) => {
+                          e.stopPropagation()
+                          setEditingId(m.id)
+                        }}
+                      >
+                        {m.label}
+                      </span>
+                    )}
+                    <span className="marker-time mono">{t(m.sample)}</span>
+                    <button
+                      type="button"
+                      className="icon-btn marker-edit"
+                      title={`Rename marker ${m.badge}`}
+                      aria-label={`Rename marker ${m.badge}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setEditingId(isEditing ? null : m.id)
+                      }}
+                    >
+                      <Pencil size={10} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn danger marker-del"
+                      title={`Delete marker ${m.badge}`}
+                      aria-label={`Delete marker ${m.badge}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        removeMarker(m.id)
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+
+          {activePair && activeDelta && (
+            <div className="marker-deltas-section">
+              <div className="marker-scope-bar">
+                <span className="muted">Scope</span>
+                <select
+                  className="marker-pair-sel"
+                  aria-label="Scope start marker"
+                  value={activePair[0].id}
+                  onChange={(e) => {
+                    const nextFrom = e.target.value
+                    const nextTo = nextFrom === activePair[1].id ? activePair[0].id : activePair[1].id
+                    setMarkerRange(nextFrom, nextTo)
+                  }}
+                >
+                  {sorted.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label === m.badge ? m.badge : `${m.badge} (${m.label})`}
+                    </option>
+                  ))}
+                </select>
+                <span className="muted">→</span>
+                <select
+                  className="marker-pair-sel"
+                  aria-label="Scope end marker"
+                  value={activePair[1].id}
+                  onChange={(e) => {
+                    const nextTo = e.target.value
+                    const nextFrom = nextTo === activePair[0].id ? activePair[1].id : activePair[0].id
+                    setMarkerRange(nextFrom, nextTo)
+                  }}
+                >
+                  {sorted.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label === m.badge ? m.badge : `${m.badge} (${m.label})`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="marker-delta-active" data-testid="active-marker-delta">
+                <span className="marker-delta-pair">
+                  Δ {activePair[0].badge}→{activePair[1].badge}
+                </span>
+                <span className="marker-delta-val mono">{fmtTime(activeDelta.dtSec, 6)}</span>
+                <span className="marker-delta-freq mono muted">
+                  {activeDelta.freqHz ? fmtFreq(activeDelta.freqHz) : '—'}
+                </span>
+              </div>
+
+              {consecutive.length > 0 && (
+                <div className="marker-deltas">
+                  {consecutive.map((d) => {
+                    const selected = isSelectedPair(d.from.id, d.to.id)
+                    return (
+                      <button
+                        type="button"
+                        key={`${d.from.id}:${d.to.id}`}
+                        className={`marker-delta-row ${selected ? 'on' : ''}`}
+                        data-pair={`${d.from.badge}->${d.to.badge}`}
+                        title={`Scope Stats & Contracts to ${d.from.badge} → ${d.to.badge}`}
+                        onClick={() => setMarkerRange(d.from.id, d.to.id)}
+                      >
+                        <span className="marker-delta-pair">
+                          <span className="dot" style={{ background: d.from.color }} />
+                          <span>{d.from.badge}→{d.to.badge}</span>
+                          <span className="dot" style={{ background: d.to.color }} />
+                        </span>
+                        <span className="mono">{fmtTime(d.dtSec, 5)}</span>
+                        <span className="mono muted">{d.freqHz ? fmtFreq(d.freqHz) : '—'}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </>
       )}
-    </>
+    </div>
   )
 }
 
 function StatsView({
   stats,
   channels,
-  hasRange
+  scopeLabel
 }: {
   stats: ChannelStats[]
   channels: { index: number; name: string; color: string }[]
-  hasRange: boolean
+  scopeLabel: string
 }) {
   if (!stats.length) return <div className="hint">Capture or open a trace to view per-channel edge, frequency, duty and pulse width statistics.</div>
   return (
     <div className="inspector-scroll">
       <div className="scope-bar">
         <span className="muted">Scope:</span>
-        <span className="scope-pill">{hasRange ? 'Markers A → B' : 'Full capture'}</span>
+        <span className="scope-pill">{scopeLabel}</span>
       </div>
       <div className="stats-grid stats-head">
         <span>Ch</span>
@@ -818,63 +986,6 @@ function AnomaliesView({ anomalies, rate, trigger }: { anomalies: Anomaly[]; rat
           </div>
         </div>
       ))}
-    </div>
-  )
-}
-
-function BookmarksView({ rate, trigger }: { rate: number; trigger: number | null }) {
-  const bookmarks = useStore((s) => s.bookmarks)
-  const samples = useStore((s) => s.status.samples)
-  const origin = trigger ?? 0
-
-  return (
-    <div className="inspector-scroll">
-      <div className="scope-bar">
-        <span className="muted">{bookmarks.length ? `${bookmarks.length} bookmark${bookmarks.length === 1 ? '' : 's'}` : 'Press M at cursor to bookmark'}</span>
-        <button
-          className="pill"
-          disabled={samples === 0}
-          onClick={() => {
-            const { hover, view, plotWidth } = get()
-            addBookmark(hover?.sample ?? view.start + (view.spp * plotWidth) / 2)
-          }}
-        >
-          <Plus size={10} /> Add mark
-        </button>
-      </div>
-      {bookmarks.map((bm) => (
-        <div key={bm.id} className="bm-row" onClick={() => glideToSample(bm.sample)}>
-          <BookmarkIcon size={12} style={{ color: bm.color, flexShrink: 0 }} />
-          <input
-            className="bm-input"
-            value={bm.label}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => renameBookmark(bm.id, e.target.value)}
-          />
-          <span className="mono muted">{fmtTime((bm.sample - origin) / rate, 6)}</span>
-          <button
-            className="icon-btn danger"
-            title="Delete bookmark"
-            onClick={(e) => {
-              e.stopPropagation()
-              removeBookmark(bm.id)
-            }}
-          >
-            <Trash2 size={11} />
-          </button>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function Metric({ label, value, color, strong }: { label: string; value: string; color?: string; strong?: boolean }) {
-  return (
-    <div className={`metric ${strong ? 'strong' : ''}`}>
-      <span className="metric-label" style={color ? { color } : undefined}>
-        {label}
-      </span>
-      <span className="metric-value mono">{value}</span>
     </div>
   )
 }

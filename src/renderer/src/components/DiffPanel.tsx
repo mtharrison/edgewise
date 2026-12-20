@@ -52,6 +52,7 @@ export function DiffPanel() {
   const status = useStore((s) => s.status)
   const channels = useStore((s) => s.channels)
   const markers = useStore((s) => s.markers)
+  const markerRange = useStore((s) => s.markerRange)
 
   const [tolUnit, setTolUnit] = useState<'ns' | 'us'>(diff.tolNs >= 1000 && diff.tolNs % 1000 === 0 ? 'us' : 'ns')
   const [tolDraft, setTolDraft] = useState<string>(() =>
@@ -77,7 +78,7 @@ export function DiffPanel() {
 
   const currentKey = useMemo(
     () => diffInputKey(),
-    [diff.reference, diff.anchor, diff.tolNs, diff.perBurstResync, status.captureId, status.samples, status.decodeGen, markers.a, channels]
+    [diff.reference, diff.anchor, diff.tolNs, diff.perBurstResync, status.captureId, status.samples, status.decodeGen, markers, markerRange, channels]
   )
   const isStale = Boolean(diff.reference && diff.reportKey && diff.reportKey !== currentKey && !diff.computing)
 

@@ -1,13 +1,15 @@
 import { DECODER_DEFAULTS, decoderChannels } from './actions'
-import { BOOKMARK_COLORS, DECODER_COLORS, makeChannels, PALETTE, type State } from './store'
+import { colorForBadge, nextMarkerBadge } from './markers'
+import { DECODER_COLORS, makeChannels, PALETTE, type State } from './store'
 import type {
-  Bookmark,
   Channel,
   DecoderConfig,
   EdgewiseSession,
+  Marker,
   PipelineSpec,
   PipelineStage,
   SegmentRule,
+  SessionBookmark,
   SessionChannel,
   SessionDecoder,
   TimingContractRule,
@@ -32,10 +34,7 @@ function validSample(v: unknown): number | null {
  * Never includes device IDs, local filesystem paths, credentials, or API keys.
  */
 export function buildSessionFromState(
-  s: Pick<
-    State,
-    'status' | 'channels' | 'decoders' | 'markers' | 'bookmarks' | 'segmentRules' | 'contracts' | 'pipeline'
-  >
+  s: Pick<State, 'status' | 'channels' | 'decoders' | 'markers' | 'segmentRules' | 'contracts' | 'pipeline'>
 ): EdgewiseSession {
   const sortedChannels: SessionChannel[] = [...s.channels]
     .sort((a, b) => a.index - b.index)
@@ -57,12 +56,16 @@ export function buildSessionFromState(
     config: { ...d.config }
   }))
 
-  const bookmarks: Bookmark[] = s.bookmarks.map((b) => ({
-    id: b.id,
-    sample: Math.max(0, Math.round(b.sample)),
-    label: b.label,
-    color: b.color
-  }))
+  const markerA = s.markers.find((m) => m.badge === 'A')
+  const markerB = s.markers.find((m) => m.badge === 'B')
+  const bookmarks: SessionBookmark[] = s.markers
+    .filter((m) => m.id !== markerA?.id && m.id !== markerB?.id)
+    .map((m) => ({
+      id: m.id,
+      sample: Math.max(0, Math.round(m.sample)),
+      label: m.label,
+      color: m.color
+    }))
 
   const segmentRules: SegmentRule[] = s.segmentRules.map((r) => ({
     decoderId: r.decoderId,
@@ -96,8 +99,8 @@ export function buildSessionFromState(
     glitchFilter: s.status.glitchFilter,
     decoders,
     markers: {
-      a: validSample(s.markers.a),
-      b: validSample(s.markers.b)
+      a: validSample(markerA?.sample ?? null),
+      b: validSample(markerB?.sample ?? null)
     },
     bookmarks,
     segmentRules,
@@ -187,26 +190,29 @@ export function parseSessionDecoder(raw: SessionDecoder, channelCount: number, i
   }
 }
 
-export function restoreSessionMarkers(session: EdgewiseSession): { a: number | null; b: number | null } {
-  return {
-    a: validSample(session.markers?.a),
-    b: validSample(session.markers?.b)
+export function restoreSessionUnifiedMarkers(session: EdgewiseSession): Marker[] {
+  const out: Marker[] = []
+  const a = validSample(session.markers?.a)
+  if (a !== null) {
+    out.push({ id: 'session-a', badge: 'A', label: 'A', sample: a, color: colorForBadge('A') })
   }
-}
-
-export function restoreSessionBookmarks(session: EdgewiseSession): Bookmark[] {
-  const out: Bookmark[] = []
+  const b = validSample(session.markers?.b)
+  if (b !== null) {
+    out.push({ id: 'session-b', badge: 'B', label: 'B', sample: b, color: colorForBadge('B') })
+  }
   for (const [i, bm] of (session.bookmarks ?? []).entries()) {
     if (!bm || typeof bm.id !== 'string' || !bm.id.trim()) continue
     if (typeof bm.sample !== 'number' || !Number.isFinite(bm.sample) || bm.sample < 0) continue
+    const badge = nextMarkerBadge(out)
     out.push({
       id: bm.id,
+      badge,
       sample: Math.round(bm.sample),
       label: typeof bm.label === 'string' && bm.label.trim() ? bm.label : `Mark ${i + 1}`,
-      color: validColor(bm.color, BOOKMARK_COLORS[i % BOOKMARK_COLORS.length])
+      color: validColor(bm.color, colorForBadge(badge, out.length))
     })
   }
-  return out.sort((a, b) => a.sample - b.sample)
+  return out
 }
 
 export function remapSegmentRules(rules: SegmentRule[] | undefined, decoderIdMap: Map<number, number>): SegmentRule[] {
