@@ -72,11 +72,15 @@ The waveform SHALL show a time ruler with labels on a 1-2-5 step of about 120 pi
 - **THEN** labels show `2 ms` and `2.2 ms` rather than `2000 µs` and `2200 µs`
 
 ### Requirement: Overview strip
-An overview strip above the waveform SHALL show activity across the whole capture, with a bar per pixel sized by how many visible channels toggle there, and a highlighted box for the visible window. Clicking or dragging in the strip SHALL centre the view on that point.
+An overview strip above the waveform SHALL show activity across the whole capture, with a bar per pixel sized by how many visible channels toggle there, a highlighted box for the visible window, and vertical color-coded indicator ticks for the trigger (`T`), active measurement markers (`A`, `B`, …), and named bookmarks at their proportional horizontal positions across the full capture. Indicators SHALL remain clearly visible inside and outside the viewport highlight box, stay aligned on window resize and live capture growth, and display a concise label and timestamp tooltip on hover. Clicking or dragging in the strip SHALL centre the view on that point.
 
 #### Scenario: Jump from overview
 - **WHEN** the user clicks near the end of the overview strip
 - **THEN** the waveform view centres on that part of the capture
+
+#### Scenario: Inspect trigger, markers and bookmarks in overview
+- **WHEN** a capture has a trigger, markers A and B, and named bookmarks placed, and the user zooms in and hovers over an indicator tick in the overview strip
+- **THEN** all indicators appear at their proportional positions inside and outside the viewport highlight box, and hovering an indicator displays its label and timestamp tooltip
 
 ### Requirement: Time markers
 The user SHALL be able to place markers A and B by clicking the ruler (A first, then B), by pressing `A` or `B` at the pointer, and move them by dragging near them on the ruler. Double-clicking the ruler, pressing Escape, or "Clear" in the Timing panel SHALL remove both. The Timing panel SHALL show the cursor, A and B times, the A-to-B interval, and its reciprocal as a frequency. The region between A and B SHALL be tinted.
