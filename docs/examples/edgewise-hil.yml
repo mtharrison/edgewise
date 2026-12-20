@@ -1,0 +1,69 @@
+# Example nightly / pre-release Hardware-in-the-Loop (HIL) workflow for a
+# self-hosted bench runner with a Raspberry Pi Pico signal generator wired to
+# physical logic analyzers (FX2, Saleae Logic 8, SLogic / sigrok-cli).
+#
+# Copy to `.github/workflows/edgewise-hil.yml` when enabling a bench runner.
+# Not intended for GitHub's cloud-hosted runners.
+
+name: Edgewise HIL Bench Verification
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      device:
+        description: 'Target device (all, auto, fx2, saleae, sigrok, demo)'
+        required: false
+        default: 'all'
+      sustained:
+        description: 'Sustained high-rate capture duration (e.g. 2s, 5s, 0)'
+        required: false
+        default: '2s'
+
+jobs:
+  hil-bench:
+    runs-on: [self-hosted, edgewise-hil]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build standalone edgewise CLI
+        run: cargo build --release -p edgewise-cli
+
+      - name: Run HIL multi-rate verification matrix
+        env:
+          HIL_DEVICE: ${{ inputs.device || 'all' }}
+          HIL_SUSTAINED: ${{ inputs.sustained || '2s' }}
+        run: |
+          set -euo pipefail
+          mkdir -p hil-reports
+          args=(
+            --rescan
+            --sustained "$HIL_SUSTAINED"
+            --out-dir hil-reports/artifacts
+            --markdown hil-reports/summary.md
+            --junit hil-reports/hil-junit.xml
+            --json hil-reports/hil-report.json
+          )
+          if [ "$HIL_DEVICE" = "all" ]; then
+            args=(--all-devices "${args[@]}")
+          else
+            args=(--device "$HIL_DEVICE" "${args[@]}")
+          fi
+          node hil/run-hil.mjs "${args[@]}"
+
+      - name: Publish HIL summary to GitHub Step Summary
+        if: always() && hashFiles('hil-reports/summary.md') != ''
+        run: cat hil-reports/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload HIL reports and failure captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: edgewise-hil-reports
+          path: hil-reports/
+          if-no-files-found: ignore

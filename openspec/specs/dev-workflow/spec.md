@@ -118,3 +118,10 @@ Changes that only affect development tooling (`.github/`, `.claude/`, `openspec/
 #### Scenario: New label for the workflow
 - **WHEN** the maintainer asks for a new workflow label
 - **THEN** it is delivered in one PR that updates the tooling and this spec, with no issue or change folder
+
+### Requirement: Hardware-in-the-loop verification
+The repository SHALL provide deterministic Raspberry Pi Pico signal-generator firmware (`hil/pico-siggen/`) with wiring docs and an automated HIL script (`hil/run-hil.mjs`) driving `edgewise capture`, `decode`, and `check` across multiple sample rates (plus `--device demo` self-testing). It SHALL verify zero premature sample drops, exact decoded payloads, and passing timing contracts, emitting a pass/fail summary table for self-hosted CI or release checklists.
+
+#### Scenario: Multi-rate verification produces a summary table
+- **WHEN** `node hil/run-hil.mjs` runs against a target device across multiple sample rates with `--markdown` and `--junit`
+- **THEN** it executes `capture`, `decode`, and `check` for each rate, asserts zero dropped samples and exact expected protocol payloads, and writes a Markdown pass/fail table and JUnit XML report

@@ -1,0 +1,39 @@
+{
+  "decoders": [
+    {
+      "kind": "uart",
+      "channel": 0,
+      "baud": 115200,
+      "dataBits": 8,
+      "parity": "none",
+      "stopBits": 1,
+      "invert": false,
+      "msbFirst": false,
+      "format": "ascii"
+    },
+    {
+      "kind": "i2c",
+      "scl": 1,
+      "sda": 2,
+      "format": "hex"
+    },
+    {
+      "kind": "spi",
+      "clk": 3,
+      "mosi": 4,
+      "miso": 5,
+      "cs": 6,
+      "csActiveLow": true,
+      "cpol": 0,
+      "cpha": 0,
+      "wordBits": 8,
+      "msbFirst": true,
+      "format": "hex"
+    },
+    {
+      "kind": "pwm",
+      "channel": 7,
+      "activeHigh": true
+    }
+  ]
+}
