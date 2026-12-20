@@ -65,6 +65,23 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           # Without the certificate, ad-hoc sign instead of searching for one.
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK == '' && 'false' || 'true' }}
+      - name: Build standalone CLI
+        shell: bash
+        run: |
+          cargo build --release -p edgewise-cli
+          mkdir -p dist
+          case "${{ matrix.os }}" in
+            macos-latest)   target="macos-arm64" ;;
+            macos-15-intel) target="macos-x64" ;;
+            ubuntu-latest)  target="linux-x64" ;;
+            windows-latest) target="windows-x64" ;;
+            *)              target="${{ matrix.os }}" ;;
+          esac
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            pwsh -NoProfile -Command "Compress-Archive -Force -Path 'target/release/edgewise.exe' -DestinationPath 'dist/edgewise-cli-${target}.zip'"
+          else
+            tar -czf "dist/edgewise-cli-${target}.tar.gz" -C target/release edgewise
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os }}
@@ -73,6 +90,8 @@ jobs:
             dist/*.AppImage
             dist/*.deb
             dist/*.exe
+            dist/edgewise-cli-*.tar.gz
+            dist/edgewise-cli-*.zip
           if-no-files-found: error
 
   release:

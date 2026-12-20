@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "spi-mosi-setup",
+      "name": "SPI MOSI Setup to SCK Rising",
+      "sourceCh": "MOSI",
+      "sourceEdge": "any",
+      "targetCh": "SCK",
+      "targetEdge": "rising",
+      "search": "next",
+      "qualifierCh": "CS",
+      "qualifierHigh": false,
+      "minNs": 100.0,
+      "timeoutNs": 2000.0
+    },
+    {
+      "id": "spi-cs-setup",
+      "name": "SPI CS Assert to First SCK Rising",
+      "sourceCh": "CS",
+      "sourceEdge": "falling",
+      "targetCh": "SCK",
+      "targetEdge": "rising",
+      "search": "next",
+      "minNs": 150.0,
+      "timeoutNs": 5000.0
+    },
+    {
+      "id": "i2c-sda-setup",
+      "name": "I2C SDA Data Setup to SCL Rising",
+      "sourceCh": "SDA",
+      "sourceEdge": "any",
+      "targetCh": "SCL",
+      "targetEdge": "rising",
+      "search": "next",
+      "qualifierCh": "SCL",
+      "qualifierHigh": false,
+      "minNs": 100.0,
+      "timeoutNs": 5000.0
+    }
+  ]
+}

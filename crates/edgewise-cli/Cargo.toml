@@ -1,0 +1,16 @@
+[package]
+name = "edgewise-cli"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Standalone headless CLI for Edgewise logic analyzer captures, protocol decoding, timing contracts, capture diffing, and CI"
+
+[[bin]]
+name = "edgewise"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+logic-core = { path = "../logic-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
