@@ -11,6 +11,8 @@ import {
 } from './theme'
 import type {
   AutoDetectResult,
+  BusSpan,
+  BusTrack,
   CaptureDiffReport,
   CausalTraceStatus,
   Channel,
@@ -26,6 +28,8 @@ import type {
   ReferenceSummary,
   SegmentRule,
   SigrokHostStatus,
+  SimPickerState,
+  SimulationMeta,
   Status,
   TimingContractResult,
   TimingContractRule
@@ -59,8 +63,17 @@ export interface View {
 export interface Hover {
   sample: number
   channel: number | null
+  busId?: number | null
   x: number
   y: number
+}
+
+export interface BusHover {
+  busId: number
+  name: string
+  fullName: string
+  width: number
+  span: BusSpan
 }
 
 export const DURATIONS = [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 0]
@@ -150,6 +163,10 @@ export interface State {
   channels: Channel[]
   decoders: DecoderInst[]
   sigrokHost: SigrokHostStatus
+  simMeta: SimulationMeta | null
+  buses: BusTrack[]
+  simPicker: SimPickerState | null
+  busHover: BusHover | null
   decoderPlacement: DecoderPlacement
   reverseChannels: boolean
   /** Custom interleaved gutter row order (`ch:<index>` and `dec:<id>:<row>`); empty = automatic. */
@@ -214,6 +231,10 @@ export const useStore = create<State>(() => ({
     decoders: [],
     error: null
   },
+  simMeta: null,
+  buses: [],
+  simPicker: null,
+  busHover: null,
   decoderPlacement: 'below',
   reverseChannels: false,
   trackOrder: [],

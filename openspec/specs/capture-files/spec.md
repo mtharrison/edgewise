@@ -45,19 +45,26 @@ The system SHALL export the current capture as a Value Change Dump with a 1 ps t
 - **THEN** the VCD has entries at `#0` and `#5000000`, and a final timestamp for the capture's length
 
 ### Requirement: File dialogs
-Open and save SHALL use native file dialogs filtered to `.sr` (sigrok session) or `.vcd` (Value Change Dump), with a default save name of `capture.sr` or `capture.vcd`. Cancelling a dialog SHALL do nothing.
+Open SHALL use native file dialogs filtered to `.sr` (sigrok session) and simulation waveform formats (`.fst`, `.vcd`, `.ghw`). Save SHALL use native file dialogs filtered to `.sr` or `.vcd`, with a default save name of `capture.sr` or `capture.vcd`. Cancelling a dialog SHALL do nothing.
 
 #### Scenario: Cancel save
 - **WHEN** the user cancels the save dialog
 - **THEN** no file is written and no notification is shown
 
-
-### Requirement: Open VCD files
-The system SHALL open Value Change Dump (`.vcd`) files (up to 64 digital channels, expanding multi-bit vectors as needed), derive a lossless sample rate within memory limits, replace the current capture in state `done`, adopt the file's signal names and fit the view.
+### Requirement: Open simulation waveforms via wellen (FST, VCD, GHW)
+The system SHALL integrate `wellen` to open `.fst`, `.vcd`, and `.ghw` simulation waveforms with full `$scope` hierarchy metadata, lazy loading only selected signals, up to 64 1-bit scalar pins plus multi-bit bus tracks, and 4-state (`0`, `1`, `X`, `Z`) value preservation. For small flat files, smart defaults SHALL load immediately; for wide or multi-scope files, a searchable Signal Picker modal SHALL let the user browse the `$scope` tree and choose scalar pins and multi-bit vectors (and reopen it later for the active simulation). Scalar simulation pins SHALL work seamlessly with Auto-Detect, protocol decoders, Timing Contracts, and Cross-Capture Diff (including loading `.fst`/`.vcd`/`.ghw` traces directly as a Golden Reference for Sim-vs-Hardware Diff).
 
 #### Scenario: VCD round trip
 - **WHEN** a capture is exported to `.vcd` and opened again
 - **THEN** the signal names, channel count and signal transitions match the exported capture
+
+#### Scenario: Signal Picker on hierarchical FST simulation
+- **WHEN** a user opens a multi-scope `.fst` or `.vcd` simulation with more than 16 signals
+- **THEN** the Signal Picker modal opens showing the `$scope` hierarchy, search filter, and smart defaults, and lazily loads only the user's selected scalar pins and multi-bit buses
+
+#### Scenario: Sim-vs-Hardware Diff with FST Golden Reference
+- **WHEN** a user loads a `.fst` simulation as a Golden Reference and diffs it against a live hardware capture with matching leaf pin names
+- **THEN** scalar simulation pins align automatically with hardware channels and report timing skew or edge divergences
 
 ### Requirement: Export decoded protocol data and diagnostic reports
 The system SHALL export decoded annotations from one or all active analyzers to CSV (`index,start_s,end_s,duration_s,decoder,row,class,value`) or JSON, and SHALL provide a one-click Copy Diagnostic Report action that copies a structured Markdown summary of capture metadata, per-channel signal stats, decoded protocol summaries and anomalies to the clipboard.

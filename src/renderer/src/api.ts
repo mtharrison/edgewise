@@ -2,6 +2,8 @@ import type {
   Annotation,
   Anomaly,
   AutoDetectResult,
+  BusFormat,
+  BusSpan,
   CaptureDiffReport,
   ChannelStats,
   DecoderConfig,
@@ -15,10 +17,13 @@ import type {
   PipelineTraceReport,
   PulseTrigger,
   ReferenceSummary,
+  ScalarStateSpan,
   SigrokDecoderConfig,
   SigrokDecoderInfo,
   SigrokHostStatus,
   SigrokStatus,
+  SimInspectResult,
+  SimulationMeta,
   Status,
   TerminalLine,
   TimingContractResult,
@@ -113,7 +118,8 @@ export const engine = {
     call('exportAnnotations', decoderId, format, path),
   pinReference: (markerA: number | null, channelNames: string[]): Promise<ReferenceSummary> =>
     call('pinReference', markerA, channelNames),
-  loadReferenceFile: (path: string): Promise<ReferenceSummary> => call('loadReferenceFile', path),
+  loadReferenceFile: (path: string, selectedVars?: number[] | null): Promise<ReferenceSummary> =>
+    selectedVars != null ? call('loadReferenceFile', path, selectedVars) : call('loadReferenceFile', path),
   clearReference: (): Promise<void> => call('clearReference'),
   referenceStatus: (): Promise<ReferenceSummary | null> => call('referenceStatus'),
   referenceRender: (
@@ -141,6 +147,22 @@ export const engine = {
   tracePipeline: (spec: PipelineSpec): Promise<PipelineTraceReport> => call('tracePipeline', spec),
   load: (path: string): Promise<string[]> => call('load', path),
   loadSession: (path: string): Promise<LoadedCapture> => call('loadSession', path),
+  inspectSim: (path: string): Promise<SimInspectResult> => call('inspectSim', path),
+  loadSim: (path: string, selectedVars?: number[] | null): Promise<LoadedCapture> =>
+    selectedVars != null ? call('loadSim', path, selectedVars) : call('loadSim', path),
+  simMeta: (): Promise<SimulationMeta | null> => call('simMeta'),
+  scalarStates: (channel: number, start: number, end: number, minWidth: number, limit: number): Promise<ScalarStateSpan[]> =>
+    call('scalarStates', channel, start, end, minWidth, limit),
+  busSpans: (
+    busId: number,
+    start: number,
+    end: number,
+    minWidth: number,
+    format: BusFormat,
+    limit: number
+  ): Promise<BusSpan[]> => call('busSpans', busId, start, end, minWidth, format, limit),
+  busValueAt: (busId: number, sample: number, format: BusFormat): Promise<BusSpan | null> =>
+    call('busValueAt', busId, sample, format),
   save: (path: string, names: string[], session?: EdgewiseSession | null): Promise<void> =>
     call('save', path, names, session ?? null),
   exportVcd: (path: string, names: string[]): Promise<void> => call('exportVcd', path, names)

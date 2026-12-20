@@ -594,7 +594,103 @@ export interface EdgewiseSession {
   pipelineSpecs: SessionPipelines
 }
 
+export type BusFormat = 'hex' | 'dec' | 'signed' | 'bin' | 'ascii'
+export type FourState = 'x' | 'z'
+
+export interface ScalarStateSpan {
+  start: number
+  end: number
+  state: FourState
+}
+
+export interface BusSpan {
+  start: number
+  end: number
+  text: string
+  rawBits: string
+  hasX: boolean
+  hasZ: boolean
+  dense: boolean
+}
+
+export interface SimSignalInfo {
+  varIndex: number
+  signalRef: number
+  name: string
+  fullName: string
+  scope: string[]
+  width: number
+  msb: number | null
+  lsb: number | null
+  varType: string
+}
+
+export interface SimScopeNode {
+  name: string
+  fullName: string
+  scopeType: string
+  scopes: SimScopeNode[]
+  signals: SimSignalInfo[]
+}
+
+export interface SimInspectResult {
+  path: string
+  format: string
+  timescale: string | null
+  version: string
+  date: string
+  totalSignals: number
+  scalarCount: number
+  busCount: number
+  rootScopes: SimScopeNode[]
+  rootSignals: SimSignalInfo[]
+  needsPicker: boolean
+  defaultSelection: number[]
+}
+
+export interface SimChannelMeta {
+  index: number
+  name: string
+  fullName: string
+  scope: string[]
+  hasFourState: boolean
+}
+
+export interface BusTrackMeta {
+  id: number
+  name: string
+  fullName: string
+  scope: string[]
+  width: number
+  msb: number | null
+  lsb: number | null
+  transitions: number
+  hasFourState: boolean
+}
+
+export interface BusTrack extends BusTrackMeta {
+  format: BusFormat
+  color: string
+  visible: boolean
+}
+
+export interface SimulationMeta {
+  path: string
+  format: string
+  timescale: string | null
+  selectedVars: number[]
+  channels: SimChannelMeta[]
+  buses: BusTrackMeta[]
+}
+
+export interface SimPickerState {
+  mode: 'capture' | 'reference'
+  inspect: SimInspectResult
+  initialSelection: number[]
+}
+
 export interface LoadedCapture {
   names: string[]
   session: EdgewiseSession | null
+  sim?: SimulationMeta | null
 }

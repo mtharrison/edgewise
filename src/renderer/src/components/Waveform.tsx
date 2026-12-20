@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, GripVertical, Rows3, Zap } from 'lucide-react'
+import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, FolderTree, GripVertical, Rows3, Zap } from 'lucide-react'
 import { bridge, engine } from '../api'
 import {
   addMarker,
@@ -8,21 +8,23 @@ import {
   frameSpan,
   moveMarker,
   panBy,
+  reopenSimPicker,
   reorderTrack,
   resetTrackOrder,
   setDecoderPlacement,
   setReverseChannels,
   showAllChannels,
+  updateBus,
   updateChannel,
   zoomAt,
   zoomToSpan
 } from '../actions'
 import { annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
 import { fmtFreq, fmtTime } from '../format'
-import { CH_H, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
+import { BUS_H, CH_H, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
 import { getPrimaryMarkerSample } from '../markers'
 import { get, PALETTE, set, useStore } from '../store'
-import type { Annotation, Channel, TriggerCondition } from '../types'
+import type { Annotation, BusFormat, BusSpan, BusTrack, Channel, ScalarStateSpan, TriggerCondition } from '../types'
 import { annotationAt } from '../view'
 
 const TRIGGER_ICON: Record<TriggerCondition, ReactElement> = {
@@ -72,12 +74,14 @@ const HIT_PX = 2
 export function Waveform() {
   const channels = useStore((s) => s.channels)
   const decoders = useStore((s) => s.decoders)
+  const buses = useStore((s) => s.buses)
+  const simMeta = useStore((s) => s.simMeta)
   const decoderPlacement = useStore((s) => s.decoderPlacement)
   const reverseChannels = useStore((s) => s.reverseChannels)
   const trackOrder = useStore((s) => s.trackOrder)
   const rows = useMemo(
-    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder }),
-    [channels, decoders, decoderPlacement, reverseChannels, trackOrder]
+    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses }),
+    [channels, decoders, buses, decoderPlacement, reverseChannels, trackOrder]
   )
   const totalH = (rows.at(-1)?.y ?? 0) + (rows.at(-1)?.h ?? 0)
 
@@ -134,13 +138,21 @@ export function Waveform() {
     anns: Map<string, Annotation[]>
     refKey: string
     ghostWave: BigUint64Array | null
+    simStateKey: string
+    scalarStates: Map<number, ScalarStateSpan[]>
+    busKey: string
+    busSpans: Map<number, BusSpan[]>
   }>({
     waveKey: '',
     wave: null,
     annKey: '',
     anns: new Map(),
     refKey: '',
-    ghostWave: null
+    ghostWave: null,
+    simStateKey: '',
+    scalarStates: new Map(),
+    busKey: '',
+    busSpans: new Map()
   })
 
   const render = useCallback(async () => {
@@ -164,7 +176,23 @@ export function Waveform() {
       const waveKey = `${status.captureId}:${status.samples}:${view.start}:${view.spp}:${cols}`
       const end = view.start + w * view.spp
       const decRows = vis.filter((r): r is Extract<Row, { kind: 'decoder' }> => r.kind === 'decoder')
+      const busRows = vis.filter((r): r is Extract<Row, { kind: 'bus' }> => r.kind === 'bus')
       const annK = `${waveKey}:${status.decodeGen}:${decRows.map((r) => annKey(r.dec.id, r.row)).join(',')}`
+
+      const fourStateChs =
+        st.simMeta && status.samples > 0
+          ? vis
+              .filter(
+                (r): r is Extract<Row, { kind: 'channel' }> =>
+                  r.kind === 'channel' && Boolean(st.simMeta?.channels[r.ch.index]?.hasFourState)
+              )
+              .map((r) => r.ch.index)
+          : []
+      const simStateK = fourStateChs.length > 0 ? `${waveKey}:${fourStateChs.join(',')}` : 'off'
+      const busK =
+        st.simMeta && status.samples > 0 && busRows.length > 0
+          ? `${waveKey}:${busRows.map((r) => `${r.bus.id}:${r.bus.format}`).join(',')}`
+          : 'off'
 
       const chNames = Array.from({ length: st.channels.length }, (_, i) => `D${i}`)
       for (const ch of st.channels) {
@@ -213,8 +241,40 @@ export function Waveform() {
               )
               .catch(() => null)
 
-      if (wavePromise !== null || annsPromise !== null || refPromise !== null) {
-        const [nextWave, nextAnns, nextRef] = await Promise.all([wavePromise, annsPromise, refPromise])
+      const simStatesPromise =
+        simStateK === 'off'
+          ? null
+          : simStateK === c.simStateKey
+            ? null
+            : Promise.all(
+                fourStateChs.map((ch) => engine.scalarStates(ch, view.start, end, view.spp * 1.5, 4000).catch(() => []))
+              )
+
+      const busSpansPromise =
+        busK === 'off'
+          ? null
+          : busK === c.busKey
+            ? null
+            : Promise.all(
+                busRows.map((r) =>
+                  engine.busSpans(r.bus.id, view.start, end, view.spp * 3, r.bus.format, 4000).catch(() => [])
+                )
+              )
+
+      if (
+        wavePromise !== null ||
+        annsPromise !== null ||
+        refPromise !== null ||
+        simStatesPromise !== null ||
+        busSpansPromise !== null
+      ) {
+        const [nextWave, nextAnns, nextRef, nextSimStates, nextBusSpans] = await Promise.all([
+          wavePromise,
+          annsPromise,
+          refPromise,
+          simStatesPromise,
+          busSpansPromise
+        ])
         if (wavePromise !== null) {
           c.wave = nextWave
           c.waveKey = waveKey
@@ -230,9 +290,33 @@ export function Waveform() {
           c.ghostWave = nextRef
           c.refKey = refKey
         }
-      } else if (!refActive) {
-        c.ghostWave = null
-        c.refKey = 'off'
+        if (simStateK === 'off') {
+          c.scalarStates = new Map()
+          c.simStateKey = 'off'
+        } else if (simStatesPromise !== null && nextSimStates !== null) {
+          c.scalarStates = new Map(fourStateChs.map((ch, i) => [ch, nextSimStates[i]]))
+          c.simStateKey = simStateK
+        }
+        if (busK === 'off') {
+          c.busSpans = new Map()
+          c.busKey = 'off'
+        } else if (busSpansPromise !== null && nextBusSpans !== null) {
+          c.busSpans = new Map(busRows.map((r, i) => [r.bus.id, nextBusSpans[i]]))
+          c.busKey = busK
+        }
+      } else {
+        if (!refActive) {
+          c.ghostWave = null
+          c.refKey = 'off'
+        }
+        if (simStateK === 'off' && c.simStateKey !== 'off') {
+          c.scalarStates = new Map()
+          c.simStateKey = 'off'
+        }
+        if (busK === 'off' && c.busKey !== 'off') {
+          c.busSpans = new Map()
+          c.busKey = 'off'
+        }
       }
 
       if (gutterRef.current) scrollRef.current = gutterRef.current.scrollTop
@@ -283,7 +367,9 @@ export function Waveform() {
         diffT0CurS: diff.report?.t0CurS ?? 0,
         contractBracket: st.contracts.bracket,
         causalTrace: activeCausalTrace,
-        causalBottleneckHop: st.pipeline.report?.bottleneckHopIndex ?? null
+        causalBottleneckHop: st.pipeline.report?.bottleneckHopIndex ?? null,
+        scalarStates: c.scalarStates,
+        busSpans: c.busSpans
       })
     } finally {
       d.busy = false
@@ -337,6 +423,34 @@ export function Waveform() {
         const [c, s] = m.next
         m.next = null
         measure(c, s)
+      }
+    }
+  }, [])
+
+  // ---- hover bus value (one request in flight, latest wins) ----
+  const busMeas = useRef<{ busy: boolean; next: [BusTrack, number] | null }>({ busy: false, next: null })
+  const measureBus = useCallback(async (bus: BusTrack, sample: number) => {
+    const m = busMeas.current
+    if (m.busy) {
+      m.next = [bus, sample]
+      return
+    }
+    m.busy = true
+    try {
+      const span = await engine.busValueAt(bus.id, sample, bus.format)
+      if (get().hover?.busId === bus.id) {
+        set({
+          busHover: span
+            ? { busId: bus.id, name: bus.name, fullName: bus.fullName, width: bus.width, span }
+            : null
+        })
+      }
+    } finally {
+      m.busy = false
+      if (m.next) {
+        const [b, s] = m.next
+        m.next = null
+        measureBus(b, s)
       }
     }
   }, [])
@@ -564,9 +678,18 @@ export function Waveform() {
     }
     const row = y >= RULER_H ? rowAt(y) : undefined
     const channel = row?.kind === 'channel' ? row.ch.index : null
-    set({ hover: { sample, channel, x, y } })
-    if (channel !== null) measure(channel, Math.floor(sample))
-    else if (get().measurement) set({ measurement: null })
+    const busId = row?.kind === 'bus' ? row.bus.id : null
+    set({ hover: { sample, channel, busId, x, y } })
+    if (channel !== null) {
+      if (get().busHover) set({ busHover: null })
+      measure(channel, Math.floor(sample))
+    } else if (row?.kind === 'bus') {
+      if (get().measurement) set({ measurement: null })
+      measureBus(row.bus, Math.floor(sample))
+    } else {
+      if (get().measurement) set({ measurement: null })
+      if (get().busHover) set({ busHover: null })
+    }
   }
 
   const onPointerUp = async (e: React.PointerEvent) => {
@@ -626,7 +749,7 @@ export function Waveform() {
     return () => el.removeEventListener('wheel', stop)
   }, [])
 
-  const hidden = channels.filter((c) => !c.visible)
+  const hiddenCount = channels.filter((c) => !c.visible).length + buses.filter((b) => !b.visible).length
   const layoutActive = decoderPlacement === 'above' || reverseChannels || trackOrder.length > 0
   const rowKeys = rows.map(rowTrackKey)
   const dragIdx = dragKey ? rowKeys.indexOf(dragKey) : -1
@@ -673,9 +796,20 @@ export function Waveform() {
         <div className="gutter-head" style={{ height: RULER_H }}>
           <span>Channels</span>
           <div className="gutter-head-actions">
-            {hidden.length > 0 && (
+            {simMeta && (
+              <button
+                className="link sim-pick-btn"
+                data-testid="reopen-signal-picker-btn"
+                title="Pick signals from simulation $scope hierarchy"
+                onClick={() => void reopenSimPicker()}
+              >
+                <FolderTree size={11} />
+                Signals…
+              </button>
+            )}
+            {hiddenCount > 0 && (
               <button className="link" onClick={showAllChannels}>
-                Show {hidden.length} hidden
+                Show {hiddenCount} hidden
               </button>
             )}
             <button
@@ -704,6 +838,21 @@ export function Waveform() {
                 key={key}
                 trackKey={key}
                 ch={r.ch}
+                top={r.y}
+                scopeTip={simMeta?.channels[r.ch.index]?.fullName}
+                hasFourState={Boolean(simMeta?.channels[r.ch.index]?.hasFourState)}
+                isDragging={dragKey === key}
+                dropPos={dropPos}
+                onDragStart={beginDrag}
+                onDragOver={onTrackDragOver}
+                onDrop={handleDrop}
+                onDragEnd={endDrag}
+              />
+            ) : r.kind === 'bus' ? (
+              <BusLabel
+                key={key}
+                trackKey={key}
+                bus={r.bus}
                 top={r.y}
                 isDragging={dragKey === key}
                 dropPos={dropPos}
@@ -791,7 +940,7 @@ export function Waveform() {
         onContextMenu={(e) => e.preventDefault()}
         onPointerLeave={() => {
           pointer.current = null
-          if (!drag.current) set({ hover: null, measurement: null })
+          if (!drag.current) set({ hover: null, measurement: null, busHover: null })
           requestDraw()
         }}
         onDoubleClick={(e) => local(e).y < RULER_H && clearMarkers()}
@@ -807,10 +956,90 @@ export function Waveform() {
   )
 }
 
+const BUS_FORMATS: { value: BusFormat; label: string }[] = [
+  { value: 'hex', label: 'Hex' },
+  { value: 'dec', label: 'Dec' },
+  { value: 'signed', label: 'Sgn' },
+  { value: 'bin', label: 'Bin' },
+  { value: 'ascii', label: 'ASC' }
+]
+
+const BusLabel = memo(function BusLabel({
+  trackKey,
+  bus,
+  top,
+  isDragging,
+  dropPos,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd
+}: {
+  trackKey: string
+  bus: BusTrack
+  top: number
+  isDragging: boolean
+  dropPos: 'none' | 'before' | 'after'
+  onDragStart: (key: string, e: React.DragEvent) => void
+  onDragOver: (key: string, e: React.DragEvent) => void
+  onDrop: (key: string, e: React.DragEvent) => void
+  onDragEnd: () => void
+}) {
+  const widthTag = bus.msb !== null && bus.lsb !== null ? `[${bus.msb}:${bus.lsb}]` : `${bus.width}b`
+  const cycleColor = (e: React.MouseEvent) => {
+    e.stopPropagation()
+    const i = PALETTE.indexOf(bus.color)
+    updateBus(bus.id, { color: PALETTE[(i + 1) % PALETTE.length] })
+  }
+  return (
+    <div
+      data-track-key={trackKey}
+      data-bus-id={bus.id}
+      className={`bus-label ${isDragging ? 'dragging' : ''} ${dropPos === 'before' ? 'drop-target' : dropPos === 'after' ? 'drop-target-after' : ''}`}
+      style={{ top, height: BUS_H }}
+      draggable
+      onDragStart={(e) => onDragStart(trackKey, e)}
+      onDragOver={(e) => onDragOver(trackKey, e)}
+      onDrop={(e) => onDrop(trackKey, e)}
+      onDragEnd={onDragEnd}
+    >
+      <span className="ch-bar clickable" style={{ background: bus.color }} onClick={cycleColor} title="Click to change color" />
+      <span className="bus-width-tag mono">{widthTag}</span>
+      <span className="bus-name mono" title={`${bus.fullName} (${bus.width}-bit bus)`}>
+        {bus.name}
+      </span>
+      <select
+        className="bus-fmt-select"
+        data-testid={`bus-format-${bus.id}`}
+        aria-label={`${bus.name} display radix`}
+        value={bus.format}
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onChange={(e) => updateBus(bus.id, { format: e.target.value as BusFormat })}
+      >
+        {BUS_FORMATS.map((f) => (
+          <option key={f.value} value={f.value}>
+            {f.label}
+          </option>
+        ))}
+      </select>
+      <button
+        className="icon-btn bus-hide-btn"
+        title="Hide bus track"
+        onClick={() => updateBus(bus.id, { visible: false })}
+      >
+        <EyeOff size={12} />
+      </button>
+    </div>
+  )
+})
+
 const ChannelLabel = memo(function ChannelLabel({
   trackKey,
   ch,
   top,
+  scopeTip,
+  hasFourState,
   isDragging,
   dropPos,
   onDragStart,
@@ -821,6 +1050,8 @@ const ChannelLabel = memo(function ChannelLabel({
   trackKey: string
   ch: Channel
   top: number
+  scopeTip?: string
+  hasFourState?: boolean
   isDragging: boolean
   dropPos: 'none' | 'before' | 'after'
   onDragStart: (key: string, e: React.DragEvent) => void
@@ -864,8 +1095,13 @@ const ChannelLabel = memo(function ChannelLabel({
           onKeyDown={(e) => (e.key === 'Enter' || e.key === 'Escape') && (e.target as HTMLInputElement).blur()}
         />
       ) : (
-        <span className="ch-name" onDoubleClick={() => setEditing(true)} title="Double-click to rename · Drag to reorder">
+        <span
+          className="ch-name"
+          onDoubleClick={() => setEditing(true)}
+          title={scopeTip ? `${scopeTip} · Double-click to rename · Drag to reorder` : 'Double-click to rename · Drag to reorder'}
+        >
           {ch.name}
+          {hasFourState && <span className="ch-4state-tag" title="Contains 4-state X/Z values">X/Z</span>}
         </span>
       )}
       <span className="ch-actions">
@@ -928,8 +1164,31 @@ function MarqueeHud({ marquee }: { marquee: Marquee | null }) {
 function HoverTip() {
   const hover = useStore((s) => s.hover)
   const m = useStore((s) => s.measurement)
+  const busHover = useStore((s) => s.busHover)
   const rate = useStore((s) => s.status.samplerate)
-  if (!hover || !m || hover.channel === null) return null
+  if (!hover) return null
+  if (busHover && hover.busId === busHover.busId) {
+    const dur = (busHover.span.end - busHover.span.start) / rate
+    return (
+      <div className="hover-tip" style={{ left: hover.x + 14, top: hover.y + 14 }}>
+        <div className="mono">
+          <b>{busHover.span.text}</b> <span className="muted">({busHover.width}b)</span>
+        </div>
+        <div className="muted mono" style={{ fontSize: 10.5 }}>
+          {busHover.fullName}
+        </div>
+        <div>
+          <span className="muted">Duration</span> {fmtTime(dur)}
+        </div>
+        {busHover.span.rawBits && busHover.span.rawBits.length <= 32 && (
+          <div className="mono" style={{ fontSize: 10.5 }}>
+            <span className="muted">Bits</span> {busHover.span.rawBits}
+          </div>
+        )}
+      </div>
+    )
+  }
+  if (!m || hover.channel === null) return null
   const width = (m.end - m.start) / rate
   const period = m.period ? m.period / rate : null
   return (
@@ -962,7 +1221,7 @@ function EmptyState() {
     <div className="empty">
       <div className="empty-title">{state === 'waiting' ? 'Waiting for trigger…' : 'No capture yet'}</div>
       <div className="empty-sub">
-        Press <kbd>Space</kbd> to start, <kbd>{MOD_SYM}O</kbd> to open a .sr or .vcd file, or <kbd>{MOD_SYM}K</kbd> for commands
+        Press <kbd>Space</kbd> to start, <kbd>{MOD_SYM}O</kbd> to open a .sr, .fst, .vcd, or .ghw file, or <kbd>{MOD_SYM}K</kbd> for commands
       </div>
     </div>
   )

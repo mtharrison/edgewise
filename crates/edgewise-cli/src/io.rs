@@ -10,17 +10,14 @@ pub struct LoadedCapture {
     pub channels: Vec<String>,
 }
 
-/// Load a `.sr` or `.vcd` capture file, applying an optional non-destructive glitch filter.
+/// Load a `.sr`, `.fst`, `.vcd`, or `.ghw` capture file, applying an optional non-destructive glitch filter.
 pub fn load_capture(path: &Path, glitch_filter_samples: u64) -> Result<LoadedCapture, CliError> {
     if !path.exists() {
         return Err(CliError(format!("Capture file not found: {}", path.display())));
     }
-    let is_vcd = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("vcd"));
-    let (mut capture, raw_names) = if is_vcd {
-        logic_core::formats::load_vcd(path).map_err(CliError)?
+    let (mut capture, raw_names) = if logic_core::sim::is_sim_file(path) {
+        let loaded = logic_core::sim::load_sim_file(path, None).map_err(CliError)?;
+        (loaded.capture, loaded.channel_names)
     } else {
         logic_core::formats::load_sr(path).map_err(CliError)?
     };

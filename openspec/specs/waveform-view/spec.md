@@ -260,3 +260,14 @@ The user SHALL be able to drag channel labels in the gutter to reorder channels 
 #### Scenario: Reorder channels
 - **WHEN** the user drags D3 onto D0 in the channel gutter
 - **THEN** D3 moves above D0 in the gutter and waveform and keeps its position after restart
+
+### Requirement: Multi-bit bus tracks and 4-state X/Z rendering
+Simulation multi-bit vectors SHALL render as dedicated bus tracks with beveled diamond/trapezoid value spans, an inline per-bus radix selector (`Hex`, `Dec`, `Signed`, `Bin`, `ASCII`), `$scope` hover readouts, and dense transition coalescing when zoomed out. Scalar digital channels and multi-bit bus spans containing 4-state logic SHALL visibly distinguish `X` (unknown, red hatched band) and `Z` (high-impedance, amber floating midline) from standard `0` and `1` logic levels in both Dark and Light themes.
+
+#### Scenario: Switch bus display radix
+- **WHEN** a user loads an `.fst` simulation containing an 8-bit data bus and changes its gutter radix selector from `Hex` to `ASCII` or `Signed`
+- **THEN** the bus diamond labels update immediately to display formatted ASCII or signed integer values
+
+#### Scenario: Distinguish 4-state X and Z values
+- **WHEN** a simulation contains scalar or bus intervals driven to `X` (unknown) or `Z` (high-impedance)
+- **THEN** `X` intervals render as red hatched spans and `Z` intervals render as amber midline spans visibly distinct from `0` and `1`

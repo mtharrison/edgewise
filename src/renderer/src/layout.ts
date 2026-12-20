@@ -1,23 +1,30 @@
 import { decoderChannels } from './actions'
 import type { DecoderPlacement } from './store'
-import type { Channel, DecoderInst } from './types'
+import type { BusTrack, Channel, DecoderInst } from './types'
 
 export const RULER_H = 32
 export const CH_H = 44
+export const BUS_H = 38
 export const DEC_H = 30
 
 export type Row =
   | { kind: 'channel'; ch: Channel; y: number; h: number }
+  | { kind: 'bus'; bus: BusTrack; y: number; h: number }
   | { kind: 'decoder'; dec: DecoderInst; row: number; label: string; y: number; h: number }
 
 export interface LayoutOptions {
   decoderPlacement?: DecoderPlacement
   reverseChannels?: boolean
   trackOrder?: string[]
+  buses?: BusTrack[]
 }
 
 export function channelTrackKey(index: number): string {
   return `ch:${index}`
+}
+
+export function busTrackKey(id: number): string {
+  return `bus:${id}`
 }
 
 export function decoderTrackKey(decoderId: number, row: number): string {
@@ -25,16 +32,20 @@ export function decoderTrackKey(decoderId: number, row: number): string {
 }
 
 export function rowTrackKey(r: Row): string {
-  return r.kind === 'channel' ? channelTrackKey(r.ch.index) : decoderTrackKey(r.dec.id, r.row)
+  if (r.kind === 'channel') return channelTrackKey(r.ch.index)
+  if (r.kind === 'bus') return busTrackKey(r.bus.id)
+  return decoderTrackKey(r.dec.id, r.row)
 }
 
 type LayoutItem =
   | { key: string; kind: 'channel'; ch: Channel; h: number }
+  | { key: string; kind: 'bus'; bus: BusTrack; h: number }
   | { key: string; kind: 'decoder'; dec: DecoderInst; row: number; label: string; h: number }
 
 function autoLayoutItems(
   channels: Channel[],
   decoders: DecoderInst[],
+  buses: BusTrack[],
   decoderPlacement: DecoderPlacement,
   reverseChannels: boolean
 ): LayoutItem[] {
@@ -81,6 +92,9 @@ function autoLayoutItems(
   for (const d of decoders) {
     if (d.visible && !placed.has(d.id)) addDecoder(d)
   }
+  for (const bus of buses) {
+    if (bus.visible) items.push({ key: busTrackKey(bus.id), kind: 'bus', bus, h: BUS_H })
+  }
   return items
 }
 
@@ -89,7 +103,8 @@ function autoLayoutItems(
  *
  * Without a custom `trackOrder`, decoder rows sit directly below the last visible channel they read
  * (default) or above the first visible channel they read (`decoderPlacement: 'above'`), optionally
- * with reversed bottom-up channel order (`reverseChannels: true`).
+ * with reversed bottom-up channel order (`reverseChannels: true`), followed by any visible multi-bit
+ * simulation bus tracks.
  *
  * When a custom `trackOrder` is provided, visible rows follow that interleaved order and any newly
  * added or previously unplaced rows are inserted next to their automatic anchor.
@@ -98,8 +113,9 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
   const decoderPlacement = opts.decoderPlacement ?? 'below'
   const reverseChannels = opts.reverseChannels ?? false
   const trackOrder = opts.trackOrder ?? []
+  const buses = opts.buses ?? []
 
-  const auto = autoLayoutItems(channels, decoders, decoderPlacement, reverseChannels)
+  const auto = autoLayoutItems(channels, decoders, buses, decoderPlacement, reverseChannels)
 
   let orderedItems: LayoutItem[]
   if (trackOrder.length === 0) {
@@ -159,6 +175,8 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
   for (const item of orderedItems) {
     if (item.kind === 'channel') {
       rows.push({ kind: 'channel', ch: item.ch, y, h: CH_H })
+    } else if (item.kind === 'bus') {
+      rows.push({ kind: 'bus', bus: item.bus, y, h: BUS_H })
     } else {
       rows.push({ kind: 'decoder', dec: item.dec, row: item.row, label: item.label, y, h: DEC_H })
     }
