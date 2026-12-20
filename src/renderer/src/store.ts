@@ -131,6 +131,10 @@ export interface State {
   deviceConnected: boolean
   /** A full device scan (including sigrok-cli) is running. */
   scanning: boolean
+  /** True while the Windows WinUSB driver helper is running (elevated via UAC). */
+  installingDriver: boolean
+  /** Device id that failed to open due to a missing Windows WinUSB driver. */
+  driverPromptDeviceId: string | null
   samplerate: number
   duration: number
   /** Fraction of a timed capture kept before the trigger. */
@@ -172,6 +176,8 @@ export const useStore = create<State>(() => ({
   deviceId: null,
   deviceConnected: true,
   scanning: false,
+  installingDriver: false,
+  driverPromptDeviceId: null,
   samplerate: 20_000_000,
   duration: 0.1,
   pretrigger: 0.1,

@@ -7,6 +7,8 @@ const bridge = {
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),
   openFirmwareFolder: () => ipcRenderer.invoke('firmware:open'),
   chooseFirmware: (file: string): Promise<boolean> => ipcRenderer.invoke('firmware:missing', file),
+  installUsbDriver: (deviceId: string, deviceName: string, confirm?: boolean) =>
+    ipcRenderer.invoke('winusb:install', deviceId, deviceName, confirm),
   confirmClear: (): Promise<boolean> => ipcRenderer.invoke('clear:confirm'),
   onMenu: (cb: (cmd: string) => void) => {
     const h = (_: unknown, cmd: string) => cb(cmd)

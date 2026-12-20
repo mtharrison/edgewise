@@ -7,7 +7,7 @@
 //! 2. Claim interface 0, send CMD_START with clock source and divider.
 //! 3. Read samples from bulk endpoint 0x82 until stopped.
 
-use super::{usb_port_key, DeviceInfo, Driver};
+use super::{is_missing_winusb_error, missing_winusb_message, usb_needs_winusb_driver, usb_port_key, DeviceInfo, Driver};
 use nusb::transfer::{Buffer, Bulk, Completion, ControlIn, ControlOut, ControlType, In, Recipient, TransferError};
 use nusb::{Endpoint, MaybeFuture};
 use std::path::PathBuf;
@@ -159,7 +159,12 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
     let Ok(list) = nusb::list_devices().wait() else { return vec![] };
     list.filter_map(|d| {
         let p = profile_of(&d)?;
-        let (note, missing_firmware) = readiness(has_fx2lafw_strings(&d), fw_dirs, p.firmware);
+        let needs_winusb = usb_needs_winusb_driver(&d);
+        let (note, missing_firmware) = if needs_winusb {
+            (Some("Needs Windows WinUSB driver".into()), None)
+        } else {
+            readiness(has_fx2lafw_strings(&d), fw_dirs, p.firmware)
+        };
         Some(DeviceInfo {
             id: format!("fx2:{:04x}:{:04x}:{:x}", p.vid, p.pid, usb_port_key(&d)),
             name: p.name.into(),
@@ -169,6 +174,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
             default_samplerate: 24_000_000,
             note,
             missing_firmware,
+            needs_winusb_driver: needs_winusb,
         })
     })
     .collect()
@@ -216,7 +222,13 @@ impl Fx2 {
             .ok_or_else(|| missing_firmware_message(self.profile.firmware))?;
         let image = std::fs::read(&path).map_err(|e| format!("Reading {}: {e}", path.display()))?;
         let t = Duration::from_millis(1000);
-        let h = control_handle(dev).map_err(|e| format!("Claiming interface for firmware upload: {e}"))?;
+        let h = control_handle(dev).map_err(|e| {
+            if is_missing_winusb_error(&e) {
+                missing_winusb_message(self.profile.name)
+            } else {
+                format!("Claiming interface for firmware upload: {e}")
+            }
+        })?;
         let write = |addr: u16, data: &[u8]| {
             h.control_out(vendor_out(0xa0, addr, data), t)
                 .wait()
@@ -268,6 +280,9 @@ impl Fx2 {
                 Ok(iface) => return Ok(iface),
                 Err(e) => e,
             };
+            if is_missing_winusb_error(&err) {
+                return Err(missing_winusb_message(self.profile.name));
+            }
             let err_low = err.to_string().to_ascii_lowercase();
             if err.kind() == nusb::ErrorKind::Busy
                 || err_low.contains("exclusive")

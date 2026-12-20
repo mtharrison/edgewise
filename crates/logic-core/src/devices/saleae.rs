@@ -25,7 +25,7 @@
 //! and runs only after the user has agreed to it; nothing is extracted
 //! automatically. The files are Saleae's and are never shipped with Edgewise.
 
-use super::{usb_port_key, DeviceInfo, Driver};
+use super::{is_missing_winusb_error, missing_winusb_message, usb_needs_winusb_driver, usb_port_key, DeviceInfo, Driver};
 use nusb::transfer::{Buffer, Bulk, Completion, ControlOut, ControlType, In, Out, Recipient, TransferError};
 use nusb::{Endpoint, MaybeFuture};
 use std::path::PathBuf;
@@ -786,8 +786,11 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
         if d.vendor_id() != VID_SALEAE || d.product_id() != PID_LOGIC_8 {
             return None;
         }
+        let needs_winusb = usb_needs_winusb_driver(&d);
         // Not imported yet: the app asks before copying anything out of Logic 2.
-        let (note, missing_firmware) = if firmware_imported(fw_dirs) {
+        let (note, missing_firmware) = if needs_winusb {
+            (Some("Needs Windows WinUSB driver".into()), None)
+        } else if firmware_imported(fw_dirs) {
             (None, None)
         } else {
             (Some("firmware not imported yet".to_string()), Some(LOGIC8_FX2_CACHE.to_string()))
@@ -801,6 +804,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
             default_samplerate: DEFAULT_SAMPLERATE,
             note,
             missing_firmware,
+            needs_winusb_driver: needs_winusb,
         })
     })
     .collect()
@@ -840,7 +844,13 @@ impl Saleae {
         let hex = load_fx2_hex(&self.fw_dirs)?;
         let segs = parse_ihex(&hex)?;
         let t = Duration::from_millis(1000);
-        let h = control_handle(dev).map_err(|e| format!("Claiming interface for FX2 upload: {e}"))?;
+        let h = control_handle(dev).map_err(|e| {
+            if is_missing_winusb_error(&e) {
+                missing_winusb_message("Saleae Logic 8")
+            } else {
+                format!("Claiming interface for FX2 upload: {e}")
+            }
+        })?;
         let write = |addr: u16, data: &[u8]| {
             h.control_out(vendor_out(0xa0, addr, data), t)
                 .wait()
@@ -890,6 +900,9 @@ impl Saleae {
                 Ok(iface) => return Ok(iface),
                 Err(e) => e,
             };
+            if is_missing_winusb_error(&err) {
+                return Err(missing_winusb_message("Saleae Logic 8"));
+            }
             // On macOS/Linux, exclusive ownership by Saleae Logic 2 returns busy/access denied.
             let err_s = err.to_string().to_ascii_lowercase();
             if err.kind() == nusb::ErrorKind::Busy

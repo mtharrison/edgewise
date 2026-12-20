@@ -11,7 +11,7 @@ files:
 extraResources:
   - from: native
     to: native
-    filter: ['*.node']
+    filter: ['*.node', 'edgewise-winusb.exe']
   - from: firmware
     to: firmware
     filter: ['*.fw', 'COPYING', 'README.txt', 'sigrok-firmware-fx2lafw-*.tar.gz']
@@ -31,3 +31,7 @@ linux:
   category: Development
 win:
   target: nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  include: build/installer.nsh

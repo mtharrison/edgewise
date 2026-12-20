@@ -8,6 +8,22 @@ export interface DeviceInfo {
   note: string | null
   /** Firmware file a bare FX2 board needs that no firmware folder has. */
   missingFirmware: string | null
+  /** On Windows, true when a supported FX2/Saleae board lacks a WinUSB driver binding. */
+  needsWinusbDriver?: boolean
+}
+
+export type WinUsbInstallStatus =
+  | 'installed'
+  | 'already_installed'
+  | 'cancelled'
+  | 'not_found'
+  | 'unsupported'
+  | 'needs_admin'
+  | 'error'
+
+export interface WinUsbInstallResult {
+  status: WinUsbInstallStatus
+  message: string
 }
 
 /** The `sigrok-cli` found by the last full scan, or where to download one. */

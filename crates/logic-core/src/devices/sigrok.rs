@@ -335,6 +335,7 @@ pub fn device(cli: &Cli, line: &ScanLine, show: &Show) -> Option<SigrokDevice> {
             samplerates,
             note: Some(note),
             missing_firmware: None,
+            needs_winusb_driver: false,
         },
         cli: cli.path.clone(),
         spec: line.spec.clone(),

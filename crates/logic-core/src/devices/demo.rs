@@ -17,6 +17,7 @@ pub fn info() -> DeviceInfo {
         default_samplerate: 20_000_000,
         note: Some("UART D0 · I²C D1/D2 · SPI D3–D6 · PWM D7".into()),
         missing_firmware: None,
+        needs_winusb_driver: false,
     }
 }
 

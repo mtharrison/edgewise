@@ -142,7 +142,8 @@ export function selectDevice(id: string) {
   // A disconnected selection is only remembered so the picker can show it; once the
   // user picks something else it must not be reselected if it reappears.
   const nextDevices = !deviceConnected && prevId && prevId !== id ? devices.filter((d) => d.id !== prevId) : devices
-  set({ deviceId: id, samplerate: rate, deviceConnected: true, devices: nextDevices })
+  const clearPrompt = prevId !== id ? { driverPromptDeviceId: null } : {}
+  set({ deviceId: id, samplerate: rate, deviceConnected: true, devices: nextDevices, ...clearPrompt })
   if (get().channels.length !== dev.channels) set({ channels: makeChannels(dev.channels) })
 }
 
@@ -185,15 +186,83 @@ export function isBusy(s: Status) {
   return s.state === 'starting' || s.state === 'waiting' || s.state === 'running'
 }
 
+export function isMissingWinusbError(message: string): boolean {
+  const low = message.toLowerCase()
+  return (
+    low.includes('windows winusb driver') ||
+    low.includes('incompatible driver is installed') ||
+    low.includes('winusb driver may not be correctly installed')
+  )
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Installs Windows' WinUSB driver for a supported FX2 or Saleae board via
+ * Edgewise's bundled libwdi helper (with UAC elevation), then automatically
+ * rescans until the board is ready to capture without restarting the app.
+ */
+export async function installUsbDriver(
+  device?: DeviceInfo,
+  opts: { confirm?: boolean; maxRescanAttempts?: number; rescanDelayMs?: number } = {}
+): Promise<boolean> {
+  if (get().installingDriver) return false
+  const dev = device ?? get().devices.find((d) => d.id === get().deviceId)
+  if (!dev) return false
+
+  set({ installingDriver: true })
+  try {
+    const res = await bridge.installUsbDriver(dev.id, dev.name, opts.confirm ?? false)
+    if (res.status === 'cancelled') return false
+    if (res.status !== 'installed' && res.status !== 'already_installed') {
+      toast(res.message)
+      return false
+    }
+
+    const attempts = opts.maxRescanAttempts ?? 8
+    const delayMs = opts.rescanDelayMs ?? 350
+    for (let i = 0; i < attempts; i++) {
+      await refreshDevices()
+      const curId = get().deviceId
+      const updated = get().devices.find((d) => d.id === curId)
+      if (get().deviceConnected && updated && !updated.needsWinusbDriver) break
+      if (i + 1 < attempts && delayMs > 0) await sleep(delayMs)
+    }
+
+    set({ driverPromptDeviceId: null })
+    toast(
+      res.status === 'already_installed'
+        ? `${dev.name} is already using the WinUSB driver`
+        : `WinUSB driver installed for ${dev.name}`
+    )
+    return true
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return false
+  } finally {
+    set({ installingDriver: false })
+  }
+}
+
 export async function startCapture() {
-  const { deviceId, deviceConnected, samplerate, duration, channels, pretrigger, pretriggerTime, pulseTrigger } = get()
+  const { deviceId, deviceConnected, duration, channels, pretrigger, pretriggerTime, pulseTrigger, driverPromptDeviceId } =
+    get()
   if (!deviceId) return toast('No device selected')
   if (!deviceConnected) return toast("Device isn't connected")
-  const dev = get().devices.find((d) => d.id === deviceId)
+  let activeId = deviceId
+  let dev = get().devices.find((d) => d.id === activeId)
+  if (dev && (dev.needsWinusbDriver || driverPromptDeviceId === dev.id)) {
+    if (!(await installUsbDriver(dev, { confirm: true }))) return
+    activeId = get().deviceId ?? activeId
+    dev = get().devices.find((d) => d.id === activeId)
+    if (!get().deviceConnected || !dev || dev.needsWinusbDriver) return
+  }
   if (dev?.missingFirmware) {
     if (!(await bridge.chooseFirmware(dev.missingFirmware))) return
     await refreshDevices()
+    activeId = get().deviceId ?? activeId
   }
+  const samplerate = get().samplerate
   const trigger = channels.filter((c) => c.trigger).map((c) => ({ channel: c.index, condition: c.trigger! }))
   const sampleLimit = duration === 0 ? 0 : Math.round(duration * samplerate)
   try {
@@ -206,7 +275,7 @@ export async function startCapture() {
       pipeline: resetPipelineReportState(get().pipeline)
     })
     await engine.start({
-      deviceId,
+      deviceId: activeId,
       samplerate,
       sampleLimit,
       trigger,
@@ -284,7 +353,12 @@ export async function pollStatus() {
     lastDecodeAt = performance.now()
     for (const d of get().decoders) engine.decode(d.id)
   }
-  if (finished && s.state === 'error' && s.message) toast(s.message)
+  if (finished && s.state === 'error' && s.message) {
+    if (isMissingWinusbError(s.message)) {
+      set({ driverPromptDeviceId: get().deviceId })
+    }
+    toast(s.message)
+  }
   if (s.pretriggerKept !== null && s.captureId !== lastKeptCaptureId) {
     lastKeptCaptureId = s.captureId
     toast(`Kept ${fmtTime(s.pretriggerKept)} before the trigger (memory limit)`)
