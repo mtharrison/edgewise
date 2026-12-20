@@ -91,13 +91,59 @@ pub struct Measurement {
     pub high_time: Option<u64>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionStream {
+    pub capture_id: u64,
+    pub samplerate: u64,
+    pub total_samples: u64,
+    pub channels: usize,
+    pub initial_value: u64,
+    pub truncated: bool,
+    pub transitions: Vec<(u64, u64)>,
+}
+
 struct Acquisition {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
+enum DecoderSource {
+    Native(DecoderConfig),
+    External {
+        kind: String,
+        name: String,
+        row_names: Vec<String>,
+    },
+}
+
+impl DecoderSource {
+    fn kind_name(&self) -> &str {
+        match self {
+            DecoderSource::Native(c) => c.kind_name(),
+            DecoderSource::External { name, kind, .. } => {
+                if name.is_empty() { kind.as_str() } else { name.as_str() }
+            }
+        }
+    }
+
+    fn row_names(&self) -> Vec<String> {
+        match self {
+            DecoderSource::Native(c) => c.rows().into_iter().map(String::from).collect(),
+            DecoderSource::External { row_names, .. } => row_names.clone(),
+        }
+    }
+
+    fn native(&self) -> Option<&DecoderConfig> {
+        match self {
+            DecoderSource::Native(c) => Some(c),
+            DecoderSource::External { .. } => None,
+        }
+    }
+}
+
 struct Decoder {
-    config: DecoderConfig,
+    source: DecoderSource,
     rows: Arc<RwLock<Vec<Vec<Annotation>>>>,
     cancel: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
@@ -408,8 +454,8 @@ impl Engine {
             .map(|(&id, d)| {
                 (
                     id,
-                    d.config.kind_name().to_string(),
-                    d.config.rows().into_iter().map(String::from).collect(),
+                    d.source.kind_name().to_string(),
+                    d.source.row_names(),
                     d.rows.clone(),
                 )
             })
@@ -423,7 +469,7 @@ impl Engine {
         let decs = self.decoders.lock();
         let mut list: Vec<(u32, DecoderConfig, Arc<RwLock<Vec<Vec<Annotation>>>>)> = decs
             .iter()
-            .map(|(&id, d)| (id, d.config.clone(), d.rows.clone()))
+            .filter_map(|(&id, d)| Some((id, d.source.native()?.clone(), d.rows.clone())))
             .collect();
         drop(decs);
         list.sort_by_key(|x| x.0);
@@ -580,7 +626,7 @@ impl Engine {
             .decoders
             .lock()
             .iter()
-            .map(|(&id, d)| (id, d.config.clone()))
+            .filter_map(|(&id, d)| Some((id, d.source.native()?.clone())))
             .collect();
         contracts::suggest_timing_contracts(&self.snapshot(), &decs)
     }
@@ -601,7 +647,7 @@ impl Engine {
         let decs = self.decoders.lock();
         let mut list: Vec<(u32, DecoderConfig, Arc<RwLock<Vec<Vec<Annotation>>>>)> = decs
             .iter()
-            .map(|(&id, d)| (id, d.config.clone(), d.rows.clone()))
+            .filter_map(|(&id, d)| Some((id, d.source.native()?.clone(), d.rows.clone())))
             .collect();
         drop(decs);
         list.sort_by_key(|x| x.0);
@@ -615,7 +661,7 @@ impl Engine {
             .decoders
             .lock()
             .iter()
-            .map(|(&id, d)| (id, d.config.clone()))
+            .filter_map(|(&id, d)| Some((id, d.source.native()?.clone())))
             .collect();
         pipeline::suggest_pipelines(&self.snapshot(), &decs, &channel_names)
     }
@@ -662,7 +708,7 @@ impl Engine {
         self.decoders.lock().insert(
             id,
             Decoder {
-                config,
+                source: DecoderSource::Native(config),
                 rows: Arc::new(RwLock::new(vec![Vec::new(); rows])),
                 cancel: Arc::new(AtomicBool::new(false)),
                 busy: Arc::new(AtomicBool::new(false)),
@@ -673,26 +719,130 @@ impl Engine {
 
     pub fn update_decoder(&self, id: u32, config: DecoderConfig) {
         if let Some(d) = self.decoders.lock().get_mut(&id) {
-            d.config = config;
+            d.source = DecoderSource::Native(config);
+        }
+    }
+
+    /// Register a decoder whose annotations are produced out-of-process (e.g. a
+    /// sidecar protocol decoder host) and stored in `Engine` for uniform rendering,
+    /// searching, and CSV/JSON export without linking external decoder code here.
+    pub fn add_external_decoder(&self, kind: String, name: String, row_names: Vec<String>) -> u32 {
+        let id = self.next_decoder.fetch_add(1, Ordering::Relaxed) as u32;
+        let rows = row_names.len().max(1);
+        self.decoders.lock().insert(
+            id,
+            Decoder {
+                source: DecoderSource::External { kind, name, row_names },
+                rows: Arc::new(RwLock::new(vec![Vec::new(); rows])),
+                cancel: Arc::new(AtomicBool::new(false)),
+                busy: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        id
+    }
+
+    pub fn update_external_decoder(&self, id: u32, name: String, row_names: Vec<String>) {
+        if let Some(d) = self.decoders.lock().get_mut(&id) {
+            let row_count = row_names.len().max(1);
+            if let DecoderSource::External { name: ref mut n, row_names: ref mut rn, .. } = d.source {
+                *n = name;
+                *rn = row_names;
+            }
+            let mut rows = d.rows.write();
+            if rows.len() != row_count {
+                *rows = vec![Vec::new(); row_count];
+            }
+        }
+    }
+
+    pub fn set_external_decoder_busy(&self, id: u32, busy: bool) {
+        if let Some(d) = self.decoders.lock().get(&id) {
+            d.busy.store(busy, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_external_annotations(&self, id: u32, mut new_rows: Vec<Vec<Annotation>>) {
+        let decs = self.decoders.lock();
+        let Some(d) = decs.get(&id) else { return };
+        let expected = d.source.row_names().len().max(1);
+        if new_rows.len() < expected {
+            new_rows.resize_with(expected, Vec::new);
+        }
+        for (ri, r) in new_rows.iter_mut().enumerate() {
+            for a in r.iter_mut() {
+                a.row = ri as u8;
+                if a.end < a.start {
+                    a.end = a.start;
+                }
+            }
+            r.sort_by_key(|a| (a.start, a.end));
+        }
+        let (rows, busy, gen) = (d.rows.clone(), d.busy.clone(), self.decode_gen.clone());
+        drop(decs);
+        *rows.write() = new_rows;
+        busy.store(false, Ordering::Relaxed);
+        gen.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Extract edge-change transitions on `channel_mask` via the mipmap summary tree
+    /// for efficient out-of-process decoding.
+    pub fn extract_transitions(&self, channel_mask: u64, max_transitions: usize) -> TransitionStream {
+        let snap = self.snapshot();
+        let capture_id = self.capture_id.load(Ordering::Relaxed);
+        if snap.len == 0 {
+            return TransitionStream {
+                capture_id,
+                samplerate: snap.meta.samplerate,
+                total_samples: 0,
+                channels: snap.meta.channels,
+                initial_value: 0,
+                truncated: false,
+                transitions: Vec::new(),
+            };
+        }
+        let initial_value = snap.get(0) & channel_mask;
+        let mut transitions = Vec::new();
+        let mut truncated = false;
+        if channel_mask != 0 && max_transitions > 0 {
+            let mut pos = 0u64;
+            while let Some(next) = snap.next_change(channel_mask, pos) {
+                if transitions.len() >= max_transitions {
+                    truncated = true;
+                    break;
+                }
+                transitions.push((next, snap.get(next) & channel_mask));
+                pos = next;
+            }
+        }
+        TransitionStream {
+            capture_id,
+            samplerate: snap.meta.samplerate,
+            total_samples: snap.len,
+            channels: snap.meta.channels,
+            initial_value,
+            truncated,
+            transitions,
         }
     }
 
     pub fn remove_decoder(&self, id: u32) {
         if let Some(d) = self.decoders.lock().remove(&id) {
             d.cancel.store(true, Ordering::Relaxed);
+            d.busy.store(false, Ordering::Relaxed);
         }
     }
 
-    /// Re-run a decoder on the current capture in the background.
+    /// Re-run a native decoder on the current capture in the background.
     pub fn decode(&self, id: u32) {
         let snap = self.snapshot();
         let mut decs = self.decoders.lock();
         let Some(d) = decs.get_mut(&id) else { return };
+        let Some(config) = d.source.native().cloned() else { return };
         d.cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         d.cancel = cancel.clone();
         d.busy.store(true, Ordering::Relaxed);
-        let (config, rows, busy, gen) = (d.config.clone(), d.rows.clone(), d.busy.clone(), self.decode_gen.clone());
+        let (rows, busy, gen) = (d.rows.clone(), d.busy.clone(), self.decode_gen.clone());
         std::thread::spawn(move || {
             let result = config.decode(&snap, &cancel);
             if !cancel.load(Ordering::Relaxed) {
@@ -1059,5 +1209,92 @@ esac"#,
         assert_eq!(e.snapshot().get(60) & 1, 1);
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn external_decoder_annotations_export_and_extract_transitions() {
+        let e = Engine::new();
+        let cap = Capture::new(10_000_000, 4);
+        let mut data = vec![0u8; 100];
+        data[10..30].fill(0b0001);
+        data[30..50].fill(0b0011);
+        data[50..80].fill(0b0100); // bit 2 only
+        cap.append(&data);
+        e.replace_capture(Arc::new(cap));
+
+        // Extract transitions only on channels 0 & 1 (mask = 0b0011).
+        let ts = e.extract_transitions(0b0011, 1000);
+        assert_eq!(ts.samplerate, 10_000_000);
+        assert_eq!(ts.total_samples, 100);
+        assert_eq!(ts.initial_value, 0);
+        assert!(!ts.truncated);
+        assert_eq!(ts.transitions, vec![(10, 0b0001), (30, 0b0011), (50, 0b0000)]);
+
+        // Register external decoder and push annotations.
+        let id = e.add_external_decoder("sigrok:i2c".into(), "I²C (sigrok)".into(), vec!["Address/Data".into(), "Warnings".into()]);
+        e.set_external_decoder_busy(id, true);
+        assert!(e.status().decoding);
+
+        let gen_before = e.status().decode_gen;
+        e.set_external_annotations(
+            id,
+            vec![
+                vec![
+                    Annotation { start: 30, end: 50, row: 0, class: decoders::class::DATA, text: "Data write: 42".into() },
+                    Annotation { start: 10, end: 25, row: 0, class: decoders::class::ADDRESS, text: "Address write: 50".into() },
+                ],
+                vec![Annotation { start: 51, end: 55, row: 1, class: decoders::class::WARN, text: "NACK".into() }],
+            ],
+        );
+        let st = e.status();
+        assert!(!st.decoding);
+        assert!(st.decode_gen > gen_before);
+
+        // Annotations are sorted by start and queryable via range, filtered page, and CSV/JSON export.
+        let q = e.annotations(id, 0, 0, 100, 0.0, 100);
+        assert_eq!(q.len(), 2);
+        assert_eq!(q[0].text, "Address write: 50");
+        assert_eq!(q[1].text, "Data write: 42");
+
+        let page = e.annotation_page_filtered(id, 0, 0, 10, "42", "all");
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].index, 1);
+
+        let csv_path = std::env::temp_dir().join("edgewise-external-dec.csv");
+        let n = e.export_annotations(Some(id), "csv", &csv_path).unwrap();
+        assert_eq!(n, 3);
+        let csv = std::fs::read_to_string(&csv_path).unwrap();
+        assert!(csv.contains("I²C (sigrok),Address/Data,address,Address write: 50"), "{csv}");
+        assert!(csv.contains("I²C (sigrok),Warnings,warning,NACK"), "{csv}");
+        let _ = std::fs::remove_file(&csv_path);
+
+        e.remove_decoder(id);
+        assert!(e.annotations(id, 0, 0, 100, 0.0, 100).is_empty());
+
+        // Verify 64-channel high-bit transitions (channels 55 and 63, above JS Number safe integer width).
+        let cap64 = Capture::new(10_000_000, 64);
+        let bit55 = 1u64 << 55;
+        let bit63 = 1u64 << 63;
+        let mut words = vec![bit63; 60];
+        for w in &mut words[10..25] {
+            *w = bit63 | bit55;
+        }
+        for w in &mut words[25..40] {
+            *w = bit55;
+        }
+        for w in &mut words[40..60] {
+            *w = 0;
+        }
+        let raw_bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        cap64.append(&raw_bytes);
+        e.replace_capture(Arc::new(cap64));
+        let mask = bit55 | bit63;
+        let ts64 = e.extract_transitions(mask, 1000);
+        assert_eq!(ts64.channels, 64);
+        assert_eq!(ts64.initial_value, bit63);
+        assert_eq!(
+            ts64.transitions,
+            vec![(10, bit63 | bit55), (25, bit55), (40, 0)]
+        );
     }
 }

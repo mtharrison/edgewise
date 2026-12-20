@@ -9,6 +9,15 @@ const bridge = {
   chooseFirmware: (file: string): Promise<boolean> => ipcRenderer.invoke('firmware:missing', file),
   installUsbDriver: (deviceId: string, deviceName: string, confirm?: boolean) =>
     ipcRenderer.invoke('winusb:install', deviceId, deviceName, confirm),
+  sigrokListDecoders: (forceRefresh?: boolean) => ipcRenderer.invoke('sigrok:listDecoders', forceRefresh),
+  sigrokSetDecodersDir: (dir: string | null) => ipcRenderer.invoke('sigrok:setDecodersDir', dir),
+  sigrokChooseDecodersDir: () => ipcRenderer.invoke('sigrok:chooseDecodersDir'),
+  sigrokAddDecoder: (config: unknown, meta: unknown): Promise<number> => ipcRenderer.invoke('sigrok:addDecoder', config, meta),
+  sigrokUpdateDecoder: (id: number, config: unknown): Promise<void> => ipcRenderer.invoke('sigrok:updateDecoder', id, config),
+  sigrokRemoveDecoder: (id: number): Promise<void> => ipcRenderer.invoke('sigrok:removeDecoder', id),
+  sigrokDecode: (id: number): Promise<{ ok: boolean; cancelled?: boolean; annotationCount: number; error?: string }> =>
+    ipcRenderer.invoke('sigrok:decode', id),
+  sigrokCancel: (id: number): Promise<void> => ipcRenderer.invoke('sigrok:cancel', id),
   confirmClear: (): Promise<boolean> => ipcRenderer.invoke('clear:confirm'),
   onMenu: (cb: (cmd: string) => void) => {
     const h = (_: unknown, cmd: string) => cb(cmd)

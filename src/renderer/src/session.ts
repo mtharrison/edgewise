@@ -157,10 +157,39 @@ export function restoreSessionChannels(probeNames: string[], session: EdgewiseSe
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-/** Validates a saved decoder configuration against known native decoder schemas and channel count. */
+/** Validates a saved decoder configuration against known native & sigrok decoder schemas and channel count. */
 export function parseSessionDecoder(raw: SessionDecoder, channelCount: number, idx: number): SessionDecoder | null {
   if (!isObj(raw) || !isObj(raw.config)) return null
-  const kind = raw.config.kind
+  const rawCfg = raw.config as unknown as Record<string, unknown>
+  const kind = rawCfg.kind
+  if (kind === 'sigrok') {
+    const decoderId = rawCfg.decoderId
+    if (typeof decoderId !== 'string' || !decoderId.trim()) return null
+    const channels: Record<string, number | null> = {}
+    if (isObj(rawCfg.channels)) {
+      for (const [k, val] of Object.entries(rawCfg.channels)) {
+        if (val === null) channels[k] = null
+        else if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val < channelCount) {
+          channels[k] = val
+        }
+      }
+    }
+    const options: Record<string, string | number> = {}
+    if (isObj(rawCfg.options)) {
+      for (const [k, val] of Object.entries(rawCfg.options)) {
+        if (typeof val === 'string' || (typeof val === 'number' && Number.isFinite(val))) {
+          options[k] = val
+        }
+      }
+    }
+    return {
+      id: typeof raw.id === 'number' && Number.isInteger(raw.id) ? raw.id : idx + 1,
+      name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : decoderId.trim(),
+      color: validColor(raw.color, DECODER_COLORS[idx % DECODER_COLORS.length]),
+      visible: typeof raw.visible === 'boolean' ? raw.visible : true,
+      config: { kind: 'sigrok', decoderId: decoderId.trim(), channels, options }
+    }
+  }
   if (typeof kind !== 'string' || !(kind in DECODER_DEFAULTS)) return null
   const defaults = DECODER_DEFAULTS[kind as keyof typeof DECODER_DEFAULTS]
   const config: Record<string, string | number | boolean | number[] | null> = { ...defaults }

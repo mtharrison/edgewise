@@ -7,7 +7,12 @@ vi.mock('./api', () => ({
     installUsbDriver: vi.fn(),
     confirmClear: vi.fn(),
     copyText: vi.fn(),
-    saveDialog: vi.fn()
+    saveDialog: vi.fn(),
+    sigrokListDecoders: vi.fn(),
+    sigrokSetDecodersDir: vi.fn(),
+    sigrokAddDecoder: vi.fn(),
+    sigrokRemoveDecoder: vi.fn(),
+    sigrokDecode: vi.fn()
   },
   engine: {
     clear: vi.fn(),
@@ -39,6 +44,7 @@ import {
   cycleTrigger,
   DECODER_DEFAULTS,
   exportDecoded,
+  initSigrokHost,
   installUsbDriver,
   jumpToTrigger,
   moveMarker,
@@ -52,6 +58,7 @@ import {
   reorderChannels,
   reorderTrack,
   resetSettings,
+  resetSigrokInitForTests,
   resetTrackOrder,
   restoreSettings,
   runAutoDetect,
@@ -93,11 +100,17 @@ const otherModel = device('fx2:1234:5678:1')
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState(), true)
+  resetSigrokInitForTests()
   vi.mocked(engine.listDevices).mockReset()
   vi.mocked(engine.rescanDevices).mockReset()
   vi.mocked(engine.start).mockReset()
   vi.mocked(engine.status).mockReset()
   vi.mocked(bridge.installUsbDriver).mockReset()
+  vi.mocked(bridge.sigrokListDecoders!).mockReset()
+  vi.mocked(bridge.sigrokSetDecodersDir!).mockReset()
+  vi.mocked(bridge.sigrokAddDecoder!).mockReset()
+  vi.mocked(bridge.sigrokRemoveDecoder!).mockReset()
+  vi.mocked(bridge.sigrokDecode!).mockReset()
   vi.mocked(engine.removeDecoder).mockReset()
   let nextId = 1
   vi.mocked(engine.addDecoder).mockImplementation(async () => nextId++)
@@ -250,7 +263,7 @@ describe('restoreSettings', () => {
     expect(s.channels[0].name).toBe('TX')
     expect(s.channels[2].trigger).toBe('rising')
     expect(s.channels[7].visible).toBe(false)
-    expect(s.decoders.map((d) => [d.name, d.config.baud ?? null, d.visible, d.rows])).toEqual([
+    expect(s.decoders.map((d) => [d.name, 'baud' in d.config ? d.config.baud ?? null : null, d.visible, d.rows])).toEqual([
       ['UART', 9600, true, ['Data']],
       ['I²C', null, false, ['Data']]
     ])
@@ -823,5 +836,104 @@ describe('unified multi-markers and scope pair selection', () => {
     clearMarkers()
     expect(useStore.getState().markers).toEqual([])
     expect(contractBoundsSamples()).toEqual([null, null])
+  })
+})
+
+describe('sigrok host startup ordering', () => {
+  it('awaits saved custom-dir initialization before restoring saved sigrok decoders', async () => {
+    const storage = new Map<string, string>([['edgewise.sigrokDecodersDir', '/custom/sigrok']])
+    const prevStorage = (globalThis as any).localStorage
+    ;(globalThis as any).localStorage = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k)
+    }
+
+    try {
+      const customMeta = {
+        id: 'custom_bus',
+        name: 'Custom Bus',
+        longname: 'Custom Bus Decoder',
+        desc: 'Test custom sigrok decoder',
+        license: 'mit',
+        inputs: ['logic'],
+        outputs: ['custom_bus'],
+        tags: [],
+        channels: [{ id: 'clk', name: 'CLK', desc: 'Clock', optional: false }],
+        optionalChannels: [],
+        options: [],
+        rows: ['Frames']
+      }
+      let resolveCustomDir!: (st: any) => void
+      vi.mocked(bridge.sigrokSetDecodersDir!).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveCustomDir = resolve
+          })
+      )
+      vi.mocked(bridge.sigrokListDecoders!).mockResolvedValue({
+        available: true,
+        protocolVersion: 1,
+        pythonPath: 'python3',
+        pythonVersion: '3.12.0',
+        dirs: [],
+        customDir: null,
+        decoders: [],
+        error: null
+      })
+      vi.mocked(bridge.sigrokAddDecoder!).mockResolvedValue(99)
+      vi.mocked(engine.listDevices).mockResolvedValueOnce([demo])
+
+      // Simulate App.tsx startup: initSigrokHost() and refreshDevices() -> restoreSettings() run concurrently.
+      const saved = toSaved({
+        deviceId: demo.id,
+        samplerate: demo.defaultSamplerate,
+        duration: 0.01,
+        pretrigger: 0,
+        pretriggerTime: 0,
+        channels: makeChannels(demo.channels),
+        decoders: [
+          {
+            id: 1,
+            name: 'Custom Bus',
+            color: '#6ea8fe',
+            config: { kind: 'sigrok', decoderId: 'custom_bus', channels: { clk: 0 }, options: {} },
+            rows: ['Frames'],
+            visible: true,
+            sigrokMeta: customMeta
+          }
+        ],
+        trackOrder: [],
+        decoderPlacement: 'below',
+        reverseChannels: false
+      })
+
+      restoreSettings(saved)
+      const initP = initSigrokHost()
+      const restoreP = refreshDevices()
+
+      // Resolve custom dir slightly later; restoreSettings must wait for it instead of calling sigrokListDecoders prematurely.
+      await new Promise((r) => setTimeout(r, 20))
+      expect(bridge.sigrokListDecoders).not.toHaveBeenCalled()
+      resolveCustomDir({
+        available: true,
+        protocolVersion: 1,
+        pythonPath: 'python3',
+        pythonVersion: '3.12.0',
+        dirs: ['/custom/sigrok'],
+        customDir: '/custom/sigrok',
+        decoders: [customMeta],
+        error: null
+      })
+
+      await Promise.all([initP, restoreP])
+      expect(bridge.sigrokSetDecodersDir).toHaveBeenCalledTimes(1)
+      expect(bridge.sigrokSetDecodersDir).toHaveBeenCalledWith('/custom/sigrok')
+      expect(bridge.sigrokAddDecoder).toHaveBeenCalledTimes(1)
+      expect(useStore.getState().decoders).toHaveLength(1)
+      expect(useStore.getState().decoders[0].id).toBe(99)
+    } finally {
+      ;(globalThis as any).localStorage = prevStorage
+    }
   })
 })

@@ -15,6 +15,9 @@ extraResources:
   - from: firmware
     to: firmware
     filter: ['*.fw', 'COPYING', 'README.txt', 'sigrok-firmware-fx2lafw-*.tar.gz']
+  - from: resources/sigrok-host
+    to: sigrok-host
+    filter: ['worker.py', 'README.txt']
 npmRebuild: false
 afterPack: scripts/after-pack.mjs
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}

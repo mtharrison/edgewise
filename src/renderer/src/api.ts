@@ -15,6 +15,9 @@ import type {
   PipelineTraceReport,
   PulseTrigger,
   ReferenceSummary,
+  SigrokDecoderConfig,
+  SigrokDecoderInfo,
+  SigrokHostStatus,
   SigrokStatus,
   Status,
   TerminalLine,
@@ -31,6 +34,14 @@ interface Bridge {
   openFirmwareFolder: () => Promise<void>
   chooseFirmware: (file: string) => Promise<boolean>
   installUsbDriver: (deviceId: string, deviceName: string, confirm?: boolean) => Promise<WinUsbInstallResult>
+  sigrokListDecoders?: (forceRefresh?: boolean) => Promise<SigrokHostStatus>
+  sigrokSetDecodersDir?: (dir: string | null) => Promise<SigrokHostStatus>
+  sigrokChooseDecodersDir?: () => Promise<SigrokHostStatus | null>
+  sigrokAddDecoder?: (config: SigrokDecoderConfig, meta: SigrokDecoderInfo) => Promise<number>
+  sigrokUpdateDecoder?: (id: number, config: SigrokDecoderConfig) => Promise<void>
+  sigrokRemoveDecoder?: (id: number) => Promise<void>
+  sigrokDecode?: (id: number) => Promise<{ ok: boolean; cancelled?: boolean; annotationCount: number; error?: string }>
+  sigrokCancel?: (id: number) => Promise<void>
   confirmClear: () => Promise<boolean>
   onMenu: (cb: (cmd: string) => void) => () => void
   platform: string

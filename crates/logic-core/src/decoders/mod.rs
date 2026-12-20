@@ -50,7 +50,7 @@ pub mod class {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Annotation {
     pub start: u64,
     pub end: u64,

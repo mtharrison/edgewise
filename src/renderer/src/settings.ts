@@ -96,6 +96,30 @@ function parseChannel(v: unknown): SavedChannel | null {
 function parseDecoder(v: unknown): SavedDecoder | null {
   if (!isObj(v) || !isObj(v.config)) return null
   const kind = v.config.kind
+  if (kind === 'sigrok') {
+    const decoderId = v.config.decoderId
+    if (typeof decoderId !== 'string' || !decoderId.trim()) return null
+    const channels: Record<string, number | null> = {}
+    if (isObj(v.config.channels)) {
+      for (const [k, val] of Object.entries(v.config.channels)) {
+        if (val === null || (typeof val === 'number' && Number.isInteger(val) && val >= 0)) {
+          channels[k] = val
+        }
+      }
+    }
+    const options: Record<string, string | number> = {}
+    if (isObj(v.config.options)) {
+      for (const [k, val] of Object.entries(v.config.options)) {
+        if (typeof val === 'string' || (typeof val === 'number' && Number.isFinite(val))) {
+          options[k] = val
+        }
+      }
+    }
+    return {
+      config: { kind: 'sigrok', decoderId: decoderId.trim(), channels, options },
+      visible: typeof v.visible === 'boolean' ? v.visible : true
+    }
+  }
   if (typeof kind !== 'string' || !(kind in DECODER_DEFAULTS)) return null
   const defaults = DECODER_DEFAULTS[kind as keyof typeof DECODER_DEFAULTS]
   const config: Record<string, string | number | boolean | number[] | null> = { ...defaults }
