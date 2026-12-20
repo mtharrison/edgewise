@@ -12,6 +12,7 @@
 //! last sample, and a mask of channels that toggled inside it, letting
 //! rendering and edge search skip millions of idle samples.
 
+use crate::analog::{AnalogSnapshot, AnalogStore};
 use parking_lot::Mutex;
 use std::ops::{BitOr, BitOrAssign, BitXor};
 use std::sync::Arc;
@@ -459,6 +460,7 @@ struct State {
     meta: CaptureMeta,
     chunks: Vec<Arc<Chunk>>,
     len: u64,
+    analog: Arc<AnalogStore>,
 }
 
 /// Shared, growable capture. Cheap to snapshot from any thread.
@@ -475,8 +477,22 @@ impl Capture {
                 meta: CaptureMeta { samplerate, channels, unitsize, trigger: None },
                 chunks: Vec::new(),
                 len: 0,
+                analog: Arc::new(AnalogStore::new()),
             }),
         }
+    }
+
+    pub fn set_analog_channels(&self, names: Vec<String>, unit: &str) {
+        self.state.lock().analog = Arc::new(AnalogStore::with_channels(names, unit));
+    }
+
+    pub fn append_analog(&self, channel: usize, samples: &[f32]) {
+        let analog = self.state.lock().analog.clone();
+        analog.append(channel, samples);
+    }
+
+    pub fn analog_snapshot(&self) -> AnalogSnapshot {
+        self.state.lock().analog.snapshot()
     }
 
     pub fn append(&self, mut bytes: &[u8]) {
@@ -499,7 +515,12 @@ impl Capture {
 
     pub fn snapshot(&self) -> Snapshot {
         let st = self.state.lock();
-        Snapshot { meta: st.meta.clone(), chunks: st.chunks.clone(), len: st.len }
+        Snapshot {
+            meta: st.meta.clone(),
+            chunks: st.chunks.clone(),
+            len: st.len,
+            analog: st.analog.snapshot(),
+        }
     }
 
     pub fn len(&self) -> u64 {
@@ -513,11 +534,17 @@ pub struct Snapshot {
     pub meta: CaptureMeta,
     chunks: Vec<Arc<Chunk>>,
     pub len: u64,
+    pub analog: AnalogSnapshot,
 }
 
 impl Snapshot {
     pub fn empty() -> Snapshot {
-        Snapshot { meta: CaptureMeta::default(), chunks: Vec::new(), len: 0 }
+        Snapshot {
+            meta: CaptureMeta::default(),
+            chunks: Vec::new(),
+            len: 0,
+            analog: AnalogSnapshot::empty(),
+        }
     }
 
     #[inline]

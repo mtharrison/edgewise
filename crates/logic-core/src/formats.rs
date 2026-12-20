@@ -56,8 +56,10 @@ pub fn save_sr_with_session(
         copy
     });
 
+    let analog_meta = snap.analog.meta();
+    let total_analog = analog_meta.len();
     let mut meta = format!(
-        "[global]\nsigrok version=0.5.2\n\n[device 1]\ncapturefile=logic-1\ntotal probes={ch}\nsamplerate={}\ntotal analog=0\n",
+        "[global]\nsigrok version=0.5.2\n\n[device 1]\ncapturefile=logic-1\ntotal probes={ch}\nsamplerate={}\ntotal analog={total_analog}\n",
         rate_string(snap.meta.samplerate)
     );
     for i in 0..ch {
@@ -69,6 +71,9 @@ pub fn save_sr_with_session(
             .unwrap_or_else(|| format!("D{i}"));
         meta += &format!("probe{}={}\n", i + 1, name);
     }
+    for (i, a) in analog_meta.iter().enumerate() {
+        meta += &format!("analog{}={}\n", i + 1, a.name);
+    }
     meta += &format!("unitsize={}\n", snap.meta.unitsize);
     zip.start_file("version", opts).map_err(|x| e(&x))?;
     zip.write_all(b"2").map_err(|x| e(&x))?;
@@ -77,6 +82,18 @@ pub fn save_sr_with_session(
     for (i, data) in snap.raw_chunks().enumerate() {
         zip.start_file(format!("logic-1-{}", i + 1), opts).map_err(|x| e(&x))?;
         zip.write_all(data).map_err(|x| e(&x))?;
+    }
+    let mut abuf = Vec::new();
+    for ch_idx in 0..total_analog {
+        for (ci, chunk) in snap.analog.raw_chunks(ch_idx).into_iter().enumerate() {
+            abuf.clear();
+            abuf.reserve(chunk.len() * 4);
+            for &v in chunk {
+                abuf.extend_from_slice(&v.to_le_bytes());
+            }
+            zip.start_file(format!("analog-1-{}-{}", ch_idx + 1, ci + 1), opts).map_err(|x| e(&x))?;
+            zip.write_all(&abuf).map_err(|x| e(&x))?;
+        }
     }
     if let Some(ref s) = clean_session {
         let json = serde_json::to_vec_pretty(s).map_err(|x| e(&x))?;
@@ -157,6 +174,39 @@ pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option
                 v.resize(v.len() + pad_n, 0);
             }
             cap.append(&v);
+        }
+    }
+
+    let total_analog: usize = kv
+        .get("total analog")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+        .min(crate::analog::MAX_ANALOG_CHANNELS);
+    if total_analog > 0 {
+        let analog_names: Vec<String> = (1..=total_analog)
+            .map(|i| kv.get(&format!("analog{i}")).cloned().unwrap_or_else(|| format!("A{}", i - 1)))
+            .collect();
+        cap.set_analog_channels(analog_names, "V");
+        let file_names: Vec<String> = zip.file_names().map(String::from).collect();
+        let mut abuf = Vec::new();
+        let mut floats = Vec::new();
+        for ch_idx in 0..total_analog {
+            let prefix = format!("analog-1-{}-", ch_idx + 1);
+            let mut aparts: Vec<(u32, String)> = file_names
+                .iter()
+                .filter_map(|n| n.strip_prefix(&prefix)?.parse().ok().map(|i| (i, n.clone())))
+                .collect();
+            aparts.sort();
+            for (_, name) in aparts {
+                abuf.clear();
+                zip.by_name(&name).map_err(|x| e(&x))?.read_to_end(&mut abuf).map_err(|x| e(&x))?;
+                floats.clear();
+                floats.reserve(abuf.len() / 4);
+                for bytes in abuf.chunks_exact(4) {
+                    floats.push(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+                }
+                cap.append_analog(ch_idx, &floats);
+            }
         }
     }
 
@@ -761,6 +811,31 @@ mod tests {
         assert_eq!(s.get(at_us(5.0)), 0b0101);
         assert_eq!(s.get(at_us(25.0)), 0b1010);
         assert_eq!(s.get(at_us(40.0)), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sr_roundtrip_preserves_analog_channels() {
+        let cap = Capture::new(1_000_000, 2);
+        cap.append(&[0x01, 0x02, 0x03, 0x00, 0x01, 0x02]);
+        cap.set_analog_channels(vec!["VBUS".into(), "RC_OUT".into()], "V");
+        let a0 = vec![0.0f32, 1.25, 2.5, 3.3, 3.25, 1.65];
+        let a1 = vec![-1.5f32, -0.5, 0.0, 0.5, 1.5, 0.25];
+        cap.append_analog(0, &a0);
+        cap.append_analog(1, &a1);
+
+        let path = std::env::temp_dir().join("edgewise-analog-roundtrip.sr");
+        save_sr(&cap.snapshot(), &["D0".into(), "D1".into()], &path).unwrap();
+
+        let (back, _) = load_sr(&path).unwrap();
+        let snap = back.snapshot();
+        let meta = snap.analog.meta();
+        assert_eq!(meta.len(), 2);
+        assert_eq!(meta[0].name, "VBUS");
+        assert_eq!(meta[1].name, "RC_OUT");
+        assert_eq!(meta[0].samples, 6);
+        assert_eq!(snap.analog.samples(0, 0, 6), a0);
+        assert_eq!(snap.analog.samples(1, 0, 6), a1);
         let _ = std::fs::remove_file(&path);
     }
 

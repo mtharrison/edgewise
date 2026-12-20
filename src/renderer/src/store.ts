@@ -10,6 +10,7 @@ import {
   type ThemeMode
 } from './theme'
 import type {
+  AnalogChannel,
   AutoDetectResult,
   BusSpan,
   BusTrack,
@@ -64,6 +65,7 @@ export interface Hover {
   sample: number
   channel: number | null
   busId?: number | null
+  analogChannel?: number | null
   x: number
   y: number
 }
@@ -74,6 +76,13 @@ export interface BusHover {
   fullName: string
   width: number
   span: BusSpan
+}
+
+export interface AnalogHover {
+  channel: number
+  name: string
+  unit: string
+  value: number
 }
 
 export const DURATIONS = [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 0]
@@ -167,6 +176,8 @@ export interface State {
   pulseTrigger: PulseTrigger | null
   status: Status
   channels: Channel[]
+  analogChannels: AnalogChannel[]
+  analogHover: AnalogHover | null
   decoders: DecoderInst[]
   sigrokHost: SigrokHostStatus
   simMeta: SimulationMeta | null
@@ -228,6 +239,8 @@ export const useStore = create<State>(() => ({
     glitchFilter: 0
   },
   channels: makeChannels(8),
+  analogChannels: [],
+  analogHover: null,
   decoders: [],
   sigrokHost: {
     available: false,

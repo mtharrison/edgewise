@@ -107,6 +107,7 @@ export interface Frame {
   causalBottleneckHop?: number | null
   scalarStates?: Map<number, ScalarStateSpan[]> | null
   busSpans?: Map<number, BusSpan[]> | null
+  analogWaves?: Map<number, { kind: 'lod'; data: Float32Array; start: number; spp: number } | { kind: 'raw'; data: Float32Array; first: number }> | null
 }
 
 export function annKey(id: number, row: number) {
@@ -231,6 +232,10 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     } else if (r.kind === 'bus') {
       const busColor = adaptTraceColor(r.bus.color, theme.mode)
       drawBusTrack(ctx, w, r.y, r.h, f.busSpans?.get(r.bus.id) ?? [], busColor, x, theme)
+    } else if (r.kind === 'analog') {
+      const aw = f.analogWaves?.get(r.analog.index) ?? null
+      const color = adaptTraceColor(r.analog.color, theme.mode)
+      drawAnalogTrack(ctx, w, dpr, r.y, r.h, r.analog.min, r.analog.max, r.analog.unit, color, f, aw, theme)
     } else {
       const hl = f.highlight?.decoder === r.dec.id && f.highlight.row === r.row ? f.highlight : null
       drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl, theme)
@@ -828,6 +833,170 @@ function drawBusTrack(
       }
     }
   }
+  ctx.restore()
+}
+
+function fmtVolt(v: number, unit: string): string {
+  const abs = Math.abs(v)
+  if (unit === 'V' && abs > 0 && abs < 0.1) return `${(v * 1000).toFixed(0)} mV`
+  return `${v.toFixed(abs >= 10 ? 1 : 2)} ${unit}`
+}
+
+function drawAnalogTrack(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  dpr: number,
+  y: number,
+  h: number,
+  metaMin: number | null,
+  metaMax: number | null,
+  unit: string,
+  color: string,
+  f: Frame,
+  aw: { kind: 'lod'; data: Float32Array; start: number; spp: number } | { kind: 'raw'; data: Float32Array; first: number } | null,
+  theme: CanvasTheme
+) {
+  const pad = 8
+  const top = y + pad
+  const bot = y + h - pad
+  const ph = Math.max(bot - top, 1)
+
+  // Determine vertical range (padded slightly around signal extrema).
+  let vmin = metaMin ?? -1
+  let vmax = metaMax ?? 1
+  if (aw) {
+    let dmin = Infinity
+    let dmax = -Infinity
+    for (let i = 0; i < aw.data.length; i++) {
+      const v = aw.data[i]
+      if (Number.isFinite(v)) {
+        if (v < dmin) dmin = v
+        if (v > dmax) dmax = v
+      }
+    }
+    if (Number.isFinite(dmin) && Number.isFinite(dmax)) {
+      vmin = dmin
+      vmax = dmax
+    }
+  }
+  if (!Number.isFinite(vmin) || !Number.isFinite(vmax) || vmax - vmin < 1e-6) {
+    const mid = Number.isFinite(vmin) ? vmin : 0
+    vmin = mid - 0.5
+    vmax = mid + 0.5
+  }
+  const margin = (vmax - vmin) * 0.1
+  vmin -= margin
+  vmax += margin
+  const span = vmax - vmin
+  const vy = (v: number) => bot - ((v - vmin) / span) * ph
+
+  // Subtle horizontal voltage gridlines (top, mid, bottom) + zero line if in range.
+  ctx.save()
+  ctx.lineWidth = 1
+  ctx.strokeStyle = theme.gridMajor
+  for (const frac of [0, 0.5, 1]) {
+    const py = Math.round(top + ph * frac) + 0.5
+    ctx.beginPath()
+    ctx.moveTo(0, py)
+    ctx.lineTo(w, py)
+    ctx.stroke()
+  }
+  if (vmin < 0 && vmax > 0) {
+    const zy = Math.round(vy(0)) + 0.5
+    ctx.strokeStyle = theme.rulerTickMajor
+    ctx.setLineDash([3, 3])
+    ctx.beginPath()
+    ctx.moveTo(0, zy)
+    ctx.lineTo(w, zy)
+    ctx.stroke()
+    ctx.setLineDash([])
+  }
+
+  // Draw waveform envelope (LOD) or crisp raw polyline.
+  if (aw && aw.data.length > 0) {
+    if (aw.kind === 'raw') {
+      const invSpp = 1 / f.view.spp
+      ctx.strokeStyle = color
+      ctx.lineWidth = 1.6
+      ctx.lineJoin = 'round'
+      ctx.beginPath()
+      let started = false
+      for (let i = 0; i < aw.data.length; i++) {
+        const v = aw.data[i]
+        if (!Number.isFinite(v)) {
+          started = false
+          continue
+        }
+        const px = (aw.first + i - f.view.start) * invSpp
+        const py = vy(v)
+        if (!started) {
+          ctx.moveTo(px, py)
+          started = true
+        } else {
+          ctx.lineTo(px, py)
+        }
+      }
+      ctx.stroke()
+    } else {
+      const cols = aw.data.length >>> 1
+      const colW = 1 / dpr
+      // Translucent min/max vertical envelope fill for dense zoomed-out signals.
+      ctx.fillStyle = hexA(color, theme.mode === 'dark' ? 0.34 : 0.28)
+      for (let c = 0; c < cols; c++) {
+        const lo = aw.data[c * 2]
+        const hi = aw.data[c * 2 + 1]
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue
+        const y0 = vy(hi)
+        const y1 = vy(lo)
+        ctx.fillRect(c * colW, y0, Math.max(colW, 1), Math.max(y1 - y0, 1.4))
+      }
+      // Crisp centerline trace.
+      ctx.strokeStyle = color
+      ctx.lineWidth = 1.25
+      ctx.beginPath()
+      let started = false
+      for (let c = 0; c < cols; c++) {
+        const lo = aw.data[c * 2]
+        const hi = aw.data[c * 2 + 1]
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+          started = false
+          continue
+        }
+        const px = (c + 0.5) * colW
+        const py = vy((lo + hi) * 0.5)
+        if (!started) {
+          ctx.moveTo(px, py)
+          started = true
+        } else {
+          ctx.lineTo(px, py)
+        }
+      }
+      ctx.stroke()
+    }
+  }
+
+  // Voltage scale labels along the left edge.
+  ctx.font = '500 10px "SF Mono", "JetBrains Mono", ui-monospace, monospace'
+  ctx.textBaseline = 'top'
+  ctx.textAlign = 'left'
+  const topLbl = fmtVolt(vmax, unit)
+  const botLbl = fmtVolt(vmin, unit)
+  ctx.fillStyle = theme.overlayPillBg
+  const twTop = ctx.measureText(topLbl).width + 6
+  const twBot = ctx.measureText(botLbl).width + 6
+  ctx.fillRect(4, top + 1, twTop, 13)
+  ctx.fillRect(4, bot - 14, twBot, 13)
+  ctx.fillStyle = theme.rulerText
+  ctx.fillText(topLbl, 7, top + 2.5)
+  ctx.fillText(botLbl, 7, bot - 12.5)
+
+  // Subtle row divider.
+  ctx.strokeStyle = theme.border
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.moveTo(0, y + h - 0.5)
+  ctx.lineTo(w, y + h - 0.5)
+  ctx.stroke()
   ctx.restore()
 }
 

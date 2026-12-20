@@ -278,3 +278,10 @@ Simulation multi-bit vectors SHALL render as dedicated bus tracks with beveled d
 #### Scenario: Distinguish 4-state X and Z values
 - **WHEN** a simulation contains scalar or bus intervals driven to `X` (unknown) or `Z` (high-impedance)
 - **THEN** `X` intervals render as red hatched spans and `Z` intervals render as amber midline spans visibly distinct from `0` and `1`
+
+### Requirement: Analog waveform tracks
+The waveform view SHALL render analog channels as first-class tracks synchronized with digital zoom, pan, markers, and overview activity, displaying horizontal voltage gridlines, auto-scaled `V`/`mV` scale labels, min/max envelope rendering when zoomed out, raw polyline rendering when zoomed in, gutter range labels, color cycling, drag-to-reorder, and live hover voltage readout tooltips.
+
+#### Scenario: Mixed-signal waveform display
+- **WHEN** a capture contains synchronized digital and analog channels
+- **THEN** analog tracks render below digital rows with voltage scale labels, live min/max waveform envelopes, and cursor hover voltage readouts

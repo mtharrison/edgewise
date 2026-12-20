@@ -1,15 +1,17 @@
 import { decoderChannels } from './actions'
 import type { DecoderPlacement } from './store'
-import { isStackedConfig, type BusTrack, type Channel, type DecoderInst } from './types'
+import { isStackedConfig, type AnalogChannel, type BusTrack, type Channel, type DecoderInst } from './types'
 
 export const RULER_H = 32
 export const CH_H = 44
 export const BUS_H = 38
+export const ANALOG_H = 72
 export const DEC_H = 30
 
 export type Row =
   | { kind: 'channel'; ch: Channel; y: number; h: number }
   | { kind: 'bus'; bus: BusTrack; y: number; h: number }
+  | { kind: 'analog'; analog: AnalogChannel; y: number; h: number }
   | { kind: 'decoder'; dec: DecoderInst; row: number; label: string; y: number; h: number; stackDepth: number }
 
 export interface LayoutOptions {
@@ -17,6 +19,7 @@ export interface LayoutOptions {
   reverseChannels?: boolean
   trackOrder?: string[]
   buses?: BusTrack[]
+  analogChannels?: AnalogChannel[]
 }
 
 export function channelTrackKey(index: number): string {
@@ -27,6 +30,10 @@ export function busTrackKey(id: number): string {
   return `bus:${id}`
 }
 
+export function analogTrackKey(index: number): string {
+  return `an:${index}`
+}
+
 export function decoderTrackKey(decoderId: number, row: number): string {
   return `dec:${decoderId}:${row}`
 }
@@ -34,12 +41,14 @@ export function decoderTrackKey(decoderId: number, row: number): string {
 export function rowTrackKey(r: Row): string {
   if (r.kind === 'channel') return channelTrackKey(r.ch.index)
   if (r.kind === 'bus') return busTrackKey(r.bus.id)
+  if (r.kind === 'analog') return analogTrackKey(r.analog.index)
   return decoderTrackKey(r.dec.id, r.row)
 }
 
 type LayoutItem =
   | { key: string; kind: 'channel'; ch: Channel; h: number }
   | { key: string; kind: 'bus'; bus: BusTrack; h: number }
+  | { key: string; kind: 'analog'; analog: AnalogChannel; h: number }
   | { key: string; kind: 'decoder'; dec: DecoderInst; row: number; label: string; h: number; stackDepth: number }
 
 function computeStackDepth(d: DecoderInst, byId: Map<number, DecoderInst>): number {
@@ -62,6 +71,7 @@ function autoLayoutItems(
   channels: Channel[],
   decoders: DecoderInst[],
   buses: BusTrack[],
+  analogChannels: AnalogChannel[],
   decoderPlacement: DecoderPlacement,
   reverseChannels: boolean
 ): LayoutItem[] {
@@ -146,6 +156,9 @@ function autoLayoutItems(
   for (const bus of buses) {
     if (bus.visible) items.push({ key: busTrackKey(bus.id), kind: 'bus', bus, h: BUS_H })
   }
+  for (const analog of analogChannels) {
+    if (analog.visible) items.push({ key: analogTrackKey(analog.index), kind: 'analog', analog, h: ANALOG_H })
+  }
   return items
 }
 
@@ -154,8 +167,8 @@ function autoLayoutItems(
  *
  * Without a custom `trackOrder`, decoder rows sit directly below the last visible channel they read
  * (default) or above the first visible channel they read (`decoderPlacement: 'above'`), optionally
- * with reversed bottom-up channel order (`reverseChannels: true`), followed by any visible multi-bit
- * simulation bus tracks.
+ * with reversed bottom-up channel order (`reverseChannels: true`), followed by visible multi-bit
+ * simulation bus tracks and synchronized analog tracks.
  *
  * When a custom `trackOrder` is provided, visible rows follow that interleaved order and any newly
  * added or previously unplaced rows are inserted next to their automatic anchor.
@@ -165,8 +178,9 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
   const reverseChannels = opts.reverseChannels ?? false
   const trackOrder = opts.trackOrder ?? []
   const buses = opts.buses ?? []
+  const analogChannels = opts.analogChannels ?? []
 
-  const auto = autoLayoutItems(channels, decoders, buses, decoderPlacement, reverseChannels)
+  const auto = autoLayoutItems(channels, decoders, buses, analogChannels, decoderPlacement, reverseChannels)
 
   let orderedItems: LayoutItem[]
   if (trackOrder.length === 0) {
@@ -212,7 +226,7 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
           }
         }
       } else {
-        // Place an unrecorded channel right after its nearest preceding automatic sibling if present.
+        // Place an unrecorded channel/bus/analog row right after its nearest preceding automatic sibling if present.
         let found = false
         for (let j = i - 1; j >= 0; j--) {
           const pos = keys.indexOf(auto[j].key)
@@ -238,6 +252,8 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
       rows.push({ kind: 'channel', ch: item.ch, y, h: CH_H })
     } else if (item.kind === 'bus') {
       rows.push({ kind: 'bus', bus: item.bus, y, h: BUS_H })
+    } else if (item.kind === 'analog') {
+      rows.push({ kind: 'analog', analog: item.analog, y, h: ANALOG_H })
     } else {
       rows.push({
         kind: 'decoder',

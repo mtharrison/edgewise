@@ -129,6 +129,13 @@ export const engine = {
   status: (): Promise<Status> => call('status'),
   render: (start: number, spp: number, width: number): Promise<BigUint64Array> => call('render', start, spp, width),
   samples: (start: number, count: number): Promise<BigUint64Array> => call('samples', start, count),
+  analogRender: (channel: number, start: number, spp: number, width: number): Promise<Float32Array> =>
+    call('analogRender', channel, start, spp, width),
+  analogSamples: (channel: number, start: number, count: number): Promise<Float32Array> =>
+    call('analogSamples', channel, start, count),
+  analogValueAt: (channel: number, sample: number): Promise<number | null> => call('analogValueAt', channel, sample),
+  analogRange: (channel: number, start: number, end: number): Promise<{ min: number; max: number } | null> =>
+    call('analogRange', channel, start, end),
   measure: (channel: number, sample: number): Promise<Measurement | null> => call('measure', channel, sample),
   findEdge: (channel: number, from: number, forward: boolean): Promise<number | null> =>
     call('findEdge', channel, from, forward),

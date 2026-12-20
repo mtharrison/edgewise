@@ -14,6 +14,7 @@ import {
   setDecoderPlacement,
   setReverseChannels,
   showAllChannels,
+  updateAnalogChannel,
   updateBus,
   updateChannel,
   zoomAt,
@@ -21,10 +22,10 @@ import {
 } from '../actions'
 import { annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
 import { fmtFreq, fmtTime } from '../format'
-import { BUS_H, CH_H, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
+import { ANALOG_H, BUS_H, CH_H, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
 import { getPrimaryMarkerSample } from '../markers'
 import { get, PALETTE, set, useStore } from '../store'
-import type { Annotation, BusFormat, BusSpan, BusTrack, Channel, ScalarStateSpan, TriggerCondition } from '../types'
+import type { AnalogChannel, Annotation, BusFormat, BusSpan, BusTrack, Channel, ScalarStateSpan, TriggerCondition } from '../types'
 import { annotationAt } from '../view'
 
 const TRIGGER_ICON: Record<TriggerCondition, ReactElement> = {
@@ -73,6 +74,7 @@ const HIT_PX = 2
 
 export function Waveform() {
   const channels = useStore((s) => s.channels)
+  const analogChannels = useStore((s) => s.analogChannels)
   const decoders = useStore((s) => s.decoders)
   const buses = useStore((s) => s.buses)
   const simMeta = useStore((s) => s.simMeta)
@@ -80,8 +82,8 @@ export function Waveform() {
   const reverseChannels = useStore((s) => s.reverseChannels)
   const trackOrder = useStore((s) => s.trackOrder)
   const rows = useMemo(
-    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses }),
-    [channels, decoders, buses, decoderPlacement, reverseChannels, trackOrder]
+    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses, analogChannels }),
+    [channels, analogChannels, decoders, buses, decoderPlacement, reverseChannels, trackOrder]
   )
   const totalH = (rows.at(-1)?.y ?? 0) + (rows.at(-1)?.h ?? 0)
 
@@ -142,6 +144,8 @@ export function Waveform() {
     scalarStates: Map<number, ScalarStateSpan[]>
     busKey: string
     busSpans: Map<number, BusSpan[]>
+    analogKey: string
+    analogWaves: NonNullable<Frame['analogWaves']>
   }>({
     waveKey: '',
     wave: null,
@@ -152,7 +156,9 @@ export function Waveform() {
     simStateKey: '',
     scalarStates: new Map(),
     busKey: '',
-    busSpans: new Map()
+    busSpans: new Map(),
+    analogKey: '',
+    analogWaves: new Map()
   })
 
   const render = useCallback(async () => {
@@ -177,7 +183,9 @@ export function Waveform() {
       const end = view.start + w * view.spp
       const decRows = vis.filter((r): r is Extract<Row, { kind: 'decoder' }> => r.kind === 'decoder')
       const busRows = vis.filter((r): r is Extract<Row, { kind: 'bus' }> => r.kind === 'bus')
+      const analogRows = vis.filter((r): r is Extract<Row, { kind: 'analog' }> => r.kind === 'analog')
       const annK = `${waveKey}:${status.decodeGen}:${decRows.map((r) => annKey(r.dec.id, r.row)).join(',')}`
+      const analogK = analogRows.length > 0 && status.samples > 0 ? `${waveKey}:${analogRows.map((r) => r.analog.index).join(',')}` : 'off'
 
       const fourStateChs =
         st.simMeta && status.samples > 0
@@ -261,19 +269,41 @@ export function Waveform() {
                 )
               )
 
+      const analogPromise =
+        analogK === 'off'
+          ? null
+          : analogK === c.analogKey
+            ? null
+            : Promise.all(
+                analogRows.map((r) =>
+                  view.spp >= 1
+                    ? engine
+                        .analogRender(r.analog.index, view.start, view.spp / dpr, cols)
+                        .then((data) => ({ kind: 'lod' as const, data, start: view.start, spp: view.spp }))
+                    : (() => {
+                        const first = Math.max(0, Math.floor(view.start))
+                        return engine
+                          .analogSamples(r.analog.index, first, Math.ceil(w * view.spp) + 2)
+                          .then((data) => ({ kind: 'raw' as const, data, first }))
+                      })()
+                )
+              )
+
       if (
         wavePromise !== null ||
         annsPromise !== null ||
         refPromise !== null ||
         simStatesPromise !== null ||
-        busSpansPromise !== null
+        busSpansPromise !== null ||
+        analogPromise !== null
       ) {
-        const [nextWave, nextAnns, nextRef, nextSimStates, nextBusSpans] = await Promise.all([
+        const [nextWave, nextAnns, nextRef, nextSimStates, nextBusSpans, nextAnalog] = await Promise.all([
           wavePromise,
           annsPromise,
           refPromise,
           simStatesPromise,
-          busSpansPromise
+          busSpansPromise,
+          analogPromise
         ])
         if (wavePromise !== null) {
           c.wave = nextWave
@@ -304,6 +334,13 @@ export function Waveform() {
           c.busSpans = new Map(busRows.map((r, i) => [r.bus.id, nextBusSpans[i]]))
           c.busKey = busK
         }
+        if (analogK === 'off') {
+          c.analogWaves = new Map()
+          c.analogKey = 'off'
+        } else if (analogPromise !== null && nextAnalog !== null) {
+          c.analogWaves = new Map(analogRows.map((r, i) => [r.analog.index, nextAnalog[i]]))
+          c.analogKey = analogK
+        }
       } else {
         if (!refActive) {
           c.ghostWave = null
@@ -316,6 +353,10 @@ export function Waveform() {
         if (busK === 'off' && c.busKey !== 'off') {
           c.busSpans = new Map()
           c.busKey = 'off'
+        }
+        if (analogK === 'off' && c.analogKey !== 'off') {
+          c.analogWaves = new Map()
+          c.analogKey = 'off'
         }
       }
 
@@ -369,7 +410,8 @@ export function Waveform() {
         causalTrace: activeCausalTrace,
         causalBottleneckHop: st.pipeline.report?.bottleneckHopIndex ?? null,
         scalarStates: c.scalarStates,
-        busSpans: c.busSpans
+        busSpans: c.busSpans,
+        analogWaves: c.analogWaves
       })
     } finally {
       d.busy = false
@@ -451,6 +493,32 @@ export function Waveform() {
         const [b, s] = m.next
         m.next = null
         measureBus(b, s)
+      }
+    }
+  }, [])
+
+  // ---- hover analog voltage (one request in flight, latest wins) ----
+  const aMeas = useRef<{ busy: boolean; next: [AnalogChannel, number] | null }>({ busy: false, next: null })
+  const measureAnalog = useCallback(async (ch: AnalogChannel, sample: number) => {
+    const m = aMeas.current
+    if (m.busy) {
+      m.next = [ch, sample]
+      return
+    }
+    m.busy = true
+    try {
+      const value = await engine.analogValueAt(ch.index, sample)
+      if (get().hover?.analogChannel === ch.index) {
+        set({
+          analogHover: value !== null ? { channel: ch.index, name: ch.name, unit: ch.unit, value } : null
+        })
+      }
+    } finally {
+      m.busy = false
+      if (m.next) {
+        const [a, s] = m.next
+        m.next = null
+        measureAnalog(a, s)
       }
     }
   }, [])
@@ -679,16 +747,24 @@ export function Waveform() {
     const row = y >= RULER_H ? rowAt(y) : undefined
     const channel = row?.kind === 'channel' ? row.ch.index : null
     const busId = row?.kind === 'bus' ? row.bus.id : null
-    set({ hover: { sample, channel, busId, x, y } })
+    const analogChannel = row?.kind === 'analog' ? row.analog.index : null
+    set({ hover: { sample, channel, busId, analogChannel, x, y } })
     if (channel !== null) {
       if (get().busHover) set({ busHover: null })
+      if (get().analogHover) set({ analogHover: null })
       measure(channel, Math.floor(sample))
     } else if (row?.kind === 'bus') {
       if (get().measurement) set({ measurement: null })
+      if (get().analogHover) set({ analogHover: null })
       measureBus(row.bus, Math.floor(sample))
+    } else if (row?.kind === 'analog') {
+      if (get().measurement) set({ measurement: null })
+      if (get().busHover) set({ busHover: null })
+      measureAnalog(row.analog, Math.floor(sample))
     } else {
       if (get().measurement) set({ measurement: null })
       if (get().busHover) set({ busHover: null })
+      if (get().analogHover) set({ analogHover: null })
     }
   }
 
@@ -749,7 +825,7 @@ export function Waveform() {
     return () => el.removeEventListener('wheel', stop)
   }, [])
 
-  const hiddenCount = channels.filter((c) => !c.visible).length + buses.filter((b) => !b.visible).length
+  const hiddenCount = channels.filter((c) => !c.visible).length + buses.filter((b) => !b.visible).length + analogChannels.filter((a) => !a.visible).length
   const layoutActive = decoderPlacement === 'above' || reverseChannels || trackOrder.length > 0
   const rowKeys = rows.map(rowTrackKey)
   const dragIdx = dragKey ? rowKeys.indexOf(dragKey) : -1
@@ -861,6 +937,19 @@ export function Waveform() {
                 onDrop={handleDrop}
                 onDragEnd={endDrag}
               />
+            ) : r.kind === 'analog' ? (
+              <AnalogLabel
+                key={key}
+                trackKey={key}
+                analog={r.analog}
+                top={r.y}
+                isDragging={dragKey === key}
+                dropPos={dropPos}
+                onDragStart={beginDrag}
+                onDragOver={onTrackDragOver}
+                onDrop={handleDrop}
+                onDragEnd={endDrag}
+              />
             ) : (
               <div
                 key={key}
@@ -949,7 +1038,7 @@ export function Waveform() {
         onContextMenu={(e) => e.preventDefault()}
         onPointerLeave={() => {
           pointer.current = null
-          if (!drag.current) set({ hover: null, measurement: null, busHover: null })
+          if (!drag.current) set({ hover: null, measurement: null, busHover: null, analogHover: null })
           requestDraw()
         }}
         onDoubleClick={(e) => local(e).y < RULER_H && clearMarkers()}
@@ -1036,6 +1125,69 @@ const BusLabel = memo(function BusLabel({
         className="icon-btn bus-hide-btn"
         title="Hide bus track"
         onClick={() => updateBus(bus.id, { visible: false })}
+      >
+        <EyeOff size={12} />
+      </button>
+    </div>
+  )
+})
+
+const ANALOG_COLORS = ['#38bdf8', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#facc15']
+
+const AnalogLabel = memo(function AnalogLabel({
+  trackKey,
+  analog,
+  top,
+  isDragging,
+  dropPos,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd
+}: {
+  trackKey: string
+  analog: AnalogChannel
+  top: number
+  isDragging: boolean
+  dropPos: 'none' | 'before' | 'after'
+  onDragStart: (key: string, e: React.DragEvent) => void
+  onDragOver: (key: string, e: React.DragEvent) => void
+  onDrop: (key: string, e: React.DragEvent) => void
+  onDragEnd: () => void
+}) {
+  const cycleColor = (e: React.MouseEvent) => {
+    e.stopPropagation()
+    const i = ANALOG_COLORS.indexOf(analog.color)
+    updateAnalogChannel(analog.index, { color: ANALOG_COLORS[(i + 1) % ANALOG_COLORS.length] })
+  }
+  const rangeText =
+    analog.min !== null && analog.max !== null
+      ? `${analog.min.toFixed(2)} – ${analog.max.toFixed(2)} ${analog.unit}`
+      : analog.unit
+  return (
+    <div
+      data-track-key={trackKey}
+      data-analog-index={analog.index}
+      className={`analog-label ${isDragging ? 'dragging' : ''} ${dropPos === 'before' ? 'drop-target' : dropPos === 'after' ? 'drop-target-after' : ''}`}
+      style={{ top, height: ANALOG_H }}
+      draggable
+      onDragStart={(e) => onDragStart(trackKey, e)}
+      onDragOver={(e) => onDragOver(trackKey, e)}
+      onDrop={(e) => onDrop(trackKey, e)}
+      onDragEnd={onDragEnd}
+    >
+      <span className="ch-bar clickable" style={{ background: analog.color }} onClick={cycleColor} title="Click to change color" />
+      <span className="analog-tag mono">A{analog.index}</span>
+      <span className="analog-meta">
+        <span className="analog-name" title={`${analog.name} (analog)`}>
+          {analog.name}
+        </span>
+        <span className="analog-range mono">{rangeText}</span>
+      </span>
+      <button
+        className="icon-btn analog-hide-btn"
+        title="Hide analog channel"
+        onClick={() => updateAnalogChannel(analog.index, { visible: false })}
       >
         <EyeOff size={12} />
       </button>
@@ -1174,6 +1326,7 @@ function HoverTip() {
   const hover = useStore((s) => s.hover)
   const m = useStore((s) => s.measurement)
   const busHover = useStore((s) => s.busHover)
+  const analogHover = useStore((s) => s.analogHover)
   const rate = useStore((s) => s.status.samplerate)
   if (!hover) return null
   if (busHover && hover.busId === busHover.busId) {
@@ -1194,6 +1347,18 @@ function HoverTip() {
             <span className="muted">Bits</span> {busHover.span.rawBits}
           </div>
         )}
+      </div>
+    )
+  }
+  if (analogHover && hover.analogChannel === analogHover.channel) {
+    return (
+      <div className="hover-tip" style={{ left: hover.x + 14, top: hover.y + 14 }}>
+        <div className="mono">
+          <b>{analogHover.value.toFixed(3)} {analogHover.unit}</b>
+        </div>
+        <div className="muted" style={{ fontSize: 10.5 }}>
+          {analogHover.name}
+        </div>
       </div>
     )
   }

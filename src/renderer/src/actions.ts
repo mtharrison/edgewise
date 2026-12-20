@@ -30,6 +30,8 @@ import {
   compatibleStackedDecoders,
   isSigrokConfig,
   isStackedConfig,
+  type AnalogChannel,
+  type AnalogChannelMeta,
   type BusTrack,
   type CaptureDiffReport,
   type CausalTrace,
@@ -398,6 +400,30 @@ export async function pollStatus() {
     for (const c of cur) byIdx[c.index] = c
     set({ channels: overlayChannels(s.channels, byIdx) })
   }
+  const nextAnalog = s.analogChannels ?? []
+  const curAnalog = get().analogChannels
+  const analogChanged =
+    nextAnalog.length !== curAnalog.length ||
+    nextAnalog.some(
+      (a: AnalogChannelMeta, i: number) =>
+        !curAnalog[i] ||
+        curAnalog[i].name !== a.name ||
+        curAnalog[i].samples !== a.samples ||
+        curAnalog[i].min !== a.min ||
+        curAnalog[i].max !== a.max
+    )
+  if (analogChanged) {
+    const ANALOG_PALETTE = ['#38bdf8', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#facc15']
+    const merged: AnalogChannel[] = nextAnalog.map((a, i) => {
+      const prevA = s.captureId === lastCaptureId ? curAnalog[i] : undefined
+      return {
+        ...a,
+        color: prevA?.color ?? ANALOG_PALETTE[i % ANALOG_PALETTE.length],
+        visible: prevA?.visible ?? true
+      }
+    })
+    set({ analogChannels: merged })
+  }
 
   const newCapture = s.captureId !== lastCaptureId
   const finished = lastState !== s.state && (s.state === 'done' || s.state === 'error')
@@ -544,10 +570,15 @@ export function updateChannel(index: number, patch: Partial<{ name: string; visi
   set({ channels: get().channels.map((c) => (c.index === index ? { ...c, ...patch } : c)) })
 }
 
+export function updateAnalogChannel(index: number, patch: Partial<Pick<AnalogChannel, 'color' | 'visible' | 'name'>>) {
+  set({ analogChannels: get().analogChannels.map((a) => (a.index === index ? { ...a, ...patch } : a)) })
+}
+
 export function showAllChannels() {
   set({
     channels: get().channels.map((c) => ({ ...c, visible: true })),
-    buses: get().buses.map((b) => ({ ...b, visible: true }))
+    buses: get().buses.map((b) => ({ ...b, visible: true })),
+    analogChannels: get().analogChannels.map((a) => ({ ...a, visible: true }))
   })
 }
 
@@ -612,7 +643,13 @@ export function reorderTrack(fromKey: string, toKey: string) {
     set({ channels: visual.reverse() })
     return
   }
-  const visibleKeys = layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses }).map(rowTrackKey)
+  const visibleKeys = layoutRows(channels, decoders, {
+    decoderPlacement,
+    reverseChannels,
+    trackOrder,
+    buses,
+    analogChannels: get().analogChannels
+  }).map(rowTrackKey)
   const a = visibleKeys.indexOf(fromKey)
   const b = visibleKeys.indexOf(toKey)
   if (a < 0 || b < 0) return

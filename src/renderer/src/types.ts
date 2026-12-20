@@ -45,6 +45,20 @@ export interface SigrokStatus {
 
 export type AcqState = 'idle' | 'starting' | 'waiting' | 'running' | 'done' | 'error'
 
+export interface AnalogChannelMeta {
+  index: number
+  name: string
+  unit: string
+  samples: number
+  min: number | null
+  max: number | null
+}
+
+export interface AnalogChannel extends AnalogChannelMeta {
+  color: string
+  visible: boolean
+}
+
 export interface Status {
   state: AcqState
   message: string
@@ -59,6 +73,8 @@ export interface Status {
   pretriggerKept: number | null
   /** Active non-destructive glitch filter min pulse width in samples (0 = off). */
   glitchFilter: number
+  /** Synchronized analog channels attached to the active capture. */
+  analogChannels?: AnalogChannelMeta[]
 }
 
 export interface Annotation {
