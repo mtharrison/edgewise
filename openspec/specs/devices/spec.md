@@ -6,7 +6,7 @@ Discovers the capture sources available to Edgewise and describes each one's cha
 ## Requirements
 
 ### Requirement: Device listing
-The system SHALL list every connected supported FX2 board, then every device found by the most recent sigrok scan, then a built-in demo device. Each entry SHALL report an id, display name, driver name, channel count, supported sample rates, default sample rate, and an optional human-readable note.
+The system SHALL list every connected supported native board (FX2, Saleae, Sipeed SLogic, and Raspberry Pi Pico serial boards), then every device found by the most recent sigrok scan, then a built-in demo device. Each entry SHALL report an id, display name, driver name, channel count, supported sample rates, default sample rate, and an optional human-readable note.
 
 #### Scenario: No hardware connected
 - **WHEN** devices are listed, no supported USB board is connected, and the sigrok scan found nothing or `sigrok-cli` is not installed
@@ -229,3 +229,26 @@ On Windows, Edgewise SHALL bundle a `libwdi`-based WinUSB provisioning helper (`
 #### Scenario: Non-analyzer USB device refused
 - **WHEN** driver installation is requested for a VID:PID not in Edgewise's supported analyzer list
 - **THEN** the helper refuses the request without modifying any driver
+
+### Requirement: Native Raspberry Pi Pico drivers
+The system SHALL natively detect and capture from Raspberry Pi Pico and Pico 2 logic analyzer boards running `sigrok-pico` or `gusmanb/logicanalyzer` (V6.0+) firmware over USB CDC serial without requiring `sigrok-cli` or Windows WinUSB driver installation. Candidate USB CDC serial ports SHALL be probed non-destructively, cached across periodic device refreshes, and never probed while actively capturing; unrelated USB serial adapters SHALL NOT be probed. Both drivers SHALL support selecting valid sample rates, fixed-duration and until-stopped captures, Edgewise software triggers, and clean cancellation. Unplugging a Pico board mid-capture SHALL report a clear disconnect error and preserve all samples received before disconnect.
+
+#### Scenario: sigrok-pico board auto-detected
+- **WHEN** a Raspberry Pi Pico running `sigrok-pico` firmware is connected over USB CDC serial and answers the identify probe with `SRPICO,A031D21,02`
+- **THEN** it is listed before sigrok and demo devices with driver `sigrok-pico`, 21 digital channels, sample rates from 5 kHz to 120 MHz, and `needs_winusb_driver` set to `false`
+
+#### Scenario: gusmanb Pico board auto-detected
+- **WHEN** a Raspberry Pi Pico or Pico 2 running `gusmanb/logicanalyzer` V6.0+ firmware is connected over USB CDC serial (`1209:3020` or Pico CDC) and answers the framed identify command with its version, `FREQ`, `BLASTFREQ`, `BUFFER`, and `CHANNELS` lines
+- **THEN** it is listed before sigrok and demo devices with driver `gusmanb`, its reported digital channel count, its supported sample rates, and `needs_winusb_driver` set to `false`
+
+#### Scenario: Capture and clean stop without sigrok-cli
+- **WHEN** a user starts a fixed-duration, until-stopped, or triggered capture on a native `sigrok-pico` or `gusmanb` Pico device without `sigrok-cli` installed
+- **THEN** samples are decoded into Edgewise's packed digital storage format, Edgewise triggers function as on other native devices, and stopping ends the capture cleanly while leaving the device ready for the next capture
+
+#### Scenario: Mid-capture disconnect preserves samples
+- **WHEN** a `sigrok-pico` or `gusmanb` Pico board is unplugged after streaming samples mid-capture
+- **THEN** the capture ends in state `error` with a clear disconnect message stating that captured data was kept, and all samples received before disconnect remain in the capture
+
+#### Scenario: Non-analyzer serial port ignored
+- **WHEN** a non-Pico USB serial adapter (such as FTDI or CP210x) or a RP2040 board not running `sigrok-pico` or `gusmanb` firmware is connected
+- **THEN** it does not appear in the device list
