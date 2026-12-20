@@ -23,7 +23,7 @@ const ENGINE_METHODS = new Set([
   'pinReference', 'loadReferenceFile', 'clearReference', 'referenceStatus', 'referenceRender', 'computeDiff',
   'suggestTimingContracts', 'evaluateTimingContracts',
   'suggestPipelines', 'tracePipeline',
-  'load', 'save', 'exportVcd'
+  'load', 'loadSession', 'save', 'exportVcd'
 ])
 
 const userFirmwareDir = join(app.getPath('userData'), 'firmware')

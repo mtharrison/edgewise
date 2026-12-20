@@ -7,7 +7,9 @@ import type {
   DecoderConfig,
   DeviceInfo,
   DiffAnchor,
+  EdgewiseSession,
   FilteredPage,
+  LoadedCapture,
   Measurement,
   PipelineSpec,
   PipelineTraceReport,
@@ -125,6 +127,8 @@ export const engine = {
   suggestPipelines: (channelNames: string[]): Promise<PipelineSpec[]> => call('suggestPipelines', channelNames),
   tracePipeline: (spec: PipelineSpec): Promise<PipelineTraceReport> => call('tracePipeline', spec),
   load: (path: string): Promise<string[]> => call('load', path),
-  save: (path: string, names: string[]): Promise<void> => call('save', path, names),
+  loadSession: (path: string): Promise<LoadedCapture> => call('loadSession', path),
+  save: (path: string, names: string[], session?: EdgewiseSession | null): Promise<void> =>
+    call('save', path, names, session ?? null),
   exportVcd: (path: string, names: string[]): Promise<void> => call('exportVcd', path, names)
 }

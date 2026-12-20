@@ -1,6 +1,16 @@
 import { bridge, engine } from './api'
 import { fmtTime } from './format'
 import { layoutRows, rowTrackKey } from './layout'
+import {
+  buildSessionFromState,
+  filterTimingContracts,
+  parseSessionDecoder,
+  remapPipelineSpecs,
+  remapSegmentRules,
+  restoreSessionBookmarks,
+  restoreSessionChannels,
+  restoreSessionMarkers
+} from './session'
 import { fitToDevice, overlayChannels, type Saved, type SavedDecoder } from './settings'
 import {
   BOOKMARK_COLORS,
@@ -28,6 +38,7 @@ import type {
   PipelineTraceReport,
   PulseTrigger,
   ReferenceSummary,
+  SegmentRuleMode,
   Status,
   TimingContractResult,
   TimingContractRule,
@@ -156,6 +167,7 @@ export function resetSettings() {
     decoderPlacement: 'below',
     reverseChannels: false,
     trackOrder: [],
+    segmentRules: [],
     table,
     contracts,
     pipeline,
@@ -247,6 +259,7 @@ let lastDecodeAt = 0
 let lastCaptureId = -1
 let lastState = ''
 let lastKeptCaptureId = -1
+let loadingFile = false
 
 /** Poll engine status; re-run decoders when the capture changes. */
 export async function pollStatus() {
@@ -256,7 +269,7 @@ export async function pollStatus() {
   if (changed) set({ status: s })
   // Follow the channel count of an actual capture, keeping the current channel settings
   // by index. Before anything is captured the channel list belongs to the device.
-  if (s.samples > 0 && s.channels !== get().channels.length) {
+  if (!loadingFile && s.samples > 0 && s.channels !== get().channels.length) {
     const cur = get().channels
     const byIdx = Array.from({ length: cur.length }, () => null as any)
     for (const c of cur) byIdx[c.index] = c
@@ -640,6 +653,7 @@ export async function updateDecoder(id: number, patch: Partial<DecoderConfig>) {
 export function removeDecoder(id: number) {
   engine.removeDecoder(id)
   const decoders = get().decoders.filter((d) => d.id !== id)
+  const segmentRules = get().segmentRules.filter((r) => r.decoderId !== id)
   const curTable = get().table
   const table = curTable.decoder === id ? { ...curTable, decoder: decoders[0]?.id ?? null, row: 0, focus: null } : curTable
   const curPipe = get().pipeline
@@ -653,9 +667,19 @@ export function removeDecoder(id: number) {
   set({
     decoders,
     trackOrder: nextTrackOrder,
+    segmentRules,
     table,
     ...(refsDeleted ? { pipeline: resetPipelineReportState(curPipe) } : {})
   })
+}
+
+export function setSegmentRule(decoderId: number, rule: SegmentRuleMode) {
+  const rest = get().segmentRules.filter((r) => r.decoderId !== decoderId)
+  set({ segmentRules: [...rest, { decoderId, rule }] })
+}
+
+export function clearSegmentRule(decoderId: number) {
+  set({ segmentRules: get().segmentRules.filter((r) => r.decoderId !== decoderId) })
 }
 
 export function toggleDecoderVisible(id: number) {
@@ -740,22 +764,106 @@ export async function autoDetectUartBaud(decoderId: number) {
 export async function openFile() {
   const path = await bridge.openDialog()
   if (!path) return
+  loadingFile = true
   try {
-    const names = await engine.load(path)
-    set({
-      channels: makeChannels(names.length, names),
-      follow: true,
-      markers: { a: null, b: null },
-      bookmarks: [],
-      autoDetect: null,
-      contracts: resetContractEvaluationState(get().contracts),
-      pipeline: resetPipelineReportState(get().pipeline)
-    })
+    const loaded = await engine.loadSession(path)
+    const { names, session } = loaded
+    if (session) {
+      pendingRestore = null
+      inFlightDiffKey = null
+      inFlightDiffPromise = null
+      inFlightDiffToken = null
+      inFlightContractsKey = null
+      inFlightContractsPromise = null
+      inFlightContractsToken = null
+      inFlightPipelineKey = null
+      inFlightPipelinePromise = null
+      inFlightPipelineToken = null
+
+      const prevDecoders = get().decoders
+      await Promise.all(prevDecoders.map((d) => engine.removeDecoder(d.id)))
+
+      const channels = restoreSessionChannels(names, session)
+      const decoderIdMap = new Map<number, number>()
+      const restoredDecoders: DecoderInst[] = []
+      for (const [idx, rawDec] of (session.decoders ?? []).entries()) {
+        const parsed = parseSessionDecoder(rawDec, names.length, idx)
+        if (!parsed) continue
+        let id: number | undefined
+        try {
+          id = await engine.addDecoder(parsed.config)
+          const rows = await engine.decoderRows(parsed.config)
+          decoderIdMap.set(parsed.id, id)
+          restoredDecoders.push({
+            id,
+            name: parsed.name || DECODER_NAMES[parsed.config.kind],
+            color: parsed.color,
+            config: parsed.config,
+            rows,
+            visible: parsed.visible
+          })
+        } catch {
+          if (id !== undefined) await engine.removeDecoder(id)
+        }
+      }
+
+      const markers = restoreSessionMarkers(session)
+      const bookmarks = restoreSessionBookmarks(session)
+      const segmentRules = remapSegmentRules(session.segmentRules, decoderIdMap)
+      const contractRules = filterTimingContracts(session.timingContracts?.rules, names.length)
+      const contractScope: ContractScope = session.timingContracts?.scope === 'markers' ? 'markers' : 'full'
+      const { specs: pipelineSpecs, activeSpecId } = remapPipelineSpecs(
+        session.pipelineSpecs?.specs,
+        session.pipelineSpecs?.activeSpecId,
+        decoderIdMap,
+        names.length
+      )
+      const initial = useStore.getInitialState()
+
+      set({
+        channels,
+        decoders: restoredDecoders,
+        follow: true,
+        markers,
+        bookmarks,
+        segmentRules,
+        measurement: null,
+        autoDetect: null,
+        table: { ...initial.table, decoder: restoredDecoders[0]?.id ?? null },
+        contracts: {
+          ...initial.contracts,
+          scope: contractScope,
+          rules: contractRules,
+          selectedContractId: contractRules[0]?.id ?? null
+        },
+        pipeline: {
+          ...initial.pipeline,
+          specs: pipelineSpecs,
+          activeSpecId
+        }
+      })
+
+      for (const d of restoredDecoders) engine.decode(d.id)
+    } else {
+      set({
+        channels: makeChannels(names.length, names),
+        follow: true,
+        markers: { a: null, b: null },
+        bookmarks: [],
+        segmentRules: [],
+        autoDetect: null,
+        contracts: resetContractEvaluationState(get().contracts),
+        pipeline: resetPipelineReportState(get().pipeline)
+      })
+    }
+    loadingFile = false
     await pollStatus()
     fit()
     toast(`Opened ${path.split(/[\\/]/).pop()}`)
   } catch (e) {
     toast(String((e as Error).message ?? e))
+  } finally {
+    loadingFile = false
   }
 }
 
@@ -765,7 +873,7 @@ export async function saveFile(kind: 'sr' | 'vcd') {
   if (!path) return
   const names = hardwareChannelNames()
   try {
-    await (kind === 'sr' ? engine.save(path, names) : engine.exportVcd(path, names))
+    await (kind === 'sr' ? engine.save(path, names, buildSessionFromState(get())) : engine.exportVcd(path, names))
     toast(`Saved ${path.split(/[\\/]/).pop()}`)
   } catch (e) {
     toast(String((e as Error).message ?? e))

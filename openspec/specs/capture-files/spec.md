@@ -4,22 +4,38 @@
 Moves captures in and out of Edgewise: opening and saving sigrok session (`.sr`) files for use with PulseView and sigrok tools, and exporting VCD for waveform viewers.
 ## Requirements
 ### Requirement: Open sigrok sessions
-The system SHALL open a `.sr` file and replace the current capture with its contents. It SHALL read the sample rate, channel count, sample width (unitsize) and channel names from the file's metadata, defaulting to 1 MHz, 8 channels, 1 byte and `D<n>` names when missing. It SHALL keep at most 16 channels. Opening SHALL stop any running capture and leave the state `done`. The channel labels SHALL take the file's channel names, and the view SHALL fit the whole capture.
+The system SHALL open a `.sr` file and replace the current capture with its contents. It SHALL read the sample rate, channel count, sample width (unitsize) and channel names from the file's metadata, defaulting to 1 MHz, 8 channels, 1 byte and `D<n>` names when missing. It SHALL keep at most 16 channels. Opening SHALL stop any running capture and leave the state `done`. When the `.sr` archive contains a supported versioned `edgewise.json` entry, opening SHALL automatically restore the saved workspace state (channel names, colors, order, visibility, active decoders and configs, markers, bookmarks, segment rules, timing contracts, pipeline specs, trigger sample, and glitch filter) with decoder ID references remapped cleanly. Opening a plain PulseView or `sigrok-cli` `.sr` archive without `edgewise.json` (or with an unreadable/unsupported `edgewise.json`) SHALL continue to succeed with zero errors, adopting the file's probe names and fitting the view.
 
 #### Scenario: Round trip
 - **WHEN** a 3,000,000-sample 24 MHz capture with named channels is saved as `.sr` and opened again
 - **THEN** the sample rate, sample count, sample values and channel names are identical
+
+#### Scenario: Full session round trip
+- **WHEN** a capture with customized channel colors, visibility, display order, active decoders, markers, bookmarks, segment rules, timing contracts, and pipeline specs is saved as `.sr` and opened again
+- **THEN** the complete workspace state is restored automatically and all decoders re-run on the capture
+
+#### Scenario: Plain sigrok session without edgewise.json
+- **WHEN** a `.sr` file created by PulseView or `sigrok-cli` without an `edgewise.json` entry is opened
+- **THEN** the capture opens with zero errors using the probe names from `metadata` and fits the view
 
 #### Scenario: Unreadable file
 - **WHEN** the user opens a file that is not a valid `.sr` archive
 - **THEN** a notification shows "Opening <path>: <reason>" and the current capture is unchanged
 
 ### Requirement: Save sigrok sessions
-The system SHALL save the current capture as a sigrok session, format version 2, with the sample rate, channel count, unitsize and current channel names, so that sigrok tools can open it. Saving SHALL be refused with "Nothing captured yet" when the capture is empty. On success, the UI SHALL show "Saved <filename>".
+The system SHALL save the current capture as a sigrok session, format version 2, with the standard `version`, `metadata`, and `logic-1-*` ZIP entries (sample rate, channel count, unitsize and current channel names) so that PulseView and `sigrok-cli` can open it cleanly. It SHALL also write a versioned `edgewise.json` entry inside the `.sr` ZIP containing channel names, colors, order, visibility, active decoders and configs, markers, bookmarks, segment rules, timing contracts, and pipeline specs. No secrets, local filesystem paths, or user API keys SHALL ever be written into `edgewise.json`. Saving SHALL be refused with "Nothing captured yet" when the capture is empty. On success, the UI SHALL show "Saved <filename>".
 
 #### Scenario: Save with renamed channels
 - **WHEN** the user renames D0 to "TX" and saves
-- **THEN** the file's first channel is named "TX"
+- **THEN** the file's first channel is named "TX" in both `metadata` and `edgewise.json`
+
+#### Scenario: PulseView and sigrok-cli compatibility
+- **WHEN** Edgewise saves a capture as `.sr`
+- **THEN** the ZIP archive contains standard `version` (`2`), `metadata`, and `logic-1-*` entries alongside `edgewise.json`
+
+#### Scenario: Secrets and local paths are never persisted
+- **WHEN** session metadata contains API key tokens, secret fields, or local filesystem paths
+- **THEN** none of those secrets or local paths are written into `edgewise.json`
 
 ### Requirement: Export VCD
 The system SHALL export the current capture as a Value Change Dump with a 1 ps timescale, one 1-bit wire per channel named after its label (spaces replaced by underscores), the initial value of every channel at time 0, one entry for each later sample where any channel changes (listing only the channels that changed), and a final timestamp at the end of the capture. Export SHALL be refused with "Nothing captured yet" when the capture is empty.

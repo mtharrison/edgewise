@@ -2,6 +2,7 @@
 
 use crate::capture::{Capture, Snapshot};
 use crate::decoders::{class, Annotation};
+use crate::session::{EdgewiseSession, EDGEWISE_SESSION_ENTRY, MAX_SESSION_JSON_BYTES};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -27,17 +28,45 @@ fn parse_rate(s: &str) -> Option<u64> {
 }
 
 pub fn save_sr(snap: &Snapshot, names: &[String], path: &Path) -> Result<(), String> {
+    let default_session = EdgewiseSession::from_names(snap.meta.channels, names, snap.meta.trigger);
+    save_sr_with_session(snap, names, Some(&default_session), path)
+}
+
+/// Save a sigrok v2 `.sr` ZIP archive, optionally embedding a sanitized, versioned
+/// `edgewise.json` workspace session entry while keeping standard `version`,
+/// `metadata`, and `logic-1-*` entries intact for PulseView and `sigrok-cli`.
+pub fn save_sr_with_session(
+    snap: &Snapshot,
+    names: &[String],
+    session: Option<&EdgewiseSession>,
+    path: &Path,
+) -> Result<(), String> {
     let e = |err: &dyn std::fmt::Display| format!("Saving {}: {err}", path.display());
     let file = std::fs::File::create(path).map_err(|x| e(&x))?;
     let mut zip = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let ch = snap.meta.channels;
+
+    let clean_session = session.map(|s| {
+        let mut copy = s.clone();
+        if copy.trigger_sample.is_none() {
+            copy.trigger_sample = snap.meta.trigger;
+        }
+        copy.sanitize(ch, names, Some(snap.len));
+        copy
+    });
+
     let mut meta = format!(
         "[global]\nsigrok version=0.5.2\n\n[device 1]\ncapturefile=logic-1\ntotal probes={ch}\nsamplerate={}\ntotal analog=0\n",
         rate_string(snap.meta.samplerate)
     );
     for i in 0..ch {
-        let name = names.get(i).cloned().unwrap_or_else(|| format!("D{i}"));
+        let name = clean_session
+            .as_ref()
+            .and_then(|s| s.channels.get(i))
+            .map(|c| c.name.clone())
+            .or_else(|| names.get(i).cloned())
+            .unwrap_or_else(|| format!("D{i}"));
         meta += &format!("probe{}={}\n", i + 1, name);
     }
     meta += &format!("unitsize={}\n", snap.meta.unitsize);
@@ -49,11 +78,24 @@ pub fn save_sr(snap: &Snapshot, names: &[String], path: &Path) -> Result<(), Str
         zip.start_file(format!("logic-1-{}", i + 1), opts).map_err(|x| e(&x))?;
         zip.write_all(data).map_err(|x| e(&x))?;
     }
+    if let Some(ref s) = clean_session {
+        let json = serde_json::to_vec_pretty(s).map_err(|x| e(&x))?;
+        zip.start_file(EDGEWISE_SESSION_ENTRY, opts).map_err(|x| e(&x))?;
+        zip.write_all(&json).map_err(|x| e(&x))?;
+    }
     zip.finish().map_err(|x| e(&x))?;
     Ok(())
 }
 
 pub fn load_sr(path: &Path) -> Result<(Capture, Vec<String>), String> {
+    let (cap, names, _) = load_sr_with_session(path)?;
+    Ok((cap, names))
+}
+
+/// Load a sigrok `.sr` archive along with its optional `edgewise.json` workspace
+/// session metadata. Plain PulseView / `sigrok-cli` files without `edgewise.json`
+/// return `None` for the session with zero errors.
+pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option<EdgewiseSession>), String> {
     let e = |err: &dyn std::fmt::Display| format!("Opening {}: {err}", path.display());
     let file = std::fs::File::open(path).map_err(|x| e(&x))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|x| e(&x))?;
@@ -77,7 +119,9 @@ pub fn load_sr(path: &Path) -> Result<(Capture, Vec<String>), String> {
     let rate = kv.get("samplerate").and_then(|v| parse_rate(v)).unwrap_or(1_000_000);
     let base = kv.get("capturefile").cloned().unwrap_or_else(|| "logic-1".into());
     let channels = probes.min(16);
-    let names = (1..=channels).map(|i| kv.get(&format!("probe{i}")).cloned().unwrap_or_else(|| format!("D{}", i - 1))).collect();
+    let names: Vec<String> = (1..=channels)
+        .map(|i| kv.get(&format!("probe{i}")).cloned().unwrap_or_else(|| format!("D{}", i - 1)))
+        .collect();
 
     let mut parts: Vec<(u32, String)> = zip
         .file_names()
@@ -105,7 +149,29 @@ pub fn load_sr(path: &Path) -> Result<(Capture, Vec<String>), String> {
             cap.append(&v);
         }
     }
-    Ok((cap, names))
+
+    let session = match zip.by_name(EDGEWISE_SESSION_ENTRY) {
+        Ok(entry) if entry.size() <= MAX_SESSION_JSON_BYTES => {
+            let mut raw = String::new();
+            let mut limited = entry.take(MAX_SESSION_JSON_BYTES + 1);
+            if limited.read_to_string(&mut raw).is_ok() && (raw.len() as u64) <= MAX_SESSION_JSON_BYTES {
+                EdgewiseSession::parse_json(&raw, channels, &names, cap.len())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    if let Some(ref s) = session {
+        if let Some(trig) = s.trigger_sample {
+            if trig < cap.len() {
+                cap.set_trigger(Some(trig));
+            }
+        }
+    }
+
+    Ok((cap, names, session))
 }
 
 fn parse_vcd_timescale_ps(tokens: &[String]) -> Option<f64> {
@@ -532,6 +598,280 @@ mod tests {
         assert_eq!(s.len, data.len() as u64);
         assert_eq!(s.get(2_999_999), data[2_999_999] as u16);
         assert_eq!(parse_rate("500 kHz"), Some(500_000));
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn sr_full_session_roundtrip_and_sigrok_zip_compat() {
+        use crate::contracts::{EdgeKind, TargetSearch, TimingContractRule};
+        use crate::pipeline::{MatchPolicy, PipelineSpec, PipelineStage, StageKind};
+        use crate::session::{
+            ContractScope, DelimiterPosition, SegmentRuleMode, SessionBookmark, SessionChannel,
+            SessionDecoder, SessionMarkers, SessionPipelines, SessionSegmentRule,
+            SessionTimingContracts, SESSION_SCHEMA_VERSION,
+        };
+
+        let cap = Capture::new(20_000_000, 4);
+        let data: Vec<u8> = (0..2048u32).map(|i| (i & 0x0F) as u8).collect();
+        cap.append(&data);
+        cap.set_trigger(Some(512));
+
+        let names = vec!["TX".into(), "SCL".into(), "SDA".into(), "CS#".into()];
+        let session = EdgewiseSession {
+            version: SESSION_SCHEMA_VERSION,
+            channels: vec![
+                SessionChannel { index: 0, name: "TX".into(), color: "#ff6b9a".into(), visible: true, trigger: Some("falling".into()) },
+                SessionChannel { index: 1, name: "SCL".into(), color: "#22d3ee".into(), visible: true, trigger: None },
+                SessionChannel { index: 2, name: "SDA".into(), color: "#51cf66".into(), visible: true, trigger: None },
+                SessionChannel { index: 3, name: "CS#".into(), color: "#ffd43b".into(), visible: false, trigger: Some("low".into()) },
+            ],
+            channel_order: vec![1, 2, 0, 3],
+            trigger_sample: Some(512),
+            glitch_filter: 3,
+            decoders: vec![
+                SessionDecoder {
+                    id: 10,
+                    name: "I²C Bus".into(),
+                    color: "#7c6cff".into(),
+                    visible: true,
+                    config: serde_json::json!({ "kind": "i2c", "scl": 1, "sda": 2, "format": "hex" }),
+                },
+                SessionDecoder {
+                    id: 11,
+                    name: "Debug UART".into(),
+                    color: "#22d3ee".into(),
+                    visible: false,
+                    config: serde_json::json!({ "kind": "uart", "channel": 0, "baud": 115200, "format": "ascii" }),
+                },
+            ],
+            markers: SessionMarkers { a: Some(100.0), b: Some(900.0) },
+            bookmarks: vec![
+                SessionBookmark { id: "bm-1".into(), sample: 256, label: "NACK burst".into(), color: "#a78bfa".into() },
+            ],
+            segment_rules: vec![
+                SessionSegmentRule {
+                    decoder_id: 10,
+                    rule: SegmentRuleMode::IdleGap { gap_us: 250.0 },
+                },
+                SessionSegmentRule {
+                    decoder_id: 11,
+                    rule: SegmentRuleMode::Delimiter { bytes: vec![0x0D, 0x0A], position: DelimiterPosition::End },
+                },
+            ],
+            timing_contracts: SessionTimingContracts {
+                scope: ContractScope::Markers,
+                rules: vec![TimingContractRule {
+                    id: "rule-setup".into(),
+                    name: "SDA setup".into(),
+                    source_ch: 2,
+                    source_edge: EdgeKind::Any,
+                    target_ch: 1,
+                    target_edge: EdgeKind::Rising,
+                    search: TargetSearch::Next,
+                    qualifier_ch: Some(3),
+                    qualifier_high: false,
+                    min_ns: Some(100.0),
+                    max_ns: None,
+                    timeout_ns: Some(5000.0),
+                }],
+            },
+            pipeline_specs: SessionPipelines {
+                active_spec_id: Some("pipe-1".into()),
+                specs: vec![PipelineSpec {
+                    id: "pipe-1".into(),
+                    name: "UART -> I²C".into(),
+                    match_policy: MatchPolicy::StrictFifo,
+                    start_sample: None,
+                    end_sample: None,
+                    stages: vec![
+                        PipelineStage {
+                            id: "s0".into(),
+                            label: "UART Cmd".into(),
+                            kind: StageKind::Decoder {
+                                decoder_id: 11,
+                                row: Some(0),
+                                class_filter: None,
+                                text_contains: Some("READ".into()),
+                                group_gap_us: Some(200.0),
+                            },
+                            min_delay_us: 0.0,
+                            max_delay_us: 0.0,
+                        },
+                        PipelineStage {
+                            id: "s1".into(),
+                            label: "I²C Reply".into(),
+                            kind: StageKind::Decoder {
+                                decoder_id: 10,
+                                row: Some(0),
+                                class_filter: None,
+                                text_contains: None,
+                                group_gap_us: Some(200.0),
+                            },
+                            min_delay_us: 10.0,
+                            max_delay_us: 5000.0,
+                        },
+                    ],
+                }],
+            },
+        };
+
+        let path = std::env::temp_dir().join("edgewise-session-roundtrip.sr");
+        save_sr_with_session(&cap.snapshot(), &names, Some(&session), &path).unwrap();
+
+        // Verify standard sigrok v2 ZIP structure for PulseView / sigrok-cli compatibility.
+        {
+            let file = std::fs::File::open(&path).unwrap();
+            let mut zip = zip::ZipArchive::new(file).unwrap();
+            let entry_names: Vec<String> = zip.file_names().map(String::from).collect();
+            assert_eq!(entry_names[0], "version");
+            assert_eq!(entry_names[1], "metadata");
+            assert!(entry_names.iter().any(|n| n == "logic-1-1"));
+            assert!(entry_names.iter().any(|n| n == EDGEWISE_SESSION_ENTRY));
+
+            let mut ver = String::new();
+            zip.by_name("version").unwrap().read_to_string(&mut ver).unwrap();
+            assert_eq!(ver, "2");
+
+            let mut meta = String::new();
+            zip.by_name("metadata").unwrap().read_to_string(&mut meta).unwrap();
+            assert!(meta.contains("[global]\nsigrok version=0.5.2"));
+            assert!(meta.contains("[device 1]\ncapturefile=logic-1\ntotal probes=4\nsamplerate=20 MHz\ntotal analog=0"));
+            assert!(meta.contains("probe1=TX\nprobe2=SCL\nprobe3=SDA\nprobe4=CS#\nunitsize=1"));
+
+            let mut raw_chunk = Vec::new();
+            zip.by_name("logic-1-1").unwrap().read_to_end(&mut raw_chunk).unwrap();
+            assert_eq!(raw_chunk, data);
+        }
+
+        // Verify roundtrip via load_sr_with_session.
+        let (loaded_cap, loaded_names, loaded_session) = load_sr_with_session(&path).unwrap();
+        let snap = loaded_cap.snapshot();
+        assert_eq!(loaded_names, names);
+        assert_eq!(snap.meta.samplerate, 20_000_000);
+        assert_eq!(snap.meta.trigger, Some(512));
+        assert_eq!(snap.len, 2048);
+
+        let rs = loaded_session.expect("edgewise.json should be restored");
+        assert_eq!(rs.version, SESSION_SCHEMA_VERSION);
+        assert_eq!(rs.channel_order, vec![1, 2, 0, 3]);
+        assert_eq!(rs.channels[3].visible, false);
+        assert_eq!(rs.channels[0].color, "#ff6b9a");
+        assert_eq!(rs.channels[0].trigger.as_deref(), Some("falling"));
+        assert_eq!(rs.glitch_filter, 3);
+        assert_eq!(rs.decoders.len(), 2);
+        assert_eq!(rs.decoders[0].name, "I²C Bus");
+        assert_eq!(rs.decoders[1].visible, false);
+        assert_eq!(rs.markers.a, Some(100.0));
+        assert_eq!(rs.markers.b, Some(900.0));
+        assert_eq!(rs.bookmarks.len(), 1);
+        assert_eq!(rs.bookmarks[0].label, "NACK burst");
+        assert_eq!(rs.segment_rules.len(), 2);
+        assert_eq!(rs.timing_contracts.scope, ContractScope::Markers);
+        assert_eq!(rs.timing_contracts.rules.len(), 1);
+        assert_eq!(rs.timing_contracts.rules[0].name, "SDA setup");
+        assert_eq!(rs.pipeline_specs.active_spec_id.as_deref(), Some("pipe-1"));
+        assert_eq!(rs.pipeline_specs.specs.len(), 1);
+        assert_eq!(rs.pipeline_specs.specs[0].stages.len(), 2);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sr_plain_pulseview_without_edgewise_json_loads_cleanly() {
+        let cap = Capture::new(1_000_000, 4);
+        cap.append(&[0x01, 0x02, 0x04, 0x08]);
+        let path = std::env::temp_dir().join("edgewise-plain-sigrok.sr");
+        let names = vec!["D0".into(), "D1".into(), "D2".into(), "D3".into()];
+        save_sr_with_session(&cap.snapshot(), &names, None, &path).unwrap();
+
+        {
+            let file = std::fs::File::open(&path).unwrap();
+            let mut zip = zip::ZipArchive::new(file).unwrap();
+            assert!(zip.by_name(EDGEWISE_SESSION_ENTRY).is_err());
+        }
+
+        let (loaded, loaded_names, session) = load_sr_with_session(&path).unwrap();
+        assert_eq!(loaded_names, names);
+        assert_eq!(loaded.len(), 4);
+        assert!(session.is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sr_corrupt_or_future_edgewise_json_falls_back_cleanly() {
+        let cap = Capture::new(1_000_000, 2);
+        cap.append(&[0x01, 0x02, 0x03]);
+        let path = std::env::temp_dir().join("edgewise-future-session.sr");
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("version", opts).unwrap();
+            zip.write_all(b"2").unwrap();
+            zip.start_file("metadata", opts).unwrap();
+            zip.write_all(b"[global]\nsigrok version=0.5.2\n\n[device 1]\ncapturefile=logic-1\ntotal probes=2\nsamplerate=1 MHz\ntotal analog=0\nprobe1=A\nprobe2=B\nunitsize=1\n").unwrap();
+            zip.start_file("logic-1-1", opts).unwrap();
+            zip.write_all(&[0x01, 0x02, 0x03]).unwrap();
+            zip.start_file(EDGEWISE_SESSION_ENTRY, opts).unwrap();
+            zip.write_all(br#"{"version": 999, "channels": []}"#).unwrap();
+            zip.finish().unwrap();
+        }
+        let (loaded, names, session) = load_sr_with_session(&path).unwrap();
+        assert_eq!(names, vec!["A", "B"]);
+        assert_eq!(loaded.len(), 3);
+        assert!(session.is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sr_never_writes_secrets_or_local_paths_into_edgewise_json() {
+        use crate::session::{SessionBookmark, SessionChannel, SessionDecoder, SESSION_SCHEMA_VERSION};
+
+        let cap = Capture::new(1_000_000, 2);
+        cap.append(&[0x01, 0x00, 0x01, 0x00]);
+        let path = std::env::temp_dir().join("edgewise-no-secrets.sr");
+        let names = vec!["/Users/matt/secret.sr".into(), "D1".into()];
+        let session = EdgewiseSession {
+            version: SESSION_SCHEMA_VERSION,
+            channels: vec![
+                SessionChannel { index: 0, name: "/Users/matt/secret.sr".into(), color: "#ff6b9a".into(), visible: true, trigger: None },
+                SessionChannel { index: 1, name: "sk-proj-secretapikey1234567890".into(), color: "#ff9f43".into(), visible: true, trigger: None },
+            ],
+            decoders: vec![SessionDecoder {
+                id: 1,
+                name: "UART".into(),
+                color: "#7c6cff".into(),
+                visible: true,
+                config: serde_json::json!({
+                    "kind": "uart",
+                    "channel": 0,
+                    "baud": 115200,
+                    "apiKey": "AIzaSySecretKeyValue1234567890123",
+                    "filePath": "C:\\Users\\matt\\key.pem"
+                }),
+            }],
+            bookmarks: vec![SessionBookmark {
+                id: "bm-1".into(),
+                sample: 2,
+                label: "ghp_1234567890abcdefghijklmnop".into(),
+                color: "#a78bfa".into(),
+            }],
+            ..EdgewiseSession::default()
+        };
+        save_sr_with_session(&cap.snapshot(), &names, Some(&session), &path).unwrap();
+
+        let file = std::fs::File::open(&path).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let mut raw_json = String::new();
+        zip.by_name(EDGEWISE_SESSION_ENTRY).unwrap().read_to_string(&mut raw_json).unwrap();
+        let mut raw_meta = String::new();
+        zip.by_name("metadata").unwrap().read_to_string(&mut raw_meta).unwrap();
+
+        for forbidden in ["/Users/matt", "sk-proj-", "AIzaSy", "C:\\\\Users", "apiKey", "filePath", "ghp_"] {
+            assert!(!raw_json.contains(forbidden), "edgewise.json leaked {forbidden}: {raw_json}");
+            assert!(!raw_meta.contains(forbidden), "metadata leaked {forbidden}: {raw_meta}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::diff::{
     self, CaptureDiffReport, DiffAnchor, ReferenceCapture, ReferenceDecoder, ReferenceSummary,
 };
 use crate::pipeline::{self, PipelineSpec, PipelineTraceReport};
+use crate::session::EdgewiseSession;
 use crate::trigger::{pretrigger_samples, Feeder, PulseTrigger, TriggerTerm};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,13 @@ pub struct Status {
     pub pretrigger_kept: Option<f64>,
     /// Active non-destructive glitch filter minimum pulse width in samples (0 = off).
     pub glitch_filter: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedCapture {
+    pub names: Vec<String>,
+    pub session: Option<EdgewiseSession>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -345,22 +353,34 @@ impl Engine {
     }
 
     pub fn load(&self, path: &std::path::Path) -> Result<Vec<String>, String> {
+        self.load_with_session(path).map(|r| r.names)
+    }
+
+    pub fn load_with_session(&self, path: &std::path::Path) -> Result<LoadedCapture, String> {
         self.stop();
         let is_vcd = path
             .extension()
             .and_then(|e| e.to_str())
             .map_or(false, |e| e.eq_ignore_ascii_case("vcd"));
-        let (cap, names) = if is_vcd {
-            crate::formats::load_vcd(path)?
+        let (cap, names, session) = if is_vcd {
+            let (cap, names) = crate::formats::load_vcd(path)?;
+            (cap, names, None)
         } else {
-            crate::formats::load_sr(path)?
+            crate::formats::load_sr_with_session(path)?
         };
         self.replace_capture(Arc::new(cap));
-        let mut st = self.status.lock();
-        st.state = AcqState::Done;
-        st.message.clear();
-        st.pretrigger_kept = None;
-        Ok(names)
+        {
+            let mut st = self.status.lock();
+            st.state = AcqState::Done;
+            st.message.clear();
+            st.pretrigger_kept = None;
+        }
+        if let Some(ref s) = session {
+            if s.glitch_filter > 1 {
+                self.set_glitch_filter(s.glitch_filter);
+            }
+        }
+        Ok(LoadedCapture { names, session })
     }
 
     // ---- signal intelligence, stats & exports ----
@@ -1004,5 +1024,37 @@ esac"#,
         let st = e.status();
         assert_eq!(st.state, AcqState::Done, "{}", st.message);
         assert!(st.samples > 0);
+    }
+
+    #[test]
+    fn load_with_session_restores_trigger_and_glitch_filter() {
+        let e = Engine::new();
+        let cap = Capture::new(10_000_000, 4);
+        // Pattern with a 1-sample glitch at sample 10 and wide pulse from 50..80.
+        let mut data = vec![0u8; 200];
+        data[10] = 0b0001;
+        data[50..80].fill(0b0001);
+        cap.append(&data);
+        cap.set_trigger(Some(50));
+
+        let names = vec!["TX".into(), "RX".into(), "SCL".into(), "SDA".into()];
+        let mut session = EdgewiseSession::from_names(4, &names, Some(50));
+        session.glitch_filter = 3;
+
+        let path = std::env::temp_dir().join("edgewise-engine-session-test.sr");
+        crate::formats::save_sr_with_session(&cap.snapshot(), &names, Some(&session), &path).unwrap();
+
+        let loaded = e.load_with_session(&path).unwrap();
+        assert_eq!(loaded.names, names);
+        assert!(loaded.session.is_some());
+        let st = e.status();
+        assert_eq!(st.state, AcqState::Done);
+        assert_eq!(st.trigger, Some(50));
+        assert_eq!(st.glitch_filter, 3);
+        // Glitch at sample 10 suppressed by restored glitch filter, wide pulse preserved.
+        assert_eq!(e.snapshot().get(10) & 1, 0);
+        assert_eq!(e.snapshot().get(60) & 1, 1);
+
+        let _ = std::fs::remove_file(&path);
     }
 }

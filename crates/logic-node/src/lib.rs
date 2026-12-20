@@ -6,6 +6,7 @@ use logic_core::decoders::DecoderConfig;
 use logic_core::diff::{CaptureDiffReport, DiffAnchor, ReferenceSummary};
 use logic_core::engine;
 use logic_core::pipeline::{PipelineSpec, PipelineTraceReport};
+use logic_core::session::EdgewiseSession;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use serde_json::{json, Value};
@@ -388,8 +389,20 @@ impl Engine {
     }
 
     #[napi]
-    pub fn save(&self, path: String, names: Vec<String>) -> Result<()> {
-        logic_core::formats::save_sr(&self.inner.snapshot(), &names, Path::new(&path)).map_err(err)
+    pub fn load_session(&self, path: String) -> Result<Value> {
+        to_json(self.inner.load_with_session(Path::new(&path)).map_err(err)?)
+    }
+
+    #[napi]
+    pub fn save(&self, path: String, names: Vec<String>, session: Option<Value>) -> Result<()> {
+        let snap = self.inner.snapshot();
+        match session {
+            Some(v) if !v.is_null() => {
+                let parsed: EdgewiseSession = from_json(v)?;
+                logic_core::formats::save_sr_with_session(&snap, &names, Some(&parsed), Path::new(&path)).map_err(err)
+            }
+            _ => logic_core::formats::save_sr(&snap, &names, Path::new(&path)).map_err(err),
+        }
     }
 
     #[napi]
