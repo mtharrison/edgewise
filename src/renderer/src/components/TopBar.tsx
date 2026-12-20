@@ -39,6 +39,24 @@ import type { PulseTrigger } from '../types'
 const COND_LABEL = { rising: '↑ Rising', falling: '↓ Falling', edge: '↕ Any edge', high: '▔ High', low: '▁ Low' }
 const MOD = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
 
+const THRESHOLD_PRESET_LABELS: Record<string, string> = {
+  '0.6': '0.6 V (1.2V)',
+  '0.9': '0.9 V (1.8V)',
+  '1.2': '1.2 V (2.5V)',
+  '1.5': '1.5 V (3.3V)',
+  '2.5': '2.5 V (5V)'
+}
+
+function thresholdOptions(min: number, max: number, step: number): number[] {
+  const s = step > 0 ? step : 0.1
+  const count = Math.round((max - min) / s)
+  const out: number[] = []
+  for (let i = 0; i <= count; i++) {
+    out.push(Math.round((min + i * s) * 10) / 10)
+  }
+  return out
+}
+
 export function TopBar() {
   const devices = useStore((s) => s.devices)
   const deviceId = useStore((s) => s.deviceId)
@@ -46,6 +64,7 @@ export function TopBar() {
   const scanning = useStore((s) => s.scanning)
   const samplerate = useStore((s) => s.samplerate)
   const duration = useStore((s) => s.duration)
+  const voltageThreshold = useStore((s) => s.voltageThreshold)
   const status = useStore((s) => s.status)
   const dev = devices.find((d) => d.id === deviceId)
   const busy = isBusy(status)
@@ -102,6 +121,27 @@ export function TopBar() {
             ))}
           </select>
         </label>
+
+        {dev?.voltageThreshold && (
+          <label className="field">
+            <span className="field-label">Threshold</span>
+            <select
+              data-testid="threshold-select"
+              value={voltageThreshold.toFixed(1)}
+              onChange={(e) => set({ voltageThreshold: Number(e.target.value) })}
+              disabled={busy}
+            >
+              {thresholdOptions(dev.voltageThreshold.min, dev.voltageThreshold.max, dev.voltageThreshold.step).map((v) => {
+                const key = v.toFixed(1)
+                return (
+                  <option key={key} value={key}>
+                    {THRESHOLD_PRESET_LABELS[key] ?? `${key} V`}
+                  </option>
+                )
+              })}
+            </select>
+          </label>
+        )}
 
         <TriggerChip />
         <GlitchFilterChip busy={busy} />

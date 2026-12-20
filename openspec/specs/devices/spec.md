@@ -119,6 +119,20 @@ The system SHALL look for a `sigrok-cli` executable in this order: the directori
 - **WHEN** no `sigrok-cli` can be found or run
 - **THEN** the device list is unchanged and the reported status says it was not found and gives the download page
 
+### Requirement: Native Sipeed SLogic analyzers
+Edgewise SHALL natively detect connected Sipeed SLogic Combo 8 (`359f:3000` and legacy `359f:0300`, 8ch up to 160 MHz) and SLogic16U3 (`359f:3031`, 16ch up to 800 MHz on USB 3.0) boards via `nusb` without requiring `sigrok-cli`. Captures SHALL configure the appropriate channel tier, stream bulk IN transfers cleanly with sample unpacking, and stop cleanly.
+
+#### Scenario: SLogic16U3 on USB 3.0 vs USB 2.0
+- **WHEN** a Sipeed SLogic16U3 is connected on USB 3.0 vs USB 2.0
+- **THEN** USB 3.0 advertises rates up to 800 MHz (default 100 MHz), while USB 2.0 caps rates to the 320 Mbit/s link budget (up to 80 MHz, default 20 MHz)
+
+### Requirement: Programmable logic voltage threshold
+When a connected device advertises a programmable input voltage threshold range (such as SLogic16U3's 0.0–6.0 V in 0.1 V steps), the TopBar SHALL display a Threshold selector, persist the selected voltage across launches, and pass it to the device driver when starting captures.
+
+#### Scenario: Threshold persisted across launches
+- **WHEN** a user selects 1.8 V on a SLogic16U3 and restarts Edgewise
+- **THEN** the Threshold selector restores 1.8 V and configures the SLogic16U3 threshold DAC accordingly on the next capture
+
 ### Requirement: Sigrok scan
 The system SHALL scan through `sigrok-cli` only for the sigrok drivers on an allow-list of logic-analyzer drivers that the found `sigrok-cli` also reports. The allow-list SHALL contain `fx2lafw`, so an FX2 board is offered both through its native driver and through `sigrok-cli`, and the user can choose either. The allow-list SHALL NOT contain sigrok's `demo` driver. A comma-separated list of driver names in the `EDGEWISE_SIGROK_DRIVERS` environment variable SHALL be added to the allow-list. The scan SHALL run at launch and when the user asks for a rescan, and never as part of the regular device refresh. Its result SHALL be kept and reused by every device listing until the next scan. A driver whose scan takes longer than 10 seconds SHALL be treated as having found nothing, and the rest of the scan SHALL still complete.
 

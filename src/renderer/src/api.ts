@@ -70,6 +70,7 @@ export const engine = {
     pulseTrigger?: PulseTrigger | null
     pretrigger: number
     pretriggerTime: number
+    voltageThreshold?: number
   }): Promise<void> => call('start', opts),
   stop: (): Promise<void> => call('stop'),
   /** Discards the capture and goes back to idle; ignored while capturing. */

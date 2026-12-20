@@ -38,6 +38,9 @@ pub struct StartOptions {
     /// Seconds kept before the trigger when `sample_limit` is 0.
     #[serde(default = "default_pre")]
     pub pretrigger_time: f64,
+    /// Optional input logic threshold in volts (for hardware with programmable DACs such as SLogic16U3).
+    #[serde(default)]
+    pub voltage_threshold: Option<f64>,
 }
 
 fn default_pre() -> f64 {
@@ -272,6 +275,9 @@ impl Engine {
         self.stop();
         let fw = self.fw_dirs.lock().clone();
         let mut driver = devices::open(&opts.device_id, &fw, &self.sigrok_devices.lock())?;
+        if let Some(v) = opts.voltage_threshold {
+            driver.set_voltage_threshold(v);
+        }
         let channels = driver.channels();
         let cap = Arc::new(Capture::new(opts.samplerate, channels));
         self.replace_capture(cap.clone());
@@ -955,6 +961,7 @@ mod tests {
             pulse_trigger: None,
             pretrigger: 0.5,
             pretrigger_time: 0.01,
+            voltage_threshold: None,
         };
         e.start(opts).unwrap();
         let t0 = Instant::now();
@@ -975,6 +982,7 @@ mod tests {
             pulse_trigger: None,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
+            voltage_threshold: None,
         }
     }
 
@@ -1127,6 +1135,7 @@ esac"#,
             pulse_trigger: None,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
+            voltage_threshold: None,
         };
         e.start(opts).unwrap();
         let st = wait_done(&e, Duration::from_secs(15));
@@ -1145,6 +1154,7 @@ esac"#,
             pulse_trigger: None,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
+            voltage_threshold: None,
         };
         e.start(opts).unwrap();
         let st = wait_done(&e, Duration::from_secs(15));
@@ -1168,6 +1178,7 @@ esac"#,
             pulse_trigger: None,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
+            voltage_threshold: None,
         };
         e.start(opts).unwrap();
         std::thread::sleep(Duration::from_millis(1500));

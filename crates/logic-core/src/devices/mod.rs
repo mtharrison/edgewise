@@ -4,10 +4,21 @@ pub mod demo;
 pub mod fx2lafw;
 pub mod saleae;
 pub mod sigrok;
+pub mod slogic;
 
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+
+/// Adjustable input logic threshold specification (e.g., Sipeed SLogic16U3 0.0–6.0 V).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoltageThresholdSpec {
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub default: f64,
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,10 +36,14 @@ pub struct DeviceInfo {
     /// On Windows, true when a supported USB analyzer is not bound to WinUSB
     /// and needs driver provisioning before Edgewise can open it.
     pub needs_winusb_driver: bool,
+    /// Software-adjustable input voltage threshold range, when supported by hardware.
+    pub voltage_threshold: Option<VoltageThresholdSpec>,
 }
 
 pub trait Driver: Send {
     fn channels(&self) -> usize;
+    /// Optional input voltage threshold in volts (no-op for fixed-threshold hardware).
+    fn set_voltage_threshold(&mut self, _volts: f64) {}
     /// Stream samples into `sink` until it returns false or `stop` is set.
     fn acquire(
         &mut self,
@@ -126,10 +141,11 @@ pub(crate) fn missing_winusb_message(name: &str) -> String {
     )
 }
 
-/// Native USB boards (FX2, Saleae), then devices from the last sigrok scan, then Demo.
+/// Native USB boards (FX2, Saleae, Sipeed SLogic), then devices from the last sigrok scan, then Demo.
 pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceInfo> {
     let mut v = fx2lafw::scan(fw_dirs);
     v.extend(saleae::scan(fw_dirs));
+    v.extend(slogic::scan());
     v.extend(sigrok.iter().map(|d| d.info.clone()));
     v.push(demo::info());
     v
@@ -144,6 +160,9 @@ pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> R
     }
     if id.starts_with("saleae:") {
         return Ok(Box::new(saleae::Saleae::new(id, fw_dirs.to_vec())?));
+    }
+    if id.starts_with("slogic:") {
+        return Ok(Box::new(slogic::SLogic::new(id)?));
     }
     if id.starts_with("sigrok:") {
         let dev = sigrok.iter().find(|d| d.info.id == id).ok_or_else(|| format!("Device {id} not found; rescan devices"))?;
