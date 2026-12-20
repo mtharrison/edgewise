@@ -445,3 +445,67 @@ export interface PipelineTraceReport {
   truncated: boolean
   warning: string | null
 }
+
+// ---- Session State (.sr edgewise.json) ----
+
+export type DelimiterPosition = 'start' | 'end'
+
+export type SegmentRuleMode =
+  | { mode: 'auto' }
+  | { mode: 'idleGap'; gapUs: number }
+  | { mode: 'delimiter'; bytes: number[]; position: DelimiterPosition }
+
+export interface SegmentRule {
+  decoderId: number
+  rule: SegmentRuleMode
+}
+
+export interface SessionChannel {
+  index: number
+  name: string
+  color: string
+  visible: boolean
+  trigger: TriggerCondition | null
+}
+
+export interface SessionDecoder {
+  id: number
+  name: string
+  color: string
+  visible: boolean
+  config: DecoderConfig
+}
+
+export interface SessionMarkers {
+  a: number | null
+  b: number | null
+}
+
+export interface SessionTimingContracts {
+  scope: 'full' | 'markers'
+  rules: TimingContractRule[]
+}
+
+export interface SessionPipelines {
+  activeSpecId: string | null
+  specs: PipelineSpec[]
+}
+
+export interface EdgewiseSession {
+  version: number
+  channels: SessionChannel[]
+  channelOrder: number[]
+  triggerSample?: number | null
+  glitchFilter: number
+  decoders: SessionDecoder[]
+  markers: SessionMarkers
+  bookmarks: Bookmark[]
+  segmentRules: SegmentRule[]
+  timingContracts: SessionTimingContracts
+  pipelineSpecs: SessionPipelines
+}
+
+export interface LoadedCapture {
+  names: string[]
+  session: EdgewiseSession | null
+}

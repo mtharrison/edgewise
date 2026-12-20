@@ -16,6 +16,7 @@ vi.mock('../api', () => ({
     clear: vi.fn(),
     start: vi.fn(),
     load: vi.fn(),
+    loadSession: vi.fn(),
     listDevices: vi.fn(),
     rescanDevices: vi.fn(),
     status: vi.fn(),
@@ -226,6 +227,7 @@ beforeEach(() => {
   vi.mocked(engine.clear).mockReset()
   vi.mocked(engine.start).mockReset()
   vi.mocked(engine.load).mockReset()
+  vi.mocked(engine.loadSession).mockReset()
   vi.mocked(engine.status).mockReset()
   vi.mocked(engine.removeDecoder).mockReset()
 })
@@ -407,7 +409,7 @@ describe('Bus Pipeline Tracer actions & store', () => {
       pipeline: { ...useStore.getState().pipeline, report: makeReport(), reportKey: 'k' }
     })
     vi.mocked(bridge.openDialog).mockResolvedValueOnce('/tmp/test.sr')
-    vi.mocked(engine.load).mockResolvedValueOnce(['D0', 'D1'])
+    vi.mocked(engine.loadSession).mockResolvedValueOnce({ names: ['D0', 'D1'], session: null })
     vi.mocked(engine.status).mockResolvedValueOnce(makeStatus({ state: 'done', samples: 500, channels: 2 }))
     await openFile()
     expect(useStore.getState().pipeline.specs).toHaveLength(1)

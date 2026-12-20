@@ -14,6 +14,7 @@ import type {
   PipelineTraceReport,
   PulseTrigger,
   ReferenceSummary,
+  SegmentRule,
   Status,
   TimingContractResult,
   TimingContractRule
@@ -141,6 +142,7 @@ export interface State {
   follow: boolean
   markers: { a: number | null; b: number | null }
   bookmarks: Bookmark[]
+  segmentRules: SegmentRule[]
   hover: Hover | null
   measurement: Measurement | null
   inspectorTab: InspectorTab
@@ -187,6 +189,7 @@ export const useStore = create<State>(() => ({
   follow: true,
   markers: { a: null, b: null },
   bookmarks: [],
+  segmentRules: [],
   hover: null,
   measurement: null,
   inspectorTab: 'timing',
