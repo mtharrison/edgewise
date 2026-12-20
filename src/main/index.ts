@@ -1,10 +1,17 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'electron'
 import { createRequire } from 'module'
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { resolveWinusbHelperPath, runElevatedWinusbInstall, type WinUsbInstallResult } from './winusb'
 import { SigrokHost, type SigrokDecoderConfig, type SigrokDecoderInfo } from './sigrok-host'
+import {
+  runCustomDecoder,
+  runUserScript,
+  type CustomDecoderRunRequest,
+  type ScriptExportArtifact,
+  type ScriptRunRequest
+} from './custom-plugins'
 
 // Dev hook: expose the DevTools protocol for automated UI checks.
 if (process.env.EDGEWISE_CDP_PORT) app.commandLine.appendSwitch('remote-debugging-port', process.env.EDGEWISE_CDP_PORT)
@@ -278,6 +285,44 @@ app.whenReady().then(() => {
   ipcMain.handle('sigrok:removeDecoder', (_e, id: number) => sigrokHost.removeEngineInstance(engine, id))
   ipcMain.handle('sigrok:decode', (_e, id: number) => sigrokHost.decodeEngineInstance(engine, id))
   ipcMain.handle('sigrok:cancel', (_e, id: number) => sigrokHost.cancelEngineInstance(engine, id))
+  ipcMain.handle('plugins:chooseDecoderFile', async () => {
+    if (!win) return null
+    const pick = await dialog.showOpenDialog(win, {
+      title: 'Open custom protocol decoder (.js)',
+      filters: [{ name: 'JavaScript decoder', extensions: ['js', 'mjs'] }],
+      properties: ['openFile']
+    })
+    if (pick.canceled || !pick.filePaths[0]) return null
+    const filePath = pick.filePaths[0]
+    return { path: filePath, source: readFileSync(filePath, 'utf8') }
+  })
+  ipcMain.handle('plugins:readFile', (_e, filePath: string) => {
+    if (typeof filePath !== 'string' || !filePath) throw new Error('Invalid file path')
+    return readFileSync(filePath, 'utf8')
+  })
+  ipcMain.handle('plugins:runDecoder', (_e, req: CustomDecoderRunRequest) => runCustomDecoder(engine, req))
+  ipcMain.handle('plugins:runScript', (_e, req: ScriptRunRequest) => runUserScript(engine, req))
+  ipcMain.handle('plugins:saveExport', async (_e, artifact: ScriptExportArtifact) => {
+    if (!win) return null
+    const r = await dialog.showSaveDialog(win, {
+      defaultPath: artifact.filename || 'export.txt'
+    })
+    if (r.canceled || !r.filePath) return null
+    if (artifact.encoding === 'base64') {
+      writeFileSync(r.filePath, Buffer.from(artifact.content, 'base64'))
+    } else {
+      writeFileSync(r.filePath, artifact.content, 'utf8')
+    }
+    return r.filePath
+  })
+  ipcMain.handle('plugins:loadSynthesizedVcd', (_e, vcdText: string) => {
+    if (typeof vcdText !== 'string' || !vcdText.includes('$timescale') || !vcdText.includes('$enddefinitions')) {
+      throw new Error('Invalid VCD capture text')
+    }
+    const tmpPath = join(app.getPath('temp'), `edgewise-synth-${Date.now()}.vcd`)
+    writeFileSync(tmpPath, vcdText, 'utf8')
+    return engine.load(tmpPath)
+  })
   ipcMain.handle('clear:confirm', async () => {
     const r = await dialog.showMessageBox(win!, {
       type: 'question',

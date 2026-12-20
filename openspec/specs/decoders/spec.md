@@ -118,3 +118,10 @@ The Decoded data panel SHALL offer a first-class Packets / Segments mode powered
 #### Scenario: Re-segment with idle gap and hex delimiter rules
 - **WHEN** the user switches a decoder's split rule from Auto to Idle gap or Delimiter (Start or End hex sequence)
 - **THEN** the engine deterministically re-segments the decoded stream and updates the packet list and `Segment N of M` count immediately
+
+### Requirement: Live-reload custom protocol decoders and scripts runner
+The system SHALL expose a documented, versioned JavaScript plugin API (v1) executed inside an isolated Node `vm` realm with zero host-realm objects or closures injected (`Object.create(null)` + `codeGeneration: { strings: false, wasm: false }`), strict timeout enforcement, and no filesystem, `require`, `process`, or child-process APIs. Custom protocol decoders SHALL be able to read raw channel transitions or stack on a parent decoder's structured annotations, emit typed annotations across named rows, be loaded from a local `.js` file or edited in-app, and live-reload against the active capture without restarting Edgewise. The system SHALL also provide a user-triggered Scripts runner with safe APIs to read decoded frames, queue custom file exports for explicit save confirmation, and synthesize VCD test captures, and SHALL never auto-execute scripts when opening external capture files. Runtime errors in custom decoders or scripts SHALL be caught cleanly and reported inline with line and message context.
+
+#### Scenario: Live-reload a custom decoder and catch runtime errors cleanly
+- **WHEN** a user runs or edits a custom JS decoder against the active capture and introduces a runtime error
+- **THEN** valid runs install or update the external decoder annotations immediately in-place, and failing runs report the error message and line number without crashing the renderer or engine

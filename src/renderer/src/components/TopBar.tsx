@@ -4,6 +4,7 @@ import {
   Check,
   Circle,
   ClipboardCheck,
+  Code2,
   Command,
   Filter,
   FolderOpen,
@@ -154,6 +155,14 @@ export function TopBar() {
         </div>
       )}
       <ThemeMenu />
+      <button
+        className="icon-btn ghost"
+        title="Custom Decoders & Scripts"
+        aria-label="Custom Decoders and Scripts"
+        onClick={() => set({ scriptsOpen: true })}
+      >
+        <Code2 size={15} />
+      </button>
       <button className="icon-btn ghost" title={`Command palette (${MOD}K)`} onClick={() => set({ paletteOpen: true })}>
         <Command size={15} />
       </button>

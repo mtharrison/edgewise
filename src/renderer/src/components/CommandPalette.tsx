@@ -213,6 +213,7 @@ export function CommandPalette() {
       { id: 'theme-light', category: 'Appearance', title: 'Theme: Light', run: () => setTheme('light') },
       { id: 'theme-system', category: 'Appearance', title: 'Theme: System (Follow OS)', run: () => setTheme('system') },
       { id: 'clear-cap', category: 'Capture', title: 'Clear Capture…', run: () => clearCapture() },
+      { id: 'scripts', category: 'Decode', title: 'Custom Decoders & Scripts…', run: () => set({ scriptsOpen: true }) },
       { id: 'reset', category: 'Capture', title: 'Reset Capture Settings', run: () => resetSettings() }
     ],
     []

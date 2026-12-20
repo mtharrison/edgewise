@@ -25,6 +25,7 @@ import {
   zoomAt
 } from './actions'
 import { CommandPalette } from './components/CommandPalette'
+import { ScriptsModal } from './components/ScriptsModal'
 import { Overview } from './components/Overview'
 import { RightPanel } from './components/RightPanel'
 import { SignalPickerModal } from './components/SignalPickerModal'
@@ -65,7 +66,7 @@ function onKey(e: KeyboardEvent) {
   }
   const t = e.target as HTMLElement | null
   if (t?.closest('input, select, textarea') || t?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return
-  if (get().paletteOpen || get().simPicker) return
+  if (get().paletteOpen || get().simPicker || get().scriptsOpen) return
   const { plotWidth, hover, view, status } = get()
   const mid = hover?.x ?? plotWidth / 2
   switch (e.key) {
@@ -219,6 +220,7 @@ export function App() {
       <StatusBar />
       <CommandPalette />
       <SignalPickerModal />
+      <ScriptsModal />
     </div>
   )
 }

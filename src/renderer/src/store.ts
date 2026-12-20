@@ -191,6 +191,7 @@ export interface State {
   autoDetect: AutoDetectResult | null
   detecting: boolean
   paletteOpen: boolean
+  scriptsOpen: boolean
   table: TableState
   toast: string | null
   diff: DiffState
@@ -257,6 +258,7 @@ export const useStore = create<State>(() => ({
   autoDetect: null,
   detecting: false,
   paletteOpen: false,
+  scriptsOpen: false,
   table: {
     decoder: null,
     row: 0,
