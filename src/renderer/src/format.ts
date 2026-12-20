@@ -23,13 +23,29 @@ export function fmtTime(sec: number, sig = 4): string {
   return `${trim((sec / 1e-12).toPrecision(sig))} ps`
 }
 
-/** Label for a ruler tick, with just enough decimals for the tick step. */
+/**
+ * Label for a ruler tick, auto-scaled to human-friendly engineering units
+ * (e.g. `2 ms`, `2.2 ms`, `20 ms`, `1.5 s` rather than `2000 µs`, `20000 µs`)
+ * while preserving clear precision for the tick step.
+ */
 export function fmtTick(sec: number, step: number): string {
-  const unit = TIME_UNITS.find(([m]) => step >= m * 0.9999) ?? TIME_UNITS[TIME_UNITS.length - 1]
-  const v = sec / unit[0]
-  const decimals = Math.max(0, Math.ceil(-Math.log10(step / unit[0]) - 1e-9))
-  const s = v.toFixed(decimals)
-  return `${s === '-0' ? '0' : s} ${unit[1]}`
+  if (!isFinite(sec)) return '—'
+  const safeStep = isFinite(step) && step > 0 ? step : Math.abs(sec) || 1
+  const a = Math.abs(sec)
+  const zero = a < safeStep * 1e-6
+  const ref = zero ? safeStep : a
+  let idx = TIME_UNITS.findIndex(([m]) => ref >= m * (1 - 1e-9))
+  if (idx < 0) idx = TIME_UNITS.length - 1
+  if (zero) return `0 ${TIME_UNITS[idx][1]}`
+  const formatAt = (i: number) => {
+    const [mult, label] = TIME_UNITS[i]
+    const decimals = Math.min(12, Math.max(0, Math.ceil(-Math.log10(safeStep / mult) - 1e-9)))
+    const raw = (sec / mult).toFixed(decimals)
+    return { num: Number(raw), s: trim(raw), label }
+  }
+  let res = formatAt(idx)
+  if (Math.abs(res.num) >= 1000 && idx > 0) res = formatAt(idx - 1)
+  return `${res.s === '-0' ? '0' : res.s} ${res.label}`
 }
 
 export function fmtFreq(hz: number, sig = 4): string {
