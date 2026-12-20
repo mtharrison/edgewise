@@ -16,7 +16,9 @@ export const THEME = {
   markerB: '#ff9f43',
   trigger: '#ff5577',
   font: '11px -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, sans-serif',
-  mono: '11px "SF Mono", "JetBrains Mono", ui-monospace, monospace'
+  mono: '11px "SF Mono", "JetBrains Mono", ui-monospace, monospace',
+  pillMono: '500 12.5px "SF Mono", "JetBrains Mono", ui-monospace, monospace',
+  pillText: '#f8fafc'
 }
 
 const CLASS_COLORS: Record<number, string> = {
@@ -484,9 +486,9 @@ function drawAnnotations(
   x: (s: number) => number,
   highlight: Highlight | null
 ) {
-  const top = y + 4
-  const bh = h - 8
-  ctx.font = THEME.mono
+  const top = y + 3
+  const bh = h - 6
+  ctx.font = THEME.pillMono
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'center'
   for (const a of anns) {
@@ -506,8 +508,8 @@ function drawAnnotations(
     }
     const swatchMatch = HEX_COLOR_RE.exec(a.text)
     const c = swatchMatch ? swatchMatch[0] : (CLASS_COLORS[a.class] ?? color)
-    ctx.fillStyle = hexA(c, lit ? 0.42 : 0.24)
-    ctx.strokeStyle = lit ? c : hexA(c, 0.85)
+    ctx.fillStyle = hexA(c, lit ? 0.46 : 0.28)
+    ctx.strokeStyle = lit ? c : hexA(c, 0.9)
     ctx.lineWidth = lit ? 1.5 : 1
     ctx.beginPath()
     ctx.roundRect(x0 + 0.5, top + 0.5, bw - 1, bh - 1, Math.min(5, bw / 2))
@@ -522,12 +524,13 @@ function drawAnnotations(
       ctx.lineWidth = 0.75
       ctx.stroke()
       if (bw > 34) {
-        ctx.fillStyle = '#eef0f6'
-        ctx.fillText(fitText(ctx, a.text, bw - 22), x0 + 14 + (bw - 14) / 2, top + bh / 2 + 0.5)
+        ctx.fillStyle = THEME.pillText
+        ctx.fillText(fitText(ctx, a.text, bw - 24), x0 + 14 + (bw - 14) / 2, top + bh / 2 + 0.5)
       }
     } else if (bw > 14) {
-      ctx.fillStyle = '#eef0f6'
-      ctx.fillText(fitText(ctx, a.text, bw - 8), x0 + bw / 2, top + bh / 2 + 0.5)
+      const padX = a.text.length === 1 ? 6 : 10
+      ctx.fillStyle = THEME.pillText
+      ctx.fillText(fitText(ctx, a.text, bw - padX), x0 + bw / 2, top + bh / 2 + 0.5)
     }
   }
   ctx.textAlign = 'left'
@@ -535,11 +538,13 @@ function drawAnnotations(
 
 const fitCache = new Map<string, number>()
 function fitText(ctx: CanvasRenderingContext2D, s: string, max: number): string {
-  let wd = fitCache.get(s)
+  if (max <= 0) return ''
+  const key = `${ctx.font}\0${s}`
+  let wd = fitCache.get(key)
   if (wd === undefined) {
     wd = ctx.measureText(s).width
     if (fitCache.size > 5000) fitCache.clear()
-    fitCache.set(s, wd)
+    fitCache.set(key, wd)
   }
   if (wd <= max) return s
   const n = Math.floor((max / wd) * s.length) - 1

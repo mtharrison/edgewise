@@ -105,7 +105,8 @@ pub fn fmt_value(v: u32, bits: u8, f: Format) -> String {
         Format::Dec => v.to_string(),
         Format::Bin => format!("{:0w$b}", v, w = bits as usize),
         Format::Ascii => match v {
-            0x20..=0x7e => format!("'{}'", v as u8 as char),
+            0x20 => "SP".into(),
+            0x21..=0x7e => (v as u8 as char).to_string(),
             0x0a => "\\n".into(),
             0x0d => "\\r".into(),
             0x09 => "\\t".into(),
@@ -140,6 +141,19 @@ impl DecoderConfig {
             DecoderConfig::Parallel(_) => "Parallel",
             DecoderConfig::Ws2812(_) => "WS2812",
             DecoderConfig::Pwm(_) => "PWM",
+        }
+    }
+
+    pub(crate) fn value_format(&self) -> Option<Format> {
+        match self {
+            DecoderConfig::Uart(c) => Some(c.format),
+            DecoderConfig::I2c(c) => Some(c.format),
+            DecoderConfig::Spi(c) => Some(c.format),
+            DecoderConfig::Can(c) => Some(c.format),
+            DecoderConfig::OneWire(c) => Some(c.format),
+            DecoderConfig::I2s(c) => Some(c.format),
+            DecoderConfig::Parallel(c) => Some(c.format),
+            DecoderConfig::Ws2812(_) | DecoderConfig::Pwm(_) => None,
         }
     }
 
@@ -267,7 +281,7 @@ pub fn search_page(row: &[Annotation], offset: usize, limit: usize, needle: &str
     FilteredPage { total, total_all: row.len(), items }
 }
 
-fn parse_byte_token(text: &str) -> Option<u8> {
+pub(crate) fn parse_byte_token_with_dec(text: &str, decimal_mode: bool) -> Option<u8> {
     if text == "\\n" {
         return Some(b'\n');
     }
@@ -277,24 +291,61 @@ fn parse_byte_token(text: &str) -> Option<u8> {
     if text == "\\t" {
         return Some(b'\t');
     }
+    if text == "SP" {
+        return Some(b' ');
+    }
     let bytes = text.as_bytes();
-    if bytes.len() == 3 && bytes[0] == b'\'' && bytes[2] == b'\'' {
+    if bytes.len() == 3 && bytes[0] == b'\'' && bytes[2] == b'\'' && (0x20..=0x7E).contains(&bytes[1]) {
         return Some(bytes[1]);
     }
     if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        if hex.len() <= 2 {
+        if !hex.is_empty() && hex.len() <= 2 {
             return u8::from_str_radix(hex, 16).ok();
         }
     }
     if bytes.len() == 8 && bytes.iter().all(|&b| b == b'0' || b == b'1') {
         return u8::from_str_radix(text, 2).ok();
     }
-    if let Ok(v) = text.parse::<u16>() {
-        if v <= 255 {
-            return Some(v as u8);
+    if decimal_mode {
+        if let Ok(v) = text.parse::<u16>() {
+            if v <= 255 {
+                return Some(v as u8);
+            }
+        }
+    }
+    if bytes.len() == 1 && (0x20..=0x7E).contains(&bytes[0]) {
+        return Some(bytes[0]);
+    }
+    if !decimal_mode {
+        if let Ok(v) = text.parse::<u16>() {
+            if v <= 255 {
+                return Some(v as u8);
+            }
         }
     }
     None
+}
+
+#[cfg(test)]
+pub(crate) fn parse_byte_token(text: &str) -> Option<u8> {
+    parse_byte_token_with_dec(text, false)
+}
+
+fn is_decimal_byte_row(row: &[Annotation]) -> bool {
+    let mut saw_multi_digit = false;
+    for a in row {
+        let b = a.text.as_bytes();
+        if !(1..=3).contains(&b.len()) || !b.iter().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        if a.text.parse::<u16>().map_or(true, |v| v > 255) {
+            return false;
+        }
+        if b.len() >= 2 {
+            saw_multi_digit = true;
+        }
+    }
+    saw_multi_digit
 }
 
 /// Group byte/packet annotations into timestamped terminal lines, breaking on
@@ -303,6 +354,7 @@ pub fn terminal_lines(row: &[Annotation], samplerate: u64, max_lines: usize) -> 
     if row.is_empty() || max_lines == 0 {
         return vec![];
     }
+    let decimal_mode = is_decimal_byte_row(row);
     let gap_min = (samplerate as f64 * 0.002).max(16.0) as u64; // >= 2 ms
     let mut out = Vec::new();
     let mut cur_start = 0u64;
@@ -356,7 +408,12 @@ pub fn terminal_lines(row: &[Annotation], samplerate: u64, max_lines: usize) -> 
             cur_err = true;
         }
 
-        if let Some(b) = parse_byte_token(&a.text) {
+        let parsed = if a.class != class::CONTROL && a.class != class::ACK {
+            parse_byte_token_with_dec(&a.text, decimal_mode)
+        } else {
+            None
+        };
+        if let Some(b) = parsed {
             if !cur_hex.is_empty() {
                 cur_hex.push(' ');
             }
@@ -429,23 +486,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fmt_value_ascii_without_single_quotes() {
+        assert_eq!(fmt_value(b'H' as u32, 8, Format::Ascii), "H");
+        assert_eq!(fmt_value(b'i' as u32, 8, Format::Ascii), "i");
+        assert_eq!(fmt_value(b'0' as u32, 8, Format::Ascii), "0");
+        assert_eq!(fmt_value(b'!' as u32, 8, Format::Ascii), "!");
+        assert_eq!(fmt_value(b'\'' as u32, 8, Format::Ascii), "'");
+        assert_eq!(fmt_value(b'~' as u32, 8, Format::Ascii), "~");
+        assert_eq!(fmt_value(b' ' as u32, 8, Format::Ascii), "SP");
+        assert_eq!(fmt_value(b'\n' as u32, 8, Format::Ascii), "\\n");
+        assert_eq!(fmt_value(b'\r' as u32, 8, Format::Ascii), "\\r");
+        assert_eq!(fmt_value(b'\t' as u32, 8, Format::Ascii), "\\t");
+        assert_eq!(fmt_value(0x00, 8, Format::Ascii), "0x00");
+        assert_eq!(fmt_value(0x1F, 8, Format::Ascii), "0x1F");
+        assert_eq!(fmt_value(0x7F, 8, Format::Ascii), "0x7F");
+        assert_eq!(fmt_value(0xFF, 8, Format::Ascii), "0xFF");
+        assert_eq!(fmt_value(0x48, 8, Format::Hex), "0x48");
+        assert_eq!(fmt_value(72, 8, Format::Dec), "72");
+        assert_eq!(fmt_value(0x48, 8, Format::Bin), "01001000");
+    }
+
+    #[test]
+    fn parse_byte_token_handles_unquoted_and_legacy_tokens() {
+        assert_eq!(parse_byte_token("H"), Some(b'H'));
+        assert_eq!(parse_byte_token("i"), Some(b'i'));
+        assert_eq!(parse_byte_token("2"), Some(b'2'));
+        assert_eq!(parse_byte_token("SP"), Some(b' '));
+        assert_eq!(parse_byte_token(" "), Some(b' '));
+        assert_eq!(parse_byte_token("'H'"), Some(b'H'));
+        assert_eq!(parse_byte_token("' '"), Some(b' '));
+        assert_eq!(parse_byte_token("\\n"), Some(b'\n'));
+        assert_eq!(parse_byte_token("\\r"), Some(b'\r'));
+        assert_eq!(parse_byte_token("\\t"), Some(b'\t'));
+        assert_eq!(parse_byte_token("0xFF"), Some(0xFF));
+        assert_eq!(parse_byte_token("01001000"), Some(b'H'));
+        assert_eq!(parse_byte_token("72"), Some(72));
+        assert_eq!(parse_byte_token_with_dec("2", true), Some(2));
+        assert_eq!(parse_byte_token("ACK"), None);
+        assert_eq!(parse_byte_token("Write 0x50"), None);
+    }
+
+    #[test]
     fn search_and_terminal_lines_work() {
         let anns = vec![
-            Annotation { start: 100, end: 200, row: 0, class: class::DATA, text: "'H'".into() },
-            Annotation { start: 200, end: 300, row: 0, class: class::DATA, text: "'i'".into() },
-            Annotation { start: 300, end: 400, row: 0, class: class::DATA, text: "\\r".into() },
-            Annotation { start: 400, end: 500, row: 0, class: class::DATA, text: "\\n".into() },
-            Annotation { start: 600, end: 700, row: 0, class: class::WARN, text: "0xFF".into() },
+            Annotation { start: 100, end: 200, row: 0, class: class::DATA, text: "H".into() },
+            Annotation { start: 200, end: 300, row: 0, class: class::DATA, text: "i".into() },
+            Annotation { start: 300, end: 400, row: 0, class: class::DATA, text: "SP".into() },
+            Annotation { start: 400, end: 500, row: 0, class: class::DATA, text: "2".into() },
+            Annotation { start: 500, end: 600, row: 0, class: class::DATA, text: "3".into() },
+            Annotation { start: 600, end: 700, row: 0, class: class::DATA, text: "\\r".into() },
+            Annotation { start: 700, end: 800, row: 0, class: class::DATA, text: "\\n".into() },
+            Annotation { start: 900, end: 1000, row: 0, class: class::WARN, text: "0xFF".into() },
         ];
         let p = search_page(&anns, 0, 10, "ff", "all");
-        assert_eq!((p.total, p.total_all, p.items[0].index), (1, 5, 4));
+        assert_eq!((p.total, p.total_all, p.items[0].index), (1, 8, 7));
         let errs = search_page(&anns, 0, 10, "", "errors");
         assert_eq!(errs.total, 1);
         let lines = terminal_lines(&anns, 1_000_000, 10);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].text, "Hi");
-        assert_eq!(lines[0].hex, "48 69 0D 0A");
+        assert_eq!(lines[0].text, "Hi 23");
+        assert_eq!(lines[0].hex, "48 69 20 32 33 0D 0A");
         assert_eq!(lines[1].text, "\\xFF");
         assert!(lines[1].has_error);
+
+        // Decimal-formatted bytes preserve single-digit control codes (e.g. 9 = TAB).
+        let dec_anns = vec![
+            Annotation { start: 100, end: 200, row: 0, class: class::DATA, text: "72".into() },
+            Annotation { start: 200, end: 300, row: 0, class: class::DATA, text: "9".into() },
+            Annotation { start: 300, end: 400, row: 0, class: class::DATA, text: "105".into() },
+            Annotation { start: 400, end: 500, row: 0, class: class::DATA, text: "10".into() },
+        ];
+        let dec_lines = terminal_lines(&dec_anns, 1_000_000, 10);
+        assert_eq!(dec_lines.len(), 1);
+        assert_eq!(dec_lines[0].text, "H    i");
+        assert_eq!(dec_lines[0].hex, "48 09 69 0A");
+
+        // Control symbols (like I2C S/P/ACK) stay verbatim rather than turning into hex bytes.
+        let ctrl_anns = vec![
+            Annotation { start: 100, end: 200, row: 1, class: class::CONTROL, text: "S".into() },
+            Annotation { start: 200, end: 300, row: 1, class: class::ACK, text: "ACK".into() },
+            Annotation { start: 300, end: 400, row: 1, class: class::CONTROL, text: "P".into() },
+        ];
+        let ctrl_lines = terminal_lines(&ctrl_anns, 1_000_000, 10);
+        assert_eq!(ctrl_lines.len(), 1);
+        assert_eq!(ctrl_lines[0].text, "S ACK P");
+        assert_eq!(ctrl_lines[0].hex, "S ACK P");
     }
 }

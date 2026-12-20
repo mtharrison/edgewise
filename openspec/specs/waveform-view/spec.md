@@ -65,11 +65,11 @@ The view SHALL fit the whole capture automatically after each status update whil
 - **THEN** the view keeps fitting the growing capture
 
 ### Requirement: Time ruler and grid
-The waveform SHALL show a time ruler with labels on a 1-2-5 step of about 120 pixels, labelled with a unit (s, ms, µs, ns, ps) and just enough decimals for the step, with four minor ticks between labels and matching grid lines. The trigger position, if any, SHALL be drawn as a dashed line with a "T" flag.
+The waveform SHALL show a time ruler with labels on a 1-2-5 step of about 120 pixels, labelled with auto-scaled engineering units (s, ms, µs, ns, ps) matching the tick magnitude while preserving clear precision for the step, with four minor ticks between labels and matching grid lines. The trigger position, if any, SHALL be drawn as a dashed line with a "T" flag.
 
 #### Scenario: Ruler precision
-- **WHEN** the tick step is 0.5 µs
-- **THEN** labels show one decimal place in µs
+- **WHEN** the tick step is 200 µs and ticks lie at 2 ms and 2.2 ms
+- **THEN** labels show `2 ms` and `2.2 ms` rather than `2000 µs` and `2200 µs`
 
 ### Requirement: Overview strip
 An overview strip above the waveform SHALL show activity across the whole capture, with a bar per pixel sized by how many visible channels toggle there, and a highlighted box for the visible window. Clicking or dragging in the strip SHALL centre the view on that point.

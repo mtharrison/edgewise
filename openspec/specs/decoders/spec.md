@@ -18,7 +18,7 @@ Each annotation SHALL have one class: data, address, control, ack, warning or er
 - **THEN** its "NACK" annotation has the warning class
 
 ### Requirement: Value formats
-Decoded values SHALL be shown in the decoder's chosen format: hex (`0x` and zero-padded to the word width), decimal, binary (zero-padded to the word width), or ASCII. ASCII SHALL show printable characters in single quotes, newline, carriage return and tab as `\n`, `\r` and `\t`, and anything else as two-digit hex.
+Decoded values SHALL be shown in the decoder's chosen format: hex (`0x` and zero-padded to the word width), decimal, binary (zero-padded to the word width), or ASCII. ASCII SHALL show printable non-space characters directly without surrounding single quotes, space (`0x20`) as `SP`, newline, carriage return and tab as `\n`, `\r` and `\t`, and anything else as two-digit hex.
 
 #### Scenario: ASCII control character
 - **WHEN** a UART byte 0x0D is shown in ASCII format
@@ -29,7 +29,7 @@ The UART decoder SHALL decode one channel with configurable baud rate, 5–9 dat
 
 #### Scenario: Decode text
 - **WHEN** "Hi" is sent at 100 kbaud, 8N1, captured at 1 MHz, and decoded in ASCII format
-- **THEN** the Data row reads `'H'`, `'i'`
+- **THEN** the Data row reads `H`, `i`
 
 #### Scenario: Missing stop bit
 - **WHEN** a frame's stop bit is low

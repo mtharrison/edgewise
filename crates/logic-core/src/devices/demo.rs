@@ -194,7 +194,8 @@ mod tests {
             cfg.decode(&s, &no)[row].iter().map(|a| a.text.clone()).collect()
         };
         let uart = text(DecoderConfig::Uart(UartConfig { format: Format::Ascii, ..Default::default() }), 0);
-        assert_eq!(uart[..5].join(""), "'H''e''l''l''o'");
+        assert_eq!(uart[..5].join(""), "Hello");
+        assert_eq!(uart[5], "SP");
         let i2c = text(DecoderConfig::I2c(I2cConfig { scl: 1, sda: 2, format: Format::Hex }), 0);
         assert_eq!(i2c, ["Write 0x50", "0x10", "0xDE", "0xAD", "Write 0x50", "0x10", "Read 0x50", "0xBE", "0xEF"]);
         let spi = SpiConfig { clk: 3, mosi: Some(4), miso: Some(5), cs: Some(6), ..Default::default() };

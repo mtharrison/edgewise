@@ -128,6 +128,6 @@ mod tests {
         let mut got = vec![];
         decode(&cfg, &s, &AtomicBool::new(false), &mut |a| got.push(a));
         let texts: Vec<_> = got.iter().map(|a| a.text.as_str()).collect();
-        assert_eq!(texts, ["'H'", "'i'"]);
+        assert_eq!(texts, ["H", "i"]);
     }
 }

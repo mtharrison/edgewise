@@ -33,7 +33,7 @@
 
 use crate::capture::Snapshot;
 use crate::contracts::EdgeKind;
-use crate::decoders::{class, Annotation, DecoderConfig};
+use crate::decoders::{class, parse_byte_token_with_dec, Annotation, DecoderConfig, Format};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -255,36 +255,6 @@ fn truncate_summary(s: &str, max_chars: usize) -> String {
     out
 }
 
-fn parse_byte_token(text: &str) -> Option<u8> {
-    if text == "\\n" {
-        return Some(b'\n');
-    }
-    if text == "\\r" {
-        return Some(b'\r');
-    }
-    if text == "\\t" {
-        return Some(b'\t');
-    }
-    let bytes = text.as_bytes();
-    if bytes.len() == 3 && bytes[0] == b'\'' && bytes[2] == b'\'' {
-        return Some(bytes[1]);
-    }
-    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        if !hex.is_empty() && hex.len() <= 2 {
-            return u8::from_str_radix(hex, 16).ok();
-        }
-    }
-    if bytes.len() == 8 && bytes.iter().all(|&b| b == b'0' || b == b'1') {
-        return u8::from_str_radix(text, 2).ok();
-    }
-    if let Ok(v) = text.parse::<u16>() {
-        if v <= 255 {
-            return Some(v as u8);
-        }
-    }
-    None
-}
-
 pub(crate) fn parse_pwm_duty_pct(text: &str) -> Option<f64> {
     let idx = text.find('%')?;
     let val = text[..idx].trim().parse::<f64>().ok()?;
@@ -325,19 +295,22 @@ fn reconstruct_burst_text(cfg: &DecoderConfig, items: &[(usize, &Annotation)]) -
     let mut ascii = String::new();
     let mut byte_count = 0usize;
     let is_uart = matches!(cfg, DecoderConfig::Uart(_));
+    let decimal_mode = cfg.value_format() == Some(Format::Dec);
     for a in &primary {
-        if let Some(b) = parse_byte_token(&a.text) {
-            byte_count += 1;
-            match b {
-                b'\r' => {}
-                b'\n' => {
-                    if !ascii.ends_with(' ') && !ascii.is_empty() {
-                        ascii.push(' ');
+        if a.class != class::CONTROL && a.class != class::ACK {
+            if let Some(b) = parse_byte_token_with_dec(&a.text, decimal_mode) {
+                byte_count += 1;
+                match b {
+                    b'\r' => {}
+                    b'\n' => {
+                        if !ascii.ends_with(' ') && !ascii.is_empty() {
+                            ascii.push(' ');
+                        }
                     }
+                    b'\t' => ascii.push(' '),
+                    0x20..=0x7E => ascii.push(b as char),
+                    _ => ascii.push_str(&format!("\\x{b:02X}")),
                 }
-                b'\t' => ascii.push(' '),
-                0x20..=0x7E => ascii.push(b as char),
-                _ => ascii.push_str(&format!("\\x{b:02X}")),
             }
         }
     }
@@ -1836,7 +1809,7 @@ mod tests {
         let snap = cap.snapshot();
         let no = AtomicBool::new(false);
 
-        for fmt in [Format::Ascii, Format::Hex] {
+        for fmt in [Format::Ascii, Format::Hex, Format::Dec] {
             let uart_cfg = DecoderConfig::Uart(UartConfig {
                 channel: 0,
                 baud: 115_200.0,
