@@ -1474,14 +1474,69 @@ input[type='checkbox'] {
 .analyzer-menu {
   left: auto;
   right: 0;
-  width: 290px;
+  width: 320px;
+}
+
+.analyzer-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+}
+
+.analyzer-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+
+.analyzer-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.analyzer-group-head.sigrok {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.analyzer-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.analyzer-group-actions .link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
 }
 
 .analyzer-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 320px;
+  max-height: 360px;
   overflow: auto;
 }
 
@@ -1503,15 +1558,54 @@ input[type='checkbox'] {
   border-color: var(--border);
 }
 
+.analyzer-opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .analyzer-opt-name {
   font-weight: 600;
   font-size: 12px;
   color: var(--text);
 }
 
+.analyzer-badge {
+  font-size: 9.5px;
+  font-family: var(--mono);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(124, 108, 255, 0.16);
+  color: var(--accent-2, #a78bfa);
+  border: 1px solid rgba(124, 108, 255, 0.3);
+  flex-shrink: 0;
+}
+
 .analyzer-opt-desc {
   font-size: 10.5px;
   color: var(--muted);
+}
+
+.analyzer-empty {
+  padding: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.decoder-error-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--err, #ff6b6b);
+  background: rgba(255, 107, 107, 0.1);
+  border: 1px solid rgba(255, 107, 107, 0.3);
 }
 
 /* auto-detect panel */

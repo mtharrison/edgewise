@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { resolveWinusbHelperPath, runElevatedWinusbInstall, type WinUsbInstallResult } from './winusb'
+import { SigrokHost, type SigrokDecoderConfig, type SigrokDecoderInfo } from './sigrok-host'
 
 // Dev hook: expose the DevTools protocol for automated UI checks.
 if (process.env.EDGEWISE_CDP_PORT) app.commandLine.appendSwitch('remote-debugging-port', process.env.EDGEWISE_CDP_PORT)
@@ -28,6 +29,15 @@ const ENGINE_METHODS = new Set([
 ])
 
 const userFirmwareDir = join(app.getPath('userData'), 'firmware')
+const sigrokWorkerPath = app.isPackaged
+  ? join(process.resourcesPath, 'sigrok-host', 'worker.py')
+  : join(app.getAppPath(), 'resources', 'sigrok-host', 'worker.py')
+const sigrokHost = new SigrokHost({
+  workerScript: sigrokWorkerPath,
+  userDataDir: app.getPath('userData'),
+  resourcesDir: process.resourcesPath ?? null,
+  appPath: app.getAppPath()
+})
 
 function firmwareDirs(): string[] {
   const dirs = [userFirmwareDir, join(process.resourcesPath ?? '', 'firmware')]
@@ -243,6 +253,30 @@ app.whenReady().then(() => {
   ipcMain.handle('winusb:install', (_e, deviceId: string, deviceName: string, confirm?: boolean) =>
     installWinusbDriver(deviceId, deviceName, Boolean(confirm))
   )
+  ipcMain.handle('sigrok:listDecoders', (_e, forceRefresh?: boolean) => sigrokHost.listDecoders(Boolean(forceRefresh)))
+  ipcMain.handle('sigrok:setDecodersDir', (_e, dir: string | null) => {
+    sigrokHost.setCustomDir(dir)
+    return sigrokHost.listDecoders(true)
+  })
+  ipcMain.handle('sigrok:chooseDecodersDir', async () => {
+    if (!win) return null
+    const pick = await dialog.showOpenDialog(win, {
+      title: 'Choose sigrok protocol decoders folder',
+      properties: ['openDirectory']
+    })
+    if (pick.canceled || !pick.filePaths[0]) return null
+    sigrokHost.setCustomDir(pick.filePaths[0])
+    return sigrokHost.listDecoders(true)
+  })
+  ipcMain.handle('sigrok:addDecoder', (_e, config: SigrokDecoderConfig, meta: SigrokDecoderInfo) =>
+    sigrokHost.addEngineInstance(engine, config, meta)
+  )
+  ipcMain.handle('sigrok:updateDecoder', (_e, id: number, config: SigrokDecoderConfig) =>
+    sigrokHost.updateEngineInstance(engine, id, config)
+  )
+  ipcMain.handle('sigrok:removeDecoder', (_e, id: number) => sigrokHost.removeEngineInstance(engine, id))
+  ipcMain.handle('sigrok:decode', (_e, id: number) => sigrokHost.decodeEngineInstance(engine, id))
+  ipcMain.handle('sigrok:cancel', (_e, id: number) => sigrokHost.cancelEngineInstance(engine, id))
   ipcMain.handle('clear:confirm', async () => {
     const r = await dialog.showMessageBox(win!, {
       type: 'question',
@@ -260,7 +294,12 @@ app.whenReady().then(() => {
   app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow())
 })
 
+app.on('before-quit', () => {
+  sigrokHost.dispose()
+})
+
 app.on('window-all-closed', () => {
   engine.stop()
+  sigrokHost.dispose()
   if (process.platform !== 'darwin') app.quit()
 })

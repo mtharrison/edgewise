@@ -2,7 +2,7 @@
 
 use logic_core::analyze::AutoDetectResult;
 use logic_core::contracts::{TimingContractResult, TimingContractRule};
-use logic_core::decoders::DecoderConfig;
+use logic_core::decoders::{Annotation, DecoderConfig};
 use logic_core::diff::{CaptureDiffReport, DiffAnchor, ReferenceSummary};
 use logic_core::engine;
 use logic_core::pipeline::{PipelineSpec, PipelineTraceReport};
@@ -159,6 +159,20 @@ impl Task for AutoDetectTask {
     fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
         env.to_js_value(&output)
     }
+}
+
+#[napi(object)]
+pub struct PackedTransitions {
+    pub capture_id: f64,
+    pub samplerate: f64,
+    pub total_samples: f64,
+    pub channels: u32,
+    /// Decimal string of the 64-bit initial sample value (preserves channels 53-63 over JSON IPC).
+    pub initial_value: String,
+    pub truncated: bool,
+    pub transition_count: u32,
+    /// Packed little-endian records: 8-byte u64 sample index + 8-byte u64 channel mask (16 bytes each).
+    pub data: Buffer,
 }
 
 #[napi]
@@ -330,6 +344,51 @@ impl Engine {
     pub fn decoder_rows(&self, config: Value) -> Result<Vec<String>> {
         let cfg: DecoderConfig = from_json(config)?;
         Ok(cfg.rows().into_iter().map(String::from).collect())
+    }
+
+    #[napi]
+    pub fn add_external_decoder(&self, kind: String, name: String, row_names: Vec<String>) -> u32 {
+        self.inner.add_external_decoder(kind, name, row_names)
+    }
+
+    #[napi]
+    pub fn update_external_decoder(&self, id: u32, name: String, row_names: Vec<String>) {
+        self.inner.update_external_decoder(id, name, row_names);
+    }
+
+    #[napi]
+    pub fn set_external_decoder_busy(&self, id: u32, busy: bool) {
+        self.inner.set_external_decoder_busy(id, busy);
+    }
+
+    #[napi]
+    pub fn set_external_annotations(&self, id: u32, rows: Value) -> Result<()> {
+        let parsed: Vec<Vec<Annotation>> = from_json(rows)?;
+        self.inner.set_external_annotations(id, parsed);
+        Ok(())
+    }
+
+    #[napi]
+    pub fn extract_transitions(&self, channel_mask: BigInt, max_transitions: Option<u32>) -> PackedTransitions {
+        let max_t = max_transitions.unwrap_or(500_000) as usize;
+        let (sign, mask, _) = channel_mask.get_u64();
+        let mask = if sign { 0 } else { mask };
+        let stream = self.inner.extract_transitions(mask, max_t);
+        let mut bytes = Vec::with_capacity(stream.transitions.len() * 16);
+        for &(sample, val) in &stream.transitions {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+            bytes.extend_from_slice(&val.to_le_bytes());
+        }
+        PackedTransitions {
+            capture_id: stream.capture_id as f64,
+            samplerate: stream.samplerate as f64,
+            total_samples: stream.total_samples as f64,
+            channels: stream.channels as u32,
+            initial_value: stream.initial_value.to_string(),
+            truncated: stream.truncated,
+            transition_count: stream.transitions.len() as u32,
+            data: Buffer::from(bytes),
+        }
     }
 
     #[napi]

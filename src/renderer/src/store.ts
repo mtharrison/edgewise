@@ -25,6 +25,7 @@ import type {
   PulseTrigger,
   ReferenceSummary,
   SegmentRule,
+  SigrokHostStatus,
   Status,
   TimingContractResult,
   TimingContractRule
@@ -148,6 +149,7 @@ export interface State {
   status: Status
   channels: Channel[]
   decoders: DecoderInst[]
+  sigrokHost: SigrokHostStatus
   decoderPlacement: DecoderPlacement
   reverseChannels: boolean
   /** Custom interleaved gutter row order (`ch:<index>` and `dec:<id>:<row>`); empty = automatic. */
@@ -202,6 +204,16 @@ export const useStore = create<State>(() => ({
   },
   channels: makeChannels(8),
   decoders: [],
+  sigrokHost: {
+    available: false,
+    protocolVersion: 1,
+    pythonPath: null,
+    pythonVersion: null,
+    dirs: [],
+    customDir: null,
+    decoders: [],
+    error: null
+  },
   decoderPlacement: 'below',
   reverseChannels: false,
   trackOrder: [],

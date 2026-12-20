@@ -33,7 +33,7 @@ import {
   toggleReverseChannels
 } from '../actions'
 import { get, set, setTheme, useStore } from '../store'
-import type { DecoderKind } from '../types'
+import type { NativeDecoderKind } from '../types'
 
 interface PaletteItem {
   id: string
@@ -43,7 +43,7 @@ interface PaletteItem {
   run: () => void
 }
 
-const DECODERS: DecoderKind[] = ['uart', 'i2c', 'spi', 'can', 'onewire', 'i2s', 'parallel', 'ws2812', 'pwm']
+const DECODERS: NativeDecoderKind[] = ['uart', 'i2c', 'spi', 'can', 'onewire', 'i2s', 'parallel', 'ws2812', 'pwm']
 
 export function CommandPalette() {
   const open = useStore((s) => s.paletteOpen)

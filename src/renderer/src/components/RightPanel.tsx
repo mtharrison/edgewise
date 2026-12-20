@@ -7,8 +7,10 @@ import {
   Download,
   Eye,
   EyeOff,
+  FolderOpen,
   Pencil,
   Plus,
+  RefreshCw,
   ScanSearch,
   Search,
   Terminal,
@@ -21,10 +23,12 @@ import { engine } from '../api'
 import {
   addDecoder,
   addMarker,
+  addSigrokDecoder,
   applyAllDetected,
   applyDetectedProtocol,
   autoDetectUartBaud,
   centerOn,
+  chooseSigrokDecodersDir,
   clearMarkers,
   contractsInputKey,
   DECODER_DESC,
@@ -36,6 +40,7 @@ import {
   hardwareChannelNames,
   isBusy,
   pipelineInputKey,
+  refreshSigrokDecoders,
   removeDecoder,
   removeMarker,
   renameMarker,
@@ -53,17 +58,19 @@ import { PipelinePanel } from './PipelinePanel'
 import { fmtCount, fmtFreq, fmtTime } from '../format'
 import { computeConsecutiveDeltas, computePairDelta, resolveMarkerRange, sortMarkersBySample } from '../markers'
 import { get, set, useStore, type InspectorTab } from '../store'
-import type {
-  Anomaly,
-  ChannelStats,
-  ClassFilter,
-  DecoderInst,
-  DecoderKind,
-  IndexedAnnotation,
-  TerminalLine
+import {
+  isSigrokConfig,
+  type Anomaly,
+  type ChannelStats,
+  type ClassFilter,
+  type DecoderInst,
+  type IndexedAnnotation,
+  type NativeDecoderKind,
+  type SigrokDecoderInfo,
+  type TerminalLine
 } from '../types'
 
-const ALL_DECODERS: DecoderKind[] = ['uart', 'i2c', 'spi', 'can', 'onewire', 'i2s', 'parallel', 'ws2812', 'pwm']
+const ALL_DECODERS: NativeDecoderKind[] = ['uart', 'i2c', 'spi', 'can', 'onewire', 'i2s', 'parallel', 'ws2812', 'pwm']
 const HEX_COLOR_RE = /^#([0-9A-Fa-f]{6})/
 
 export function RightPanel() {
@@ -93,15 +100,52 @@ function Analyzers() {
   const samples = useStore((s) => s.status.samples)
   const autoDetect = useStore((s) => s.autoDetect)
   const detecting = useStore((s) => s.detecting)
+  const sigrokHost = useStore((s) => s.sigrokHost)
   const [moreOpen, setMoreOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
   const moreRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!moreOpen) return
+    if (sigrokHost.decoders.length === 0 && !sigrokHost.error) {
+      void refreshSigrokDecoders(false)
+    }
     const close = (e: MouseEvent) => !moreRef.current?.contains(e.target as Node) && setMoreOpen(false)
     window.addEventListener('mousedown', close)
     return () => window.removeEventListener('mousedown', close)
   }, [moreOpen])
+
+  const q = searchQuery.trim().toLowerCase()
+  const filteredNative = useMemo(
+    () =>
+      ALL_DECODERS.filter((k) => {
+        if (!q) return true
+        return (
+          k.includes(q) ||
+          DECODER_NAMES[k].toLowerCase().includes(q) ||
+          DECODER_DESC[k].toLowerCase().includes(q)
+        )
+      }),
+    [q]
+  )
+  const logicSigrok = useMemo(
+    () => sigrokHost.decoders.filter((d) => d.inputs.includes('logic')),
+    [sigrokHost.decoders]
+  )
+  const filteredSigrok = useMemo(
+    () =>
+      logicSigrok.filter((d) => {
+        if (!q) return true
+        return (
+          d.id.toLowerCase().includes(q) ||
+          d.name.toLowerCase().includes(q) ||
+          d.longname.toLowerCase().includes(q) ||
+          d.desc.toLowerCase().includes(q) ||
+          d.tags.some((t) => t.toLowerCase().includes(q))
+        )
+      }),
+    [logicSigrok, q]
+  )
 
   return (
     <Section
@@ -123,27 +167,119 @@ function Analyzers() {
               {DECODER_NAMES[k]}
             </button>
           ))}
-          <button className="pill" onClick={() => setMoreOpen(!moreOpen)} title="More protocol analyzers">
+          <button
+            className="pill"
+            data-testid="analyzers-more-btn"
+            onClick={() => {
+              setMoreOpen(!moreOpen)
+              if (moreOpen) setSearchQuery('')
+            }}
+            title="Browse native & sigrok protocol analyzers"
+          >
             <Plus size={10} />
             More
           </button>
           {moreOpen && (
-            <div className="popover analyzer-menu">
+            <div className="popover analyzer-menu" data-testid="analyzer-browser">
               <div className="popover-title">Add protocol analyzer</div>
-              <div className="analyzer-list">
-                {ALL_DECODERS.map((k) => (
-                  <button
-                    key={k}
-                    className="analyzer-opt"
-                    onClick={() => {
-                      addDecoder(k)
-                      setMoreOpen(false)
-                    }}
-                  >
-                    <span className="analyzer-opt-name">{DECODER_NAMES[k]}</span>
-                    <span className="analyzer-opt-desc">{DECODER_DESC[k]}</span>
+              <div className="analyzer-search">
+                <Search size={12} />
+                <input
+                  type="text"
+                  autoFocus
+                  data-testid="analyzer-search"
+                  placeholder="Search native & sigrok decoders…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button type="button" className="icon-btn" onClick={() => setSearchQuery('')}>
+                    <X size={11} />
                   </button>
-                ))}
+                )}
+              </div>
+              <div className="analyzer-list">
+                {filteredNative.length > 0 && (
+                  <>
+                    <div className="analyzer-group-head">
+                      <span>Native (Rust)</span>
+                      <span className="muted">{filteredNative.length}</span>
+                    </div>
+                    {filteredNative.map((k) => (
+                      <button
+                        key={k}
+                        className="analyzer-opt"
+                        onClick={() => {
+                          addDecoder(k)
+                          setMoreOpen(false)
+                          setSearchQuery('')
+                        }}
+                      >
+                        <span className="analyzer-opt-name">{DECODER_NAMES[k]}</span>
+                        <span className="analyzer-opt-desc">{DECODER_DESC[k]}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+
+                <div className="analyzer-group-head sigrok">
+                  <span>
+                    Sigrok (Python){logicSigrok.length > 0 ? ` · ${filteredSigrok.length}` : ''}
+                  </span>
+                  <div className="analyzer-group-actions">
+                    <button
+                      type="button"
+                      className="link"
+                      data-testid="sigrok-folder-btn"
+                      title={
+                        sigrokHost.dirs.length > 0
+                          ? `Active dirs: ${sigrokHost.dirs.join(', ')}`
+                          : 'Point to a sigrok libsigrokdecode decoders folder'
+                      }
+                      onClick={() => void chooseSigrokDecodersDir()}
+                    >
+                      <FolderOpen size={11} /> Folder…
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Refresh sigrok decoder catalog"
+                      onClick={() => void refreshSigrokDecoders(true)}
+                    >
+                      <RefreshCw size={11} />
+                    </button>
+                  </div>
+                </div>
+
+                {sigrokHost.error ? (
+                  <div className="analyzer-empty">{sigrokHost.error}</div>
+                ) : logicSigrok.length === 0 ? (
+                  <div className="analyzer-empty">
+                    No sigrok decoders directory detected. Click <strong>Folder…</strong> to point Edgewise at a{' '}
+                    <code>libsigrokdecode/decoders</code> directory (e.g. from PulseView or Homebrew).
+                  </div>
+                ) : filteredSigrok.length === 0 ? (
+                  <div className="analyzer-empty">No sigrok decoders match “{searchQuery}”.</div>
+                ) : (
+                  filteredSigrok.map((info: SigrokDecoderInfo) => (
+                    <button
+                      key={`sigrok:${info.id}`}
+                      className="analyzer-opt"
+                      data-testid={`sigrok-opt-${info.id}`}
+                      onClick={() => {
+                        void addSigrokDecoder(info)
+                        setMoreOpen(false)
+                        setSearchQuery('')
+                      }}
+                    >
+                      <span className="analyzer-opt-row">
+                        <span className="analyzer-opt-name">{info.name}</span>
+                        <span className="analyzer-badge">{info.id}</span>
+                      </span>
+                      <span className="analyzer-opt-desc">{info.desc || info.longname}</span>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
           )}
@@ -221,7 +357,7 @@ const FORMAT: FieldDef = {
   ]
 }
 
-const FIELDS: Record<DecoderKind, FieldDef[]> = {
+const FIELDS: Record<NativeDecoderKind, FieldDef[]> = {
   uart: [
     { key: 'channel', label: 'Channel', type: 'channel' },
     { key: 'baud', label: 'Baud', type: 'baud' },
@@ -299,6 +435,12 @@ function AnalyzerCard({ d, defaultOpen = true }: { d: DecoderInst; defaultOpen?:
   const summary = (() => {
     const c = d.config
     const name = (i: unknown) => (typeof i === 'number' ? byIndex.find((x) => x.index === i)?.name ?? `D${i}` : '—')
+    if (isSigrokConfig(c)) {
+      const assigned = Object.entries(c.channels)
+        .filter(([, idx]) => typeof idx === 'number')
+        .map(([cid, idx]) => `${cid.toUpperCase()} ${name(idx)}`)
+      return assigned.length > 0 ? assigned.slice(0, 3).join(' · ') : c.decoderId
+    }
     if (c.kind === 'uart') return `${name(c.channel)} · ${c.baud} baud`
     if (c.kind === 'i2c') return `${name(c.scl)} / ${name(c.sda)}`
     if (c.kind === 'spi') return `CLK ${name(c.clk)} · mode ${Number(c.cpol) * 2 + Number(c.cpha)}`
@@ -310,14 +452,18 @@ function AnalyzerCard({ d, defaultOpen = true }: { d: DecoderInst; defaultOpen?:
     return `${name(c.channel)}`
   })()
 
+  const sigrokCfg = isSigrokConfig(d.config) ? d.config : null
+  const sigrokMeta = d.sigrokMeta
+
   return (
-    <div className="card">
+    <div className="card" data-testid={`analyzer-card-${d.id}`}>
       <div className="card-head">
         <button className="icon-btn" onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
         <span className="dot" style={{ background: d.color }} />
         <span className="card-title">{d.name}</span>
+        {sigrokCfg && <span className="analyzer-badge">sigrok</span>}
         <span className="card-sub">{summary}</span>
         <button className="icon-btn" title={d.visible ? 'Hide rows' : 'Show rows'} onClick={() => toggleDecoderVisible(d.id)}>
           {d.visible ? <Eye size={13} /> : <EyeOff size={13} />}
@@ -328,88 +474,222 @@ function AnalyzerCard({ d, defaultOpen = true }: { d: DecoderInst; defaultOpen?:
       </div>
       {open && (
         <div className="card-body">
-          {FIELDS[d.config.kind].map((f) => {
-            const v = d.config[f.key]
-            const update = (val: unknown) => updateDecoder(d.id, { [f.key]: val } as any)
-            let input: React.ReactNode
-            if (f.type === 'channel' || f.type === 'channel?') {
-              input = (
-                <select value={v === null ? '' : String(v)} onChange={(e) => update(e.target.value === '' ? null : Number(e.target.value))}>
-                  {f.type === 'channel?' && <option value="">None</option>}
-                  {byIndex.map((c) => (
-                    <option key={c.index} value={c.index}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              )
-            } else if (f.type === 'channels') {
-              const sel = Array.isArray(v) ? v : []
-              const toggleBit = (idx: number) => {
-                const next = sel.includes(idx) ? sel.filter((x) => x !== idx) : [...sel, idx].sort((a, b) => a - b)
-                if (next.length > 0) update(next)
-              }
-              input = (
-                <div className="bit-grid">
-                  {byIndex.map((c) => (
+          {d.error && (
+            <div className="decoder-error-box" data-testid="decoder-error">
+              <AlertTriangle size={12} />
+              <span>{d.error}</span>
+            </div>
+          )}
+          {sigrokCfg && sigrokMeta ? (
+            <>
+              {sigrokMeta.channels.map((ch) => {
+                const val = sigrokCfg.channels[ch.id]
+                return (
+                  <label key={`ch:${ch.id}`} className="form-row" title={ch.desc}>
+                    <span>{ch.name}</span>
+                    <select
+                      data-testid={`sigrok-ch-${ch.id}`}
+                      value={val === null || val === undefined ? '' : String(val)}
+                      onChange={(e) =>
+                        void updateDecoder(d.id, {
+                          channels: { [ch.id]: e.target.value === '' ? null : Number(e.target.value) }
+                        })
+                      }
+                    >
+                      {byIndex.map((c) => (
+                        <option key={c.index} value={c.index}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )
+              })}
+              {sigrokMeta.optionalChannels.map((ch) => {
+                const val = sigrokCfg.channels[ch.id]
+                return (
+                  <label key={`optch:${ch.id}`} className="form-row" title={ch.desc}>
+                    <span>{ch.name} (opt)</span>
+                    <select
+                      data-testid={`sigrok-ch-${ch.id}`}
+                      value={val === null || val === undefined ? '' : String(val)}
+                      onChange={(e) =>
+                        void updateDecoder(d.id, {
+                          channels: { [ch.id]: e.target.value === '' ? null : Number(e.target.value) }
+                        })
+                      }
+                    >
+                      <option value="">None</option>
+                      {byIndex.map((c) => (
+                        <option key={c.index} value={c.index}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )
+              })}
+              {sigrokMeta.options.map((opt) => {
+                const val = sigrokCfg.options[opt.id] ?? opt.default
+                const commitOpt = (next: string | number) =>
+                  void updateDecoder(d.id, { options: { [opt.id]: next } })
+                let control: React.ReactNode
+                if (opt.values && opt.values.length > 0) {
+                  control = (
+                    <select
+                      data-testid={`sigrok-opt-input-${opt.id}`}
+                      value={String(val)}
+                      onChange={(e) => {
+                        const matched = opt.values!.find((v) => String(v) === e.target.value)
+                        commitOpt(matched !== undefined ? matched : e.target.value)
+                      }}
+                    >
+                      {opt.values.map((v) => (
+                        <option key={String(v)} value={String(v)}>
+                          {String(v)}
+                        </option>
+                      ))}
+                    </select>
+                  )
+                } else if (typeof opt.default === 'number') {
+                  control = <AnyNumberInput value={Number(val)} onCommit={commitOpt} testId={`sigrok-opt-input-${opt.id}`} />
+                } else {
+                  control = <TextOptionInput value={String(val)} onCommit={commitOpt} testId={`sigrok-opt-input-${opt.id}`} />
+                }
+                return (
+                  <label key={`opt:${opt.id}`} className="form-row" title={opt.desc}>
+                    <span>{opt.desc || opt.id}</span>
+                    {control}
+                  </label>
+                )
+              })}
+            </>
+          ) : !isSigrokConfig(d.config) ? (
+            (() => {
+              const nativeCfg = d.config
+              return FIELDS[nativeCfg.kind].map((f) => {
+                const v = nativeCfg[f.key]
+              const update = (val: unknown) => updateDecoder(d.id, { [f.key]: val } as any)
+              let input: React.ReactNode
+              if (f.type === 'channel' || f.type === 'channel?') {
+                input = (
+                  <select value={v === null ? '' : String(v)} onChange={(e) => update(e.target.value === '' ? null : Number(e.target.value))}>
+                    {f.type === 'channel?' && <option value="">None</option>}
+                    {byIndex.map((c) => (
+                      <option key={c.index} value={c.index}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                )
+              } else if (f.type === 'channels') {
+                const sel = Array.isArray(v) ? v : []
+                const toggleBit = (idx: number) => {
+                  const next = sel.includes(idx) ? sel.filter((x) => x !== idx) : [...sel, idx].sort((a, b) => a - b)
+                  if (next.length > 0) update(next)
+                }
+                input = (
+                  <div className="bit-grid">
+                    {byIndex.map((c) => (
+                      <button
+                        type="button"
+                        key={c.index}
+                        className={`bit-chip ${sel.includes(c.index) ? 'on' : ''}`}
+                        onClick={() => toggleBit(c.index)}
+                        title={`${c.name} (D${c.index})`}
+                      >
+                        D{c.index}
+                      </button>
+                    ))}
+                  </div>
+                )
+              } else if (f.type === 'select') {
+                input = (
+                  <select
+                    value={String(v)}
+                    onChange={(e) => {
+                      const opt = f.options!.find(([k]) => String(k) === e.target.value)!
+                      update(opt[0])
+                    }}
+                  >
+                    {f.options!.map(([k, label]) => (
+                      <option key={String(k)} value={String(k)}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                )
+              } else if (f.type === 'bool') {
+                input = <input type="checkbox" checked={Boolean(v)} onChange={(e) => update(e.target.checked)} />
+              } else if (f.type === 'baud') {
+                input = (
+                  <div className="baud-row">
+                    <NumberInput value={Number(v)} onCommit={update} />
                     <button
                       type="button"
-                      key={c.index}
-                      className={`bit-chip ${sel.includes(c.index) ? 'on' : ''}`}
-                      onClick={() => toggleBit(c.index)}
-                      title={`${c.name} (D${c.index})`}
+                      className="pill"
+                      title="Auto-detect baud rate on this channel"
+                      disabled={samples === 0}
+                      onClick={() => autoDetectUartBaud(d.id)}
                     >
-                      D{c.index}
+                      <Wand2 size={10} /> Auto
                     </button>
-                  ))}
-                </div>
+                  </div>
+                )
+              } else {
+                input = <NumberInput value={Number(v)} onCommit={update} />
+              }
+              return (
+                <label key={f.key} className={`form-row ${f.type === 'bool' ? 'bool' : ''}`}>
+                  <span>{f.label}</span>
+                  {input}
+                </label>
               )
-            } else if (f.type === 'select') {
-              input = (
-                <select
-                  value={String(v)}
-                  onChange={(e) => {
-                    const opt = f.options!.find(([k]) => String(k) === e.target.value)!
-                    update(opt[0])
-                  }}
-                >
-                  {f.options!.map(([k, label]) => (
-                    <option key={String(k)} value={String(k)}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              )
-            } else if (f.type === 'bool') {
-              input = <input type="checkbox" checked={Boolean(v)} onChange={(e) => update(e.target.checked)} />
-            } else if (f.type === 'baud') {
-              input = (
-                <div className="baud-row">
-                  <NumberInput value={Number(v)} onCommit={update} />
-                  <button
-                    type="button"
-                    className="pill"
-                    title="Auto-detect baud rate on this channel"
-                    disabled={samples === 0}
-                    onClick={() => autoDetectUartBaud(d.id)}
-                  >
-                    <Wand2 size={10} /> Auto
-                  </button>
-                </div>
-              )
-            } else {
-              input = <NumberInput value={Number(v)} onCommit={update} />
-            }
-            return (
-              <label key={f.key} className={`form-row ${f.type === 'bool' ? 'bool' : ''}`}>
-                <span>{f.label}</span>
-                {input}
-              </label>
-            )
-          })}
+            })
+            })()
+          ) : null}
         </div>
       )}
     </div>
+  )
+}
+
+function AnyNumberInput({ value, onCommit, testId }: { value: number; onCommit: (v: number) => void; testId?: string }) {
+  const [text, setText] = useState(String(value))
+  useEffect(() => setText(String(value)), [value])
+  const commit = () => {
+    const n = Number(text)
+    if (Number.isFinite(n) && n !== value) onCommit(n)
+    else setText(String(value))
+  }
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      data-testid={testId}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+    />
+  )
+}
+
+function TextOptionInput({ value, onCommit, testId }: { value: string; onCommit: (v: string) => void; testId?: string }) {
+  const [text, setText] = useState(value)
+  useEffect(() => setText(value), [value])
+  const commit = () => {
+    if (text !== value) onCommit(text)
+  }
+  return (
+    <input
+      type="text"
+      data-testid={testId}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+    />
   )
 }
 

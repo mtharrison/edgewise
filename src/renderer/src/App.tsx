@@ -7,6 +7,7 @@ import {
   copyDiagnosticReport,
   exportDecoded,
   fit,
+  initSigrokHost,
   isBusy,
   jumpToTrigger,
   openFile,
@@ -153,6 +154,7 @@ export function App() {
       })
     }
     restoreSettings(load())
+    void initSigrokHost()
     refreshDevices({ rescan: true }).then(startSaving, startSaving)
     let timer: ReturnType<typeof setTimeout>
     let lastScan = performance.now()

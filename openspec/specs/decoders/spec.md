@@ -96,3 +96,14 @@ The Decoded data panel SHALL support case-insensitive substring search and class
 #### Scenario: Terminal view reconstructs UART text
 - **WHEN** the user switches the UART Data row to Terminal view after a demo capture
 - **THEN** timestamped lines reading `Hello from Edgewise!` and `temp=23.5C` appear, and clicking a line glides the view to that burst
+
+### Requirement: Out-of-process sigrok Python decoder host
+The system SHALL run sigrok Python protocol decoders (API v3) inside an isolated out-of-process Python worker communicating over a versioned IPC protocol, with zero GPL code statically or dynamically linked into `crates/logic-core`. The Analyzers panel SHALL allow browsing, searching, adding, and configuring discovered sigrok decoders alongside Edgewise's native Rust decoders, dynamically rendering required and optional channel pickers and typed decoder options from decoder metadata, as well as choosing an existing local sigrok decoder directory. Annotations produced by sigrok decoders SHALL render on the waveform canvas, populate the Decoded Data table, search, and CSV/JSON exports, and cancel in-flight runs cleanly when decoder settings, captures, or decoder membership change. Any bundled GPL decoder aggregation SHALL be isolated from the MIT core alongside its license and upstream source pointers.
+
+#### Scenario: Browse, add, and decode with a sigrok Python decoder
+- **WHEN** the user opens the Analyzers browser, searches for a sigrok decoder, adds it, and assigns capture channels
+- **THEN** the isolated Python worker decodes the capture over versioned IPC and annotations appear on the waveform canvas, in the Decoded Data table, and in CSV/JSON exports
+
+#### Scenario: Preemptive cancellation on settings or capture change
+- **WHEN** a sigrok decoder is decoding a capture and the user changes an option or replaces the capture
+- **THEN** the in-flight worker decode is cancelled cleanly so stale annotations never overwrite the new run

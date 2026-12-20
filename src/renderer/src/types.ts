@@ -114,13 +114,13 @@ export interface SuggestedName {
 }
 
 export interface DetectedProtocol {
-  kind: DecoderKind
+  kind: NativeDecoderKind
   label: string
   detail: string
   confidence: number
   channels: number[]
   suggestedNames: SuggestedName[]
-  config: DecoderConfig
+  config: NativeDecoderConfig
 }
 
 export interface AutoDetectResult {
@@ -170,9 +170,63 @@ export interface Channel {
   trigger: TriggerCondition | null
 }
 
-export type DecoderKind = 'uart' | 'i2c' | 'spi' | 'can' | 'onewire' | 'i2s' | 'parallel' | 'ws2812' | 'pwm'
+export type NativeDecoderKind = 'uart' | 'i2c' | 'spi' | 'can' | 'onewire' | 'i2s' | 'parallel' | 'ws2812' | 'pwm'
+export type DecoderKind = NativeDecoderKind | 'sigrok'
 
-export type DecoderConfig = { kind: DecoderKind } & Record<string, string | number | boolean | number[] | null>
+export interface SigrokChannelDef {
+  id: string
+  name: string
+  desc: string
+  optional: boolean
+}
+
+export interface SigrokOptionDef {
+  id: string
+  desc: string
+  default: string | number
+  values?: (string | number)[]
+}
+
+export interface SigrokDecoderInfo {
+  id: string
+  name: string
+  longname: string
+  desc: string
+  license: string
+  inputs: string[]
+  outputs: string[]
+  tags: string[]
+  channels: SigrokChannelDef[]
+  optionalChannels: SigrokChannelDef[]
+  options: SigrokOptionDef[]
+  rows: string[]
+  sourceDir?: string
+}
+
+export interface SigrokHostStatus {
+  available: boolean
+  protocolVersion: number
+  pythonPath: string | null
+  pythonVersion: string | null
+  dirs: string[]
+  customDir: string | null
+  decoders: SigrokDecoderInfo[]
+  error: string | null
+}
+
+export interface SigrokDecoderConfig {
+  kind: 'sigrok'
+  decoderId: string
+  channels: Record<string, number | null>
+  options: Record<string, string | number>
+}
+
+export type NativeDecoderConfig = { kind: NativeDecoderKind } & Record<string, string | number | boolean | number[] | null>
+export type DecoderConfig = NativeDecoderConfig | SigrokDecoderConfig
+
+export function isSigrokConfig(cfg: DecoderConfig): cfg is SigrokDecoderConfig {
+  return cfg.kind === 'sigrok'
+}
 
 export interface DecoderInst {
   id: number
@@ -181,6 +235,10 @@ export interface DecoderInst {
   config: DecoderConfig
   rows: string[]
   visible: boolean
+  /** Error message reported by an isolated out-of-process decoder host (never crashes UI/engine). */
+  error?: string | null
+  /** Metadata for sigrok decoders so AnalyzerCard builds dynamic channel/option pickers. */
+  sigrokMeta?: SigrokDecoderInfo
 }
 
 export type ClassFilter = 'all' | 'errors' | 'data' | 'address' | 'control'

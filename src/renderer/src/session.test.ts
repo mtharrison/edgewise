@@ -265,7 +265,7 @@ describe('session serialization and restoration', () => {
 
     expect(restored.decoders).toHaveLength(2)
     expect(restored.decoders[0]).toMatchObject({ id: 40, visible: true })
-    expect(restored.decoders[0].config.baud).toBe(9600)
+    expect('baud' in restored.decoders[0].config ? restored.decoders[0].config.baud : null).toBe(9600)
     expect(restored.decoders[1]).toMatchObject({ id: 41, visible: false })
 
     // Verify unified markers (A, B, and named marker), segment rules (remapped!), timing contracts, and pipeline specs (remapped!).
