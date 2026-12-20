@@ -12,6 +12,7 @@ use crate::diff::{
 };
 use crate::pipeline::{self, PipelineSpec, PipelineTraceReport};
 use crate::session::EdgewiseSession;
+use crate::sim::{self, BusFormat, BusSpan, SimInspectResult, SimulationData, SimulationMeta, StateSpan};
 use crate::trigger::{pretrigger_samples, Feeder, PulseTrigger, TriggerTerm};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -82,6 +83,8 @@ pub struct Status {
 pub struct LoadedCapture {
     pub names: Vec<String>,
     pub session: Option<EdgewiseSession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sim: Option<SimulationMeta>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -168,6 +171,7 @@ pub struct Engine {
     next_decoder: AtomicU64,
     decode_gen: Arc<AtomicU64>,
     reference: Mutex<Option<ReferenceCapture>>,
+    sim: Mutex<Option<Arc<SimulationData>>>,
 }
 
 impl Default for Engine {
@@ -194,6 +198,7 @@ impl Engine {
             next_decoder: AtomicU64::new(1),
             decode_gen: Arc::new(AtomicU64::new(0)),
             reference: Mutex::new(None),
+            sim: Mutex::new(None),
         }
     }
 
@@ -246,8 +251,13 @@ impl Engine {
     }
 
     fn replace_capture(&self, cap: Arc<Capture>) {
+        self.replace_capture_with_sim(cap, None);
+    }
+
+    fn replace_capture_with_sim(&self, cap: Arc<Capture>, sim: Option<Arc<SimulationData>>) {
         *self.raw_capture.lock() = cap.clone();
         *self.capture.lock() = cap;
+        *self.sim.lock() = sim;
         self.glitch_filter_samples.store(0, Ordering::Relaxed);
         self.capture_id.fetch_add(1, Ordering::Relaxed);
     }
@@ -412,17 +422,11 @@ impl Engine {
     }
 
     pub fn load_with_session(&self, path: &std::path::Path) -> Result<LoadedCapture, String> {
+        if sim::is_sim_file(path) {
+            return self.load_sim(path, None);
+        }
         self.stop();
-        let is_vcd = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map_or(false, |e| e.eq_ignore_ascii_case("vcd"));
-        let (cap, names, session) = if is_vcd {
-            let (cap, names) = crate::formats::load_vcd(path)?;
-            (cap, names, None)
-        } else {
-            crate::formats::load_sr_with_session(path)?
-        };
+        let (cap, names, session) = crate::formats::load_sr_with_session(path)?;
         self.replace_capture(Arc::new(cap));
         {
             let mut st = self.status.lock();
@@ -435,7 +439,76 @@ impl Engine {
                 self.set_glitch_filter(s.glitch_filter);
             }
         }
-        Ok(LoadedCapture { names, session })
+        Ok(LoadedCapture { names, session, sim: None })
+    }
+
+    // ---- simulation waveforms (wellen: FST, VCD, GHW) ----
+
+    /// Fast header-only inspection of a `.fst`, `.vcd`, or `.ghw` file for the Signal Picker.
+    pub fn inspect_sim(&self, path: &std::path::Path) -> Result<SimInspectResult, String> {
+        sim::inspect_sim_file(path)
+    }
+
+    /// Lazily load selected (or smart-default) scalar pins and multi-bit bus tracks
+    /// from a `.fst`, `.vcd`, or `.ghw` simulation trace via `wellen`.
+    pub fn load_sim(
+        &self,
+        path: &std::path::Path,
+        selected_vars: Option<&[usize]>,
+    ) -> Result<LoadedCapture, String> {
+        self.stop();
+        let loaded = sim::load_sim_file(path, selected_vars)?;
+        let sim_meta = loaded.sim_data.meta();
+        self.replace_capture_with_sim(Arc::new(loaded.capture), Some(Arc::new(loaded.sim_data)));
+        {
+            let mut st = self.status.lock();
+            st.state = AcqState::Done;
+            st.message.clear();
+            st.pretrigger_kept = None;
+        }
+        Ok(LoadedCapture {
+            names: loaded.channel_names,
+            session: None,
+            sim: Some(sim_meta),
+        })
+    }
+
+    pub fn sim_meta(&self) -> Option<SimulationMeta> {
+        self.sim.lock().as_ref().map(|s| s.meta())
+    }
+
+    pub fn scalar_states(
+        &self,
+        channel: usize,
+        start: u64,
+        end: u64,
+        min_w: f64,
+        limit: usize,
+    ) -> Vec<StateSpan> {
+        let Some(sim) = self.sim.lock().clone() else {
+            return Vec::new();
+        };
+        sim.query_scalar_states(channel, start, end, min_w, limit)
+    }
+
+    pub fn bus_spans(
+        &self,
+        bus_id: u32,
+        start: u64,
+        end: u64,
+        min_w: f64,
+        format: BusFormat,
+        limit: usize,
+    ) -> Vec<BusSpan> {
+        let Some(sim) = self.sim.lock().clone() else {
+            return Vec::new();
+        };
+        sim.query_bus_spans(bus_id, start, end, min_w, format, limit)
+    }
+
+    pub fn bus_value_at(&self, bus_id: u32, sample: u64, format: BusFormat) -> Option<BusSpan> {
+        let sim = self.sim.lock().clone()?;
+        sim.bus_value_at(bus_id, sample, format)
     }
 
     // ---- signal intelligence, stats & exports ----
@@ -534,18 +607,26 @@ impl Engine {
     }
 
     pub fn load_reference_file(&self, path: &std::path::Path) -> Result<ReferenceSummary, String> {
-        let is_vcd = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map_or(false, |e| e.eq_ignore_ascii_case("vcd"));
-        let (cap, channels) = if is_vcd {
-            crate::formats::load_vcd(path)?
+        self.load_reference_file_with_signals(path, None)
+    }
+
+    pub fn load_reference_file_with_signals(
+        &self,
+        path: &std::path::Path,
+        selected_vars: Option<&[usize]>,
+    ) -> Result<ReferenceSummary, String> {
+        let (cap, channels) = if sim::is_sim_file(path) {
+            let loaded = sim::load_sim_file(path, selected_vars)?;
+            (loaded.capture, loaded.channel_names)
         } else {
             crate::formats::load_sr(path)?
         };
         let snap = cap.snapshot();
         if snap.len == 0 {
             return Err("Reference file contains 0 samples".into());
+        }
+        if snap.meta.channels == 0 {
+            return Err("Reference simulation contains 0 scalar channels to compare".into());
         }
         let source_label = path
             .file_name()

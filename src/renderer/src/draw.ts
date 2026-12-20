@@ -3,7 +3,16 @@ import { RULER_H, type Row } from './layout'
 import { markerRulerTag, resolveMarkerRange } from './markers'
 import type { ContractBracket, View } from './store'
 import { adaptTraceColor, DARK_CANVAS_THEME, getCanvasTheme, type CanvasTheme } from './theme'
-import { ANN, type Annotation, type CausalRowKey, type CausalTrace, type Marker, type Measurement } from './types'
+import {
+  ANN,
+  type Annotation,
+  type BusSpan,
+  type CausalRowKey,
+  type CausalTrace,
+  type Marker,
+  type Measurement,
+  type ScalarStateSpan
+} from './types'
 
 export const THEME = DARK_CANVAS_THEME
 
@@ -96,6 +105,8 @@ export interface Frame {
   contractBracket?: ContractBracket | null
   causalTrace?: CausalTrace | null
   causalBottleneckHop?: number | null
+  scalarStates?: Map<number, ScalarStateSpan[]> | null
+  busSpans?: Map<number, BusSpan[]> | null
 }
 
 export function annKey(id: number, row: number) {
@@ -208,12 +219,18 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   const waveView = f.wave ? toWaveView(f.wave.data) : null
   const ghostView = f.ghostWave && f.ghostWave.length >= 2 ? toWaveView(f.ghostWave) : null
 
-  for (const r of f.rows) {
+  for (let rowIdx = 0; rowIdx < f.rows.length; rowIdx++) {
+    const r = f.rows[rowIdx]
     if (r.y + r.h < visTop || r.y > visBot) continue
     if (r.kind === 'channel') {
       const traceColor = adaptTraceColor(r.ch.color, theme.mode)
       if (ghostView) drawGhostChannel(ctx, dpr, r.ch.index, traceColor, r.y, r.h, f, ghostView, theme)
       if (waveView) drawChannel(ctx, dpr, r.ch.index, traceColor, r.y, r.h, f, waveView, theme)
+      const s4 = f.scalarStates?.get(r.ch.index)
+      if (s4 && s4.length > 0) drawScalarFourState(ctx, w, r.y, r.h, s4, x, theme, rowIdx % 2 === 1)
+    } else if (r.kind === 'bus') {
+      const busColor = adaptTraceColor(r.bus.color, theme.mode)
+      drawBusTrack(ctx, w, r.y, r.h, f.busSpans?.get(r.bus.id) ?? [], busColor, x, theme)
     } else {
       const hl = f.highlight?.decoder === r.dec.id && f.highlight.row === r.row ? f.highlight : null
       drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl, theme)
@@ -596,6 +613,224 @@ function drawAnnotations(
 }
 
 const fitCache = new Map<string, number>()
+function drawHatch(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  bw: number,
+  bh: number,
+  strokeStyle: string,
+  step = 7
+) {
+  ctx.strokeStyle = strokeStyle
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  const start = Math.floor((x0 - bh) / step) * step
+  const end = x0 + bw + bh
+  for (let px = start; px <= end; px += step) {
+    ctx.moveTo(px, y0 + bh)
+    ctx.lineTo(px + bh, y0)
+  }
+  ctx.stroke()
+}
+
+function drawScalarFourState(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  y: number,
+  h: number,
+  spans: ScalarStateSpan[],
+  x: (s: number) => number,
+  theme: CanvasTheme,
+  altBg: boolean
+) {
+  const hi = y + 9
+  const lo = y + h - 9
+  const mid = (hi + lo) / 2
+  const dark = theme.mode === 'dark'
+  const xStroke = dark ? '#ef4444' : '#dc2626'
+  const xFill = dark ? 'rgba(239,68,68,0.22)' : 'rgba(220,38,38,0.16)'
+  const xHatch = dark ? 'rgba(248,113,113,0.45)' : 'rgba(220,38,38,0.34)'
+  const zStroke = dark ? '#f59e0b' : '#b45309'
+  const zBand = dark ? 'rgba(245,158,11,0.14)' : 'rgba(217,119,6,0.12)'
+
+  ctx.save()
+  ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+
+  for (const sp of spans) {
+    const rawX0 = x(sp.start)
+    const rawX1 = x(sp.end)
+    if (rawX1 < -2 || rawX0 > w + 2) continue
+    const x0 = Math.max(rawX0, -2)
+    const x1 = Math.min(rawX1, w + 2)
+    const bw = Math.max(x1 - x0, 1.5)
+
+    // Mask out the underlying 2-state rail so X / Z are visually unmistakable from 0 / 1.
+    ctx.fillStyle = theme.bg
+    ctx.fillRect(x0, hi - 2, bw, lo - hi + 4)
+    if (altBg) {
+      ctx.fillStyle = theme.rowAlt
+      ctx.fillRect(x0, hi - 2, bw, lo - hi + 4)
+    }
+
+    if (sp.state === 'x') {
+      ctx.fillStyle = xFill
+      ctx.fillRect(x0, hi, bw, lo - hi)
+
+      if (bw >= 4) {
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(x0, hi, bw, lo - hi)
+        ctx.clip()
+        drawHatch(ctx, x0, hi, bw, lo - hi, xHatch, 7)
+        ctx.restore()
+      }
+
+      ctx.strokeStyle = xStroke
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(x0, hi)
+      ctx.lineTo(x1, hi)
+      ctx.moveTo(x0, lo)
+      ctx.lineTo(x1, lo)
+      ctx.stroke()
+
+      if (bw >= 16) {
+        const cx = (x0 + x1) / 2
+        ctx.fillStyle = dark ? 'rgba(20,21,28,0.78)' : 'rgba(255,255,255,0.85)'
+        ctx.beginPath()
+        ctx.roundRect(cx - 7, mid - 7, 14, 14, 3)
+        ctx.fill()
+        ctx.fillStyle = xStroke
+        ctx.fillText('X', cx, mid + 0.5)
+      }
+    } else {
+      // High-impedance (Z): amber floating midline.
+      ctx.fillStyle = zBand
+      ctx.fillRect(x0, mid - 4, bw, 8)
+      ctx.strokeStyle = zStroke
+      ctx.lineWidth = 1.75
+      ctx.beginPath()
+      ctx.moveTo(x0, mid)
+      ctx.lineTo(x1, mid)
+      ctx.stroke()
+
+      if (bw >= 16) {
+        const cx = (x0 + x1) / 2
+        ctx.fillStyle = dark ? 'rgba(20,21,28,0.82)' : 'rgba(255,255,255,0.88)'
+        ctx.beginPath()
+        ctx.roundRect(cx - 7, mid - 7, 14, 14, 3)
+        ctx.fill()
+        ctx.fillStyle = zStroke
+        ctx.fillText('Z', cx, mid + 0.5)
+      }
+    }
+  }
+  ctx.restore()
+}
+
+function drawBusTrack(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  y: number,
+  h: number,
+  spans: BusSpan[],
+  color: string,
+  x: (s: number) => number,
+  theme: CanvasTheme
+) {
+  if (spans.length === 0) return
+  const top = y + 5
+  const bot = y + h - 5
+  const bh = bot - top
+  const mid = y + h / 2
+  const dark = theme.mode === 'dark'
+  const xStroke = dark ? '#ef4444' : '#dc2626'
+  const xFill = dark ? 'rgba(239,68,68,0.20)' : 'rgba(220,38,38,0.14)'
+  const xHatch = dark ? 'rgba(248,113,113,0.36)' : 'rgba(220,38,38,0.28)'
+  const zStroke = dark ? '#f59e0b' : '#b45309'
+  const zFill = dark ? 'rgba(245,158,11,0.16)' : 'rgba(217,119,6,0.12)'
+  const normalFill = hexA(color, dark ? 0.14 : 0.1)
+
+  ctx.save()
+  ctx.font = theme.pillMono
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+
+  for (const sp of spans) {
+    const rawX0 = x(sp.start)
+    const rawX1 = x(sp.end)
+    if (rawX1 < -4 || rawX0 > w + 4) continue
+    const x0 = Math.max(rawX0, -4)
+    const x1 = Math.min(rawX1, w + 4)
+    const bw = Math.max(x1 - x0, 1.5)
+
+    const stroke = sp.hasX ? xStroke : sp.hasZ ? zStroke : color
+
+    if (sp.dense || bw < 4) {
+      ctx.fillStyle = hexA(stroke, dark ? 0.45 : 0.35)
+      ctx.fillRect(x0, top, bw, bh)
+      ctx.fillStyle = stroke
+      ctx.fillRect(x0, top, bw, 1.25)
+      ctx.fillRect(x0, bot - 1.25, bw, 1.25)
+      continue
+    }
+
+    const bevel = Math.min(5, bw / 3)
+    ctx.beginPath()
+    ctx.moveTo(x0, mid)
+    ctx.lineTo(x0 + bevel, top)
+    ctx.lineTo(x1 - bevel, top)
+    ctx.lineTo(x1, mid)
+    ctx.lineTo(x1 - bevel, bot)
+    ctx.lineTo(x0 + bevel, bot)
+    ctx.closePath()
+
+    ctx.fillStyle = sp.hasX ? xFill : sp.hasZ ? zFill : normalFill
+    ctx.fill()
+
+    if (sp.hasX) {
+      ctx.save()
+      ctx.clip()
+      drawHatch(ctx, x0, top, bw, bh, xHatch, 8)
+      ctx.restore()
+      // Rebuild path for clean outline stroke after clip restore.
+      ctx.beginPath()
+      ctx.moveTo(x0, mid)
+      ctx.lineTo(x0 + bevel, top)
+      ctx.lineTo(x1 - bevel, top)
+      ctx.lineTo(x1, mid)
+      ctx.lineTo(x1 - bevel, bot)
+      ctx.lineTo(x0 + bevel, bot)
+      ctx.closePath()
+    }
+
+    ctx.strokeStyle = stroke
+    ctx.lineWidth = 1.25
+    ctx.stroke()
+
+    const maxTextW = bw - bevel * 2 - 8
+    if (maxTextW >= 12 && sp.text) {
+      const label = fitText(ctx, sp.text, maxTextW)
+      if (label) {
+        const cx = (x0 + x1) / 2
+        if (sp.hasX) {
+          const lw = ctx.measureText(label).width
+          ctx.fillStyle = dark ? 'rgba(17,19,26,0.74)' : 'rgba(255,255,255,0.82)'
+          ctx.beginPath()
+          ctx.roundRect(cx - lw / 2 - 3, mid - 7, lw + 6, 14, 3)
+          ctx.fill()
+        }
+        ctx.fillStyle = sp.hasX ? xStroke : sp.hasZ ? zStroke : theme.pillText
+        ctx.fillText(label, cx, mid + 0.5)
+      }
+    }
+  }
+  ctx.restore()
+}
+
 function fitText(ctx: CanvasRenderingContext2D, s: string, max: number): string {
   if (max <= 0) return ''
   const key = `${ctx.font}\0${s}`

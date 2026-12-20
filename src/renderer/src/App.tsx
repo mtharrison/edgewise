@@ -26,6 +26,7 @@ import {
 import { CommandPalette } from './components/CommandPalette'
 import { Overview } from './components/Overview'
 import { RightPanel } from './components/RightPanel'
+import { SignalPickerModal } from './components/SignalPickerModal'
 import { StatusBar } from './components/StatusBar'
 import { TopBar, WinUsbDriverBanner } from './components/TopBar'
 import { Waveform } from './components/Waveform'
@@ -63,7 +64,7 @@ function onKey(e: KeyboardEvent) {
   }
   const t = e.target as HTMLElement | null
   if (t?.closest('input, select, textarea') || t?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return
-  if (get().paletteOpen) return
+  if (get().paletteOpen || get().simPicker) return
   const { plotWidth, hover, view, status } = get()
   const mid = hover?.x ?? plotWidth / 2
   switch (e.key) {
@@ -208,6 +209,7 @@ export function App() {
       </main>
       <StatusBar />
       <CommandPalette />
+      <SignalPickerModal />
     </div>
   )
 }

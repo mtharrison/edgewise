@@ -3286,3 +3286,414 @@ input[type='checkbox'] {
   color: var(--accent-2);
   margin-right: 3px;
 }
+
+/* ---- Simulation Signal Picker, Bus Tracks & 4-State Indicators ---- */
+
+.sim-pick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--accent-text);
+}
+
+.ch-4state-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 14px;
+  color: var(--warn-text);
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  vertical-align: middle;
+}
+
+.bus-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  cursor: grab;
+  user-select: none;
+}
+
+.bus-label:hover {
+  background: var(--surface-hover);
+}
+
+.bus-label.dragging {
+  opacity: 0.45;
+}
+
+.bus-label.drop-target {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.bus-label.drop-target-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.bus-width-tag {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.bus-name {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.bus-fmt-select {
+  height: 20px;
+  padding: 0 20px 0 6px;
+  background-position: right 6px center;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--text-2);
+  background-color: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.bus-fmt-select:hover {
+  border-color: var(--border-2);
+  color: var(--text);
+}
+
+.bus-hide-btn {
+  opacity: 0;
+  transition: opacity 0.1s ease;
+  flex-shrink: 0;
+}
+
+.bus-label:hover .bus-hide-btn {
+  opacity: 1;
+}
+
+.sim-picker-backdrop {
+  align-items: center;
+  padding-top: 0;
+}
+
+.sim-picker {
+  width: min(680px, calc(100vw - 48px));
+  max-height: min(640px, calc(100vh - 64px));
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border-2);
+  border-radius: 12px;
+  box-shadow: var(--shadow-palette);
+  overflow: hidden;
+}
+
+.sim-picker-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.sim-picker-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.sim-picker-title-row .accent-icon {
+  color: var(--accent);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.sim-picker-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sim-picker-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.sim-fmt-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+}
+
+.sim-picker-note {
+  padding: 8px 16px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border);
+}
+
+.sim-picker-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  flex-wrap: wrap;
+}
+
+.sim-picker-search {
+  flex: 1;
+  min-width: 200px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+
+.sim-picker-search:focus-within {
+  border-color: var(--accent);
+}
+
+.sim-picker-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  padding: 0;
+  outline: none;
+  box-shadow: none;
+}
+
+.sim-picker-search input:focus {
+  border: none;
+  outline: none;
+  box-shadow: none;
+}
+
+.sim-picker-seg {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.sim-picker-seg button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sim-picker-seg button:hover {
+  color: var(--text);
+}
+
+.sim-picker-seg button.on {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.sim-picker-tree {
+  flex: 1;
+  min-height: 200px;
+  overflow-y: auto;
+  padding: 6px 0;
+  background: var(--bg-2);
+}
+
+.sim-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-right: 12px;
+  height: 28px;
+}
+
+.sim-scope-row:hover {
+  background: var(--surface-hover);
+}
+
+.sim-scope-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+  min-width: 0;
+}
+
+.sim-scope-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sim-scope-count {
+  font-size: 10.5px;
+}
+
+.sim-scope-pick {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.sim-scope-pick:hover {
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.sim-sig-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding-right: 12px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.sim-sig-row:hover {
+  background: var(--surface-hover);
+}
+
+.sim-sig-row.checked {
+  background: var(--accent-soft);
+}
+
+.sim-sig-row.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sim-width-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+  min-width: 34px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.sim-width-badge.pin {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.sim-width-badge.bus {
+  background: var(--accent-2-soft);
+  border: 1px solid var(--accent-2-border);
+  color: var(--accent-2);
+}
+
+.sim-sig-name {
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sim-sig-scope {
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sim-sig-type {
+  margin-left: auto;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.sim-picker-empty {
+  padding: 32px 16px;
+  text-align: center;
+  font-size: 12.5px;
+}
+
+.sim-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.sim-picker-summary {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.sim-picker-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

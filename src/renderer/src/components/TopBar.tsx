@@ -165,7 +165,7 @@ export function TopBar() {
       >
         <ClipboardCheck size={15} />
       </button>
-      <button className="icon-btn ghost" title={`Open capture .sr / .vcd (${MOD}O)`} onClick={openFile}>
+      <button className="icon-btn ghost" title={`Open capture or simulation (.sr / .fst / .vcd / .ghw) (${MOD}O)`} onClick={openFile}>
         <FolderOpen size={16} />
       </button>
       <button className="icon-btn ghost" title="Clear capture" onClick={clearCapture} disabled={busy || status.samples === 0}>

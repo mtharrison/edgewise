@@ -3,8 +3,8 @@
 use crate::capture::{all_channels_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::decoders::{class, Annotation};
 use crate::session::{EdgewiseSession, EDGEWISE_SESSION_ENTRY, MAX_SESSION_JSON_BYTES};
-use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::Path;
 
 fn rate_string(hz: u64) -> String {
@@ -184,285 +184,11 @@ pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option
     Ok((cap, names, session))
 }
 
-fn parse_vcd_timescale_ps(tokens: &[String]) -> Option<f64> {
-    let joined = tokens.join(" ");
-    let s = joined.trim();
-    // Accept e.g. "1 ps", "10ns", "100 us", "1ms", "1 s", "1 fs".
-    let idx = s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(s.len());
-    let num: f64 = s[..idx].trim().parse().ok()?;
-    let unit = s[idx..].trim().to_ascii_lowercase();
-    let mult = match unit.as_str() {
-        "fs" => 1e-3,
-        "ps" => 1.0,
-        "ns" => 1e3,
-        "us" | "µs" => 1e6,
-        "ms" => 1e9,
-        "s" => 1e12,
-        _ => return None,
-    };
-    Some(num * mult)
-}
-
-fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let t = a % b;
-        a = b;
-        b = t;
-    }
-    a
-}
-
-/// Load a Value Change Dump (.vcd) file into a Capture (up to 64 digital channels).
+/// Load a Value Change Dump (.vcd), FST (.fst), or GHW (.ghw) simulation file into a
+/// Capture via `wellen` (up to 64 scalar digital channels).
 pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
-    let e = |err: &dyn std::fmt::Display| format!("Opening {}: {err}", path.display());
-    let file = std::fs::File::open(path).map_err(|x| e(&x))?;
-    let reader = BufReader::new(file);
-
-    let mut timescale_ps = 1_000.0f64; // default 1 ns
-    let mut id_to_channels: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut names: Vec<String> = Vec::new();
-    let mut in_defs = true;
-    let mut cur_cmd: Option<String> = None;
-    let mut cmd_buf: Vec<String> = Vec::new();
-
-    // Events: (timestamp_in_vcd_ticks, new_word_value)
-    let mut events: Vec<(u128, u64)> = Vec::new();
-    let mut cur_time = 0u128;
-    let mut cur_val = 0u64;
-    let mut saw_time = false;
-    let mut in_dumpvars = false;
-
-    for line_res in reader.lines() {
-        let line = line_res.map_err(|x| e(&x))?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if in_defs {
-            for tok in trimmed.split_whitespace() {
-                if cur_cmd.is_none() {
-                    if tok.starts_with('$') {
-                        if tok == "$enddefinitions" {
-                            cur_cmd = Some(tok.to_string());
-                        } else {
-                            cur_cmd = Some(tok.to_string());
-                            cmd_buf.clear();
-                        }
-                    }
-                    continue;
-                }
-                if tok == "$end" {
-                    let cmd = cur_cmd.take().unwrap();
-                    match cmd.as_str() {
-                        "$timescale" => {
-                            if let Some(ps) = parse_vcd_timescale_ps(&cmd_buf) {
-                                timescale_ps = ps;
-                            }
-                        }
-                        "$var" => {
-                            // $var <type> <size> <id> <name> [bitselect] $end
-                            if cmd_buf.len() >= 4 && names.len() < MAX_CHANNELS {
-                                let size: usize = cmd_buf[1].parse().unwrap_or(1);
-                                let id = cmd_buf[2].clone();
-                                let var_name = cmd_buf[3].clone();
-                                if size == 1 {
-                                    let ch = names.len();
-                                    names.push(var_name);
-                                    id_to_channels.entry(id).or_default().push(ch);
-                                } else {
-                                    // Expand multi-bit vector MSB..LSB up to MAX_CHANNELS total channels.
-                                    let entry = id_to_channels.entry(id).or_default();
-                                    for bit in (0..size).rev() {
-                                        if names.len() >= MAX_CHANNELS {
-                                            break;
-                                        }
-                                        let ch = names.len();
-                                        names.push(format!("{var_name}[{bit}]"));
-                                        entry.push(ch);
-                                    }
-                                }
-                            }
-                        }
-                        "$enddefinitions" => {
-                            in_defs = false;
-                            break;
-                        }
-                        _ => {}
-                    }
-                    cmd_buf.clear();
-                } else {
-                    cmd_buf.push(tok.to_string());
-                }
-            }
-            continue;
-        }
-
-        // Value change section.
-        if trimmed.starts_with("$dumpvars") || trimmed.starts_with("$dumpon") {
-            in_dumpvars = true;
-            continue;
-        }
-        if trimmed.starts_with("$end") {
-            if in_dumpvars {
-                in_dumpvars = false;
-                if events.last().map_or(true, |&(t, _)| t != cur_time) {
-                    events.push((cur_time, cur_val));
-                } else if let Some(last) = events.last_mut() {
-                    last.1 = cur_val;
-                }
-            }
-            continue;
-        }
-        if trimmed.starts_with('$') {
-            continue;
-        }
-        if let Some(ts) = trimmed.strip_prefix('#') {
-            if let Ok(t) = ts.trim().parse::<u128>() {
-                if saw_time {
-                    if events.last().map_or(true, |&(pt, _)| pt != cur_time) {
-                        events.push((cur_time, cur_val));
-                    } else if let Some(last) = events.last_mut() {
-                        last.1 = cur_val;
-                    }
-                }
-                cur_time = t;
-                saw_time = true;
-            }
-            continue;
-        }
-        // Scalar value change: <0|1|x|z><id>
-        let first = trimmed.as_bytes()[0];
-        if matches!(first, b'0' | b'1' | b'x' | b'X' | b'z' | b'Z') && !trimmed.contains(' ') {
-            let id = &trimmed[1..];
-            if let Some(chs) = id_to_channels.get(id) {
-                let hi = first == b'1';
-                for &ch in chs {
-                    if hi {
-                        cur_val |= 1u64 << ch;
-                    } else {
-                        cur_val &= !(1u64 << ch);
-                    }
-                }
-            }
-            continue;
-        }
-        // Vector value change: b<bits> <id>
-        if matches!(first, b'b' | b'B') {
-            let mut parts = trimmed[1..].split_whitespace();
-            if let (Some(bits), Some(id)) = (parts.next(), parts.next()) {
-                if let Some(chs) = id_to_channels.get(id) {
-                    let bchars: Vec<u8> = bits.bytes().collect();
-                    // VCD vectors are MSB-first, left-extended with '0' if shorter.
-                    let n = chs.len();
-                    for (i, &ch) in chs.iter().enumerate() {
-                        let bit_from_lsb = n - 1 - i;
-                        let hi = if bit_from_lsb < bchars.len() {
-                            bchars[bchars.len() - 1 - bit_from_lsb] == b'1'
-                        } else {
-                            false
-                        };
-                        if hi {
-                            cur_val |= 1u64 << ch;
-                        } else {
-                            cur_val &= !(1u64 << ch);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if saw_time {
-        if events.last().map_or(true, |&(pt, _)| pt != cur_time) {
-            events.push((cur_time, cur_val));
-        } else if let Some(last) = events.last_mut() {
-            last.1 = cur_val;
-        }
-    }
-
-    if names.is_empty() {
-        return Err(format!("Opening {}: no $var definitions found in VCD", path.display()));
-    }
-    if events.is_empty() {
-        return Err(format!("Opening {}: no samples found in VCD", path.display()));
-    }
-
-    let t0 = events[0].0;
-    let t_end = events.last().unwrap().0;
-    let span_ticks = t_end.saturating_sub(t0).max(1);
-
-    // Derive the coarsest lossless tick step (GCD of non-zero timestamp deltas),
-    // capped so total samples stay within 25,000,000 samples.
-    let mut step = 0u128;
-    for w in events.windows(2) {
-        let d = w[1].0.saturating_sub(w[0].0);
-        if d > 0 {
-            step = if step == 0 { d } else { gcd_u128(step, d) };
-        }
-    }
-    if step == 0 {
-        step = 1;
-    }
-    const MAX_VCD_SAMPLES: u128 = 25_000_000;
-    if span_ticks / step > MAX_VCD_SAMPLES {
-        step = (span_ticks + MAX_VCD_SAMPLES - 1) / MAX_VCD_SAMPLES;
-    }
-
-    let sample_ps = step as f64 * timescale_ps;
-    let samplerate = (1e12 / sample_ps).round().clamp(1.0, 1_000_000_000.0) as u64;
-    let channels = names.len();
-    let cap = Capture::new(samplerate, channels);
-    let unit = unitsize_for_channels(channels);
-
-    // Stream samples in chunks so memory stays lean.
-    let mut buf = Vec::with_capacity(65_536 * unit);
-    let mut cur_s = 0u64;
-    let mut val = events[0].1;
-    let total_samples = ((span_ticks / step) as u64).max(1);
-
-    let push_run = |cap: &Capture, buf: &mut Vec<u8>, count: u64, v: u64, unit: usize| {
-        let mut rem = count;
-        while rem > 0 {
-            let chunk = rem.min(65_536) as usize;
-            buf.clear();
-            match unit {
-                1 => buf.resize(chunk, v as u8),
-                2 => {
-                    let bytes = (v as u16).to_le_bytes();
-                    for _ in 0..chunk {
-                        buf.extend_from_slice(&bytes);
-                    }
-                }
-                4 => {
-                    let bytes = (v as u32).to_le_bytes();
-                    for _ in 0..chunk {
-                        buf.extend_from_slice(&bytes);
-                    }
-                }
-                _ => {
-                    let bytes = v.to_le_bytes();
-                    for _ in 0..chunk {
-                        buf.extend_from_slice(&bytes);
-                    }
-                }
-            }
-            cap.append(buf);
-            rem -= chunk as u64;
-        }
-    };
-
-    for &(t, next_v) in &events[1..] {
-        let target = ((t.saturating_sub(t0)) / step) as u64;
-        if target > cur_s {
-            push_run(&cap, &mut buf, target - cur_s, val, unit);
-            cur_s = target;
-        }
-        val = next_v;
-    }
-    if cur_s < total_samples {
-        push_run(&cap, &mut buf, total_samples - cur_s, val, unit);
-    }
-
-    Ok((cap, names))
+    let loaded = crate::sim::load_sim_file(path, None)?;
+    Ok((loaded.capture, loaded.channel_names))
 }
 
 pub fn export_vcd(snap: &Snapshot, names: &[String], path: &Path) -> Result<(), String> {
@@ -1008,11 +734,11 @@ mod tests {
         assert_eq!(back_names, names);
         assert_eq!(s.meta.channels, 64);
         assert_eq!(s.meta.unitsize, 8);
-        let scale = 1_000_000 / s.meta.samplerate;
+        let at_us = |us: f64| -> u64 { (us * 1e-6 * s.meta.samplerate as f64).round() as u64 };
         assert_eq!(s.get(0), 0);
-        assert_eq!(s.get(5 / scale), pattern1);
-        assert_eq!(s.get(20 / scale), pattern2);
-        assert_eq!(s.get(30 / scale), 0);
+        assert_eq!(s.get(at_us(5.0)), pattern1);
+        assert_eq!(s.get(at_us(20.0)), pattern2);
+        assert_eq!(s.get(at_us(30.0)), 0);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1030,12 +756,11 @@ mod tests {
         let s = back.snapshot();
         assert_eq!(n2, names);
         assert_eq!(s.meta.channels, 4);
-        // Sample rate may be exact 1 MHz or GCD-derived (200 kHz since all transitions are multiples of 5 us).
-        let scale = 1_000_000 / s.meta.samplerate;
+        let at_us = |us: f64| -> u64 { (us * 1e-6 * s.meta.samplerate as f64).round() as u64 };
         assert_eq!(s.get(0), 0);
-        assert_eq!(s.get(5 / scale), 0b0101);
-        assert_eq!(s.get(25 / scale), 0b1010);
-        assert_eq!(s.get(40 / scale), 0);
+        assert_eq!(s.get(at_us(5.0)), 0b0101);
+        assert_eq!(s.get(at_us(25.0)), 0b1010);
+        assert_eq!(s.get(at_us(40.0)), 0);
         let _ = std::fs::remove_file(&path);
     }
 

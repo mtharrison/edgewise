@@ -115,10 +115,10 @@ export function DiffPanel() {
           className="pill"
           data-testid="diff-load-btn"
           onClick={() => void loadReferenceFile()}
-          title="Load a .sr or .vcd file as Golden Reference without replacing active capture"
+          title="Load a .sr, .fst, .vcd, or .ghw file as Golden Reference without replacing active capture"
         >
           <FolderOpen size={11} />
-          Load .sr / .vcd…
+          Load .sr / .fst / .vcd…
         </button>
         {diff.reference && (
           <button
@@ -215,7 +215,7 @@ export function DiffPanel() {
 
       {!diff.reference && (
         <div className="hint">
-          Pin the active capture as Golden Reference or load a saved <code>.sr</code> / <code>.vcd</code> trace to compare timing skew, missing/extra edges, and decoded protocol mutations.
+          Pin the active capture as Golden Reference or load a saved <code>.sr</code> / <code>.fst</code> / <code>.vcd</code> / <code>.ghw</code> trace to compare timing skew, missing/extra edges, and decoded protocol mutations.
         </div>
       )}
 

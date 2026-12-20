@@ -16,6 +16,7 @@ import {
   DECODER_COLORS,
   get,
   makeChannels,
+  PALETTE,
   set,
   useStore,
   type ContractScope,
@@ -26,12 +27,14 @@ import {
 } from './store'
 import {
   isSigrokConfig,
+  type BusTrack,
   type CaptureDiffReport,
   type CausalTrace,
   type DecoderConfig,
   type DecoderInst,
   type DetectedProtocol,
   type DeviceInfo,
+  type LoadedCapture,
   type Marker,
   type NativeDecoderConfig,
   type NativeDecoderKind,
@@ -43,6 +46,7 @@ import {
   type SegmentRuleMode,
   type SigrokDecoderConfig,
   type SigrokDecoderInfo,
+  type SimulationMeta,
   type Status,
   type TimingContractResult,
   type TimingContractRule,
@@ -306,6 +310,10 @@ export async function startCapture() {
   try {
     set({
       follow: true,
+      simMeta: null,
+      buses: [],
+      simPicker: null,
+      busHover: null,
       markers: [],
       markerRange: null,
       autoDetect: null,
@@ -345,6 +353,10 @@ export async function clearCapture() {
   if (!(await bridge.confirmClear())) return
   await engine.clear()
   set({
+    simMeta: null,
+    buses: [],
+    simPicker: null,
+    busHover: null,
     markers: [],
     markerRange: null,
     measurement: null,
@@ -533,7 +545,14 @@ export function updateChannel(index: number, patch: Partial<{ name: string; visi
 }
 
 export function showAllChannels() {
-  set({ channels: get().channels.map((c) => ({ ...c, visible: true })) })
+  set({
+    channels: get().channels.map((c) => ({ ...c, visible: true })),
+    buses: get().buses.map((b) => ({ ...b, visible: true }))
+  })
+}
+
+export function updateBus(id: number, patch: Partial<Pick<BusTrack, 'format' | 'visible' | 'color'>>) {
+  set({ buses: get().buses.map((b) => (b.id === id ? { ...b, ...patch } : b)) })
 }
 
 /** Move channel `fromHardwareIndex` before `toHardwareIndex` in the display order. */
@@ -576,7 +595,7 @@ export function resetTrackOrder() {
  */
 export function reorderTrack(fromKey: string, toKey: string) {
   if (fromKey === toKey) return
-  const { channels, decoders, decoderPlacement, reverseChannels, trackOrder } = get()
+  const { channels, decoders, buses, decoderPlacement, reverseChannels, trackOrder } = get()
   if (trackOrder.length === 0 && fromKey.startsWith('ch:') && toKey.startsWith('ch:')) {
     const fromCh = Number(fromKey.slice(3))
     const toCh = Number(toKey.slice(3))
@@ -593,7 +612,7 @@ export function reorderTrack(fromKey: string, toKey: string) {
     set({ channels: visual.reverse() })
     return
   }
-  const visibleKeys = layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder }).map(rowTrackKey)
+  const visibleKeys = layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses }).map(rowTrackKey)
   const a = visibleKeys.indexOf(fromKey)
   const b = visibleKeys.indexOf(toKey)
   if (a < 0 || b < 0) return
@@ -1143,144 +1162,268 @@ export async function autoDetectUartBaud(decoderId: number) {
   toast(`Detected UART baud: ${Math.round(baud)}`)
 }
 
-// ---- files & exports ----
+// ---- files, simulation waveforms & exports ----
+
+export function isSimPath(path: string): boolean {
+  return /\.(fst|vcd|ghw)$/i.test(path)
+}
+
+export function makeBusTracks(sim: SimulationMeta | null | undefined): BusTrack[] {
+  if (!sim || !sim.buses.length) return []
+  return sim.buses.map((b, i) => ({
+    ...b,
+    format: 'hex',
+    color: PALETTE[(i + 4) % PALETTE.length],
+    visible: true
+  }))
+}
+
+export function closeSimPicker() {
+  set({ simPicker: null })
+}
+
+export async function reopenSimPicker() {
+  const sim = get().simMeta
+  if (!sim?.path) return
+  try {
+    const inspect = await engine.inspectSim(sim.path)
+    set({
+      simPicker: {
+        mode: 'capture',
+        inspect,
+        initialSelection: sim.selectedVars.length > 0 ? sim.selectedVars : inspect.defaultSelection
+      }
+    })
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+  }
+}
+
+async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
+  const { names, session, sim } = loaded
+  if (session) {
+    pendingRestore = null
+    inFlightDiffKey = null
+    inFlightDiffPromise = null
+    inFlightDiffToken = null
+    inFlightContractsKey = null
+    inFlightContractsPromise = null
+    inFlightContractsToken = null
+    inFlightPipelineKey = null
+    inFlightPipelinePromise = null
+    inFlightPipelineToken = null
+
+    const prevDecoders = get().decoders
+    await Promise.all(
+      prevDecoders.map((d) => (isSigrokConfig(d.config) ? bridge.sigrokRemoveDecoder?.(d.id) : engine.removeDecoder(d.id)))
+    )
+
+    const channels = restoreSessionChannels(names, session)
+    const decoderIdMap = new Map<number, number>()
+    const restoredDecoders: DecoderInst[] = []
+    const hasSigrokInSession = (session.decoders ?? []).some((d) => d?.config?.kind === 'sigrok')
+    if (hasSigrokInSession && bridge.sigrokListDecoders) {
+      await initSigrokHost()
+    }
+    let sigrokCatalog = get().sigrokHost.decoders
+    if (hasSigrokInSession && sigrokCatalog.length === 0 && bridge.sigrokListDecoders) {
+      const st = await refreshSigrokDecoders(false)
+      sigrokCatalog = st?.decoders ?? []
+    }
+    for (const [idx, rawDec] of (session.decoders ?? []).entries()) {
+      const parsed = parseSessionDecoder(rawDec, names.length, idx)
+      if (!parsed) continue
+      if (isSigrokConfig(parsed.config)) {
+        if (!bridge.sigrokAddDecoder) continue
+        const meta = sigrokCatalog.find((m) => m.id === parsed.config.decoderId)
+        if (!meta) continue
+        let id: number | undefined
+        try {
+          id = await bridge.sigrokAddDecoder(parsed.config, meta)
+          const rows = meta.rows.length > 0 ? [...meta.rows] : ['Annotations']
+          decoderIdMap.set(parsed.id, id)
+          restoredDecoders.push({
+            id,
+            name: parsed.name || meta.name || meta.id,
+            color: parsed.color,
+            config: parsed.config,
+            rows,
+            visible: parsed.visible,
+            error: null,
+            sigrokMeta: meta
+          })
+        } catch {
+          if (id !== undefined) await bridge.sigrokRemoveDecoder?.(id)
+        }
+        continue
+      }
+      let id: number | undefined
+      try {
+        id = await engine.addDecoder(parsed.config)
+        const rows = await engine.decoderRows(parsed.config)
+        decoderIdMap.set(parsed.id, id)
+        restoredDecoders.push({
+          id,
+          name: parsed.name || DECODER_NAMES[parsed.config.kind],
+          color: parsed.color,
+          config: parsed.config,
+          rows,
+          visible: parsed.visible
+        })
+      } catch {
+        if (id !== undefined) await engine.removeDecoder(id)
+      }
+    }
+
+    const markers = restoreSessionUnifiedMarkers(session)
+    const segmentRules = remapSegmentRules(session.segmentRules, decoderIdMap)
+    const contractRules = filterTimingContracts(session.timingContracts?.rules, names.length)
+    const contractScope: ContractScope = session.timingContracts?.scope === 'markers' ? 'markers' : 'full'
+    const { specs: pipelineSpecs, activeSpecId } = remapPipelineSpecs(
+      session.pipelineSpecs?.specs,
+      session.pipelineSpecs?.activeSpecId,
+      decoderIdMap,
+      names.length
+    )
+    const initial = useStore.getInitialState()
+
+    set({
+      channels,
+      decoders: restoredDecoders,
+      simMeta: null,
+      buses: [],
+      simPicker: null,
+      busHover: null,
+      follow: true,
+      markers,
+      markerRange: null,
+      segmentRules,
+      measurement: null,
+      autoDetect: null,
+      table: { ...initial.table, decoder: restoredDecoders[0]?.id ?? null },
+      contracts: {
+        ...initial.contracts,
+        scope: contractScope,
+        rules: contractRules,
+        selectedContractId: contractRules[0]?.id ?? null
+      },
+      pipeline: {
+        ...initial.pipeline,
+        specs: pipelineSpecs,
+        activeSpecId
+      }
+    })
+
+    for (const d of restoredDecoders) {
+      if (isSigrokConfig(d.config)) void runSigrokDecode(d.id)
+      else engine.decode(d.id)
+    }
+  } else {
+    const buses = makeBusTracks(sim)
+    set({
+      channels: makeChannels(names.length, names),
+      simMeta: sim ?? null,
+      buses,
+      simPicker: null,
+      busHover: null,
+      follow: true,
+      markers: [],
+      markerRange: null,
+      segmentRules: [],
+      autoDetect: null,
+      contracts: resetContractEvaluationState(get().contracts),
+      pipeline: resetPipelineReportState(get().pipeline)
+    })
+  }
+  loadingFile = false
+  await pollStatus()
+  fit()
+  const base = path.split(/[\\/]/).pop() ?? path
+  if (sim && sim.buses.length > 0) {
+    toast(`Opened ${base} (${names.length} pins, ${sim.buses.length} ${sim.buses.length === 1 ? 'bus' : 'buses'})`)
+  } else {
+    toast(`Opened ${base}`)
+  }
+}
+
+async function applyLoadedReference(path: string, selectedVars: number[] | null): Promise<ReferenceSummary | null> {
+  const ref = await engine.loadReferenceFile(path, selectedVars)
+  const cur = get().diff
+  const nextAnchor = cur.anchor === 'trigger' && ref.trigger === null && ref.firstEdgeSample !== null ? 'firstEdge' : cur.anchor
+  set({
+    simPicker: null,
+    diff: {
+      ...cur,
+      reference: ref,
+      anchor: nextAnchor,
+      report: null,
+      reportKey: null,
+      error: null
+    }
+  })
+  toast(`Loaded "${path.split(/[\\/]/).pop()}" as Golden Reference`)
+  if (get().status.samples > 0 && !isBusy(get().status)) {
+    await runCaptureDiff()
+  }
+  return ref
+}
+
+export async function loadSimSelection(
+  path: string,
+  selectedVars: number[] | null,
+  mode: 'capture' | 'reference' = 'capture'
+): Promise<ReferenceSummary | null> {
+  if (mode === 'reference') {
+    try {
+      return await applyLoadedReference(path, selectedVars)
+    } catch (e) {
+      toast(String((e as Error).message ?? e))
+      return null
+    }
+  }
+  loadingFile = true
+  try {
+    const loaded =
+      typeof engine.loadSim === 'function' ? await engine.loadSim(path, selectedVars) : await engine.loadSession(path)
+    await applyLoadedCapture(path, loaded ?? (await engine.loadSession(path)))
+    return null
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return null
+  } finally {
+    loadingFile = false
+  }
+}
 
 export async function openFile() {
   const path = await bridge.openDialog()
   if (!path) return
+  if (isSimPath(path) && typeof engine.inspectSim === 'function') {
+    try {
+      const inspect = await engine.inspectSim(path)
+      if (inspect?.needsPicker) {
+        set({
+          simPicker: {
+            mode: 'capture',
+            inspect,
+            initialSelection: inspect.defaultSelection
+          }
+        })
+        return
+      }
+      if (inspect) {
+        await loadSimSelection(path, null, 'capture')
+        return
+      }
+    } catch (e) {
+      toast(String((e as Error).message ?? e))
+      return
+    }
+  }
   loadingFile = true
   try {
     const loaded = await engine.loadSession(path)
-    const { names, session } = loaded
-    if (session) {
-      pendingRestore = null
-      inFlightDiffKey = null
-      inFlightDiffPromise = null
-      inFlightDiffToken = null
-      inFlightContractsKey = null
-      inFlightContractsPromise = null
-      inFlightContractsToken = null
-      inFlightPipelineKey = null
-      inFlightPipelinePromise = null
-      inFlightPipelineToken = null
-
-      const prevDecoders = get().decoders
-      await Promise.all(
-        prevDecoders.map((d) => (isSigrokConfig(d.config) ? bridge.sigrokRemoveDecoder?.(d.id) : engine.removeDecoder(d.id)))
-      )
-
-      const channels = restoreSessionChannels(names, session)
-      const decoderIdMap = new Map<number, number>()
-      const restoredDecoders: DecoderInst[] = []
-      const hasSigrokInSession = (session.decoders ?? []).some((d) => d?.config?.kind === 'sigrok')
-      if (hasSigrokInSession && bridge.sigrokListDecoders) {
-        await initSigrokHost()
-      }
-      let sigrokCatalog = get().sigrokHost.decoders
-      if (hasSigrokInSession && sigrokCatalog.length === 0 && bridge.sigrokListDecoders) {
-        const st = await refreshSigrokDecoders(false)
-        sigrokCatalog = st?.decoders ?? []
-      }
-      for (const [idx, rawDec] of (session.decoders ?? []).entries()) {
-        const parsed = parseSessionDecoder(rawDec, names.length, idx)
-        if (!parsed) continue
-        if (isSigrokConfig(parsed.config)) {
-          if (!bridge.sigrokAddDecoder) continue
-          const meta = sigrokCatalog.find((m) => m.id === parsed.config.decoderId)
-          if (!meta) continue
-          let id: number | undefined
-          try {
-            id = await bridge.sigrokAddDecoder(parsed.config, meta)
-            const rows = meta.rows.length > 0 ? [...meta.rows] : ['Annotations']
-            decoderIdMap.set(parsed.id, id)
-            restoredDecoders.push({
-              id,
-              name: parsed.name || meta.name || meta.id,
-              color: parsed.color,
-              config: parsed.config,
-              rows,
-              visible: parsed.visible,
-              error: null,
-              sigrokMeta: meta
-            })
-          } catch {
-            if (id !== undefined) await bridge.sigrokRemoveDecoder?.(id)
-          }
-          continue
-        }
-        let id: number | undefined
-        try {
-          id = await engine.addDecoder(parsed.config)
-          const rows = await engine.decoderRows(parsed.config)
-          decoderIdMap.set(parsed.id, id)
-          restoredDecoders.push({
-            id,
-            name: parsed.name || DECODER_NAMES[parsed.config.kind],
-            color: parsed.color,
-            config: parsed.config,
-            rows,
-            visible: parsed.visible
-          })
-        } catch {
-          if (id !== undefined) await engine.removeDecoder(id)
-        }
-      }
-
-      const markers = restoreSessionUnifiedMarkers(session)
-      const segmentRules = remapSegmentRules(session.segmentRules, decoderIdMap)
-      const contractRules = filterTimingContracts(session.timingContracts?.rules, names.length)
-      const contractScope: ContractScope = session.timingContracts?.scope === 'markers' ? 'markers' : 'full'
-      const { specs: pipelineSpecs, activeSpecId } = remapPipelineSpecs(
-        session.pipelineSpecs?.specs,
-        session.pipelineSpecs?.activeSpecId,
-        decoderIdMap,
-        names.length
-      )
-      const initial = useStore.getInitialState()
-
-      set({
-        channels,
-        decoders: restoredDecoders,
-        follow: true,
-        markers,
-        markerRange: null,
-        segmentRules,
-        measurement: null,
-        autoDetect: null,
-        table: { ...initial.table, decoder: restoredDecoders[0]?.id ?? null },
-        contracts: {
-          ...initial.contracts,
-          scope: contractScope,
-          rules: contractRules,
-          selectedContractId: contractRules[0]?.id ?? null
-        },
-        pipeline: {
-          ...initial.pipeline,
-          specs: pipelineSpecs,
-          activeSpecId
-        }
-      })
-
-      for (const d of restoredDecoders) {
-        if (isSigrokConfig(d.config)) void runSigrokDecode(d.id)
-        else engine.decode(d.id)
-      }
-    } else {
-      set({
-        channels: makeChannels(names.length, names),
-        follow: true,
-        markers: [],
-        markerRange: null,
-        segmentRules: [],
-        autoDetect: null,
-        contracts: resetContractEvaluationState(get().contracts),
-        pipeline: resetPipelineReportState(get().pipeline)
-      })
-    }
-    loadingFile = false
-    await pollStatus()
-    fit()
-    toast(`Opened ${path.split(/[\\/]/).pop()}`)
+    await applyLoadedCapture(path, loaded)
   } catch (e) {
     toast(String((e as Error).message ?? e))
   } finally {
@@ -1400,25 +1543,26 @@ export async function pinReference(): Promise<ReferenceSummary | null> {
 export async function loadReferenceFile(): Promise<ReferenceSummary | null> {
   const path = await bridge.openDialog()
   if (!path) return null
-  try {
-    const ref = await engine.loadReferenceFile(path)
-    const cur = get().diff
-    const nextAnchor = cur.anchor === 'trigger' && ref.trigger === null && ref.firstEdgeSample !== null ? 'firstEdge' : cur.anchor
-    set({
-      diff: {
-        ...cur,
-        reference: ref,
-        anchor: nextAnchor,
-        report: null,
-        reportKey: null,
-        error: null
+  if (isSimPath(path) && typeof engine.inspectSim === 'function') {
+    try {
+      const inspect = await engine.inspectSim(path)
+      if (inspect?.needsPicker) {
+        set({
+          simPicker: {
+            mode: 'reference',
+            inspect,
+            initialSelection: inspect.defaultSelection
+          }
+        })
+        return null
       }
-    })
-    toast(`Loaded "${path.split(/[\\/]/).pop()}" as Golden Reference`)
-    if (get().status.samples > 0 && !isBusy(get().status)) {
-      await runCaptureDiff()
+    } catch (e) {
+      toast(String((e as Error).message ?? e))
+      return null
     }
-    return ref
+  }
+  try {
+    return await applyLoadedReference(path, null)
   } catch (e) {
     toast(String((e as Error).message ?? e))
     return null

@@ -7,6 +7,7 @@ use logic_core::diff::{CaptureDiffReport, DiffAnchor, ReferenceSummary};
 use logic_core::engine;
 use logic_core::pipeline::{PipelineSpec, PipelineTraceReport};
 use logic_core::session::EdgewiseSession;
+use logic_core::sim::{BusFormat, SimInspectResult};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use serde_json::{json, Value};
@@ -79,9 +80,53 @@ impl Task for TracePipelineTask {
     }
 }
 
+fn parse_bus_format(s: &str) -> Result<BusFormat> {
+    serde_json::from_value(Value::String(s.to_ascii_lowercase())).map_err(err)
+}
+
+pub struct InspectSimTask {
+    engine: Arc<engine::Engine>,
+    path: PathBuf,
+}
+
+impl Task for InspectSimTask {
+    type Output = SimInspectResult;
+    type JsValue = napi::JsUnknown;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.engine.inspect_sim(&self.path).map_err(err)
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        env.to_js_value(&output)
+    }
+}
+
+pub struct LoadSimTask {
+    engine: Arc<engine::Engine>,
+    path: PathBuf,
+    selected_vars: Option<Vec<usize>>,
+}
+
+impl Task for LoadSimTask {
+    type Output = engine::LoadedCapture;
+    type JsValue = napi::JsUnknown;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.engine
+            .load_sim(&self.path, self.selected_vars.as_deref())
+            .map_err(err)
+    }
+
+    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        env.to_js_value(&output)
+    }
+}
+
 pub struct LoadReferenceTask {
     engine: Arc<engine::Engine>,
     path: PathBuf,
+    selected_vars: Option<Vec<usize>>,
 }
 
 impl Task for LoadReferenceTask {
@@ -89,7 +134,9 @@ impl Task for LoadReferenceTask {
     type JsValue = napi::JsUnknown;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.engine.load_reference_file(&self.path).map_err(err)
+        self.engine
+            .load_reference_file_with_signals(&self.path, self.selected_vars.as_deref())
+            .map_err(err)
     }
 
     fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -458,6 +505,75 @@ impl Engine {
         to_json(self.inner.load_with_session(Path::new(&path)).map_err(err)?)
     }
 
+    // ---- simulation waveforms (wellen: FST, VCD, GHW) ----
+
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn inspect_sim(&self, path: String) -> AsyncTask<InspectSimTask> {
+        AsyncTask::new(InspectSimTask {
+            engine: self.inner.clone(),
+            path: PathBuf::from(path),
+        })
+    }
+
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn load_sim(&self, path: String, selected_vars: Option<Vec<u32>>) -> AsyncTask<LoadSimTask> {
+        AsyncTask::new(LoadSimTask {
+            engine: self.inner.clone(),
+            path: PathBuf::from(path),
+            selected_vars: selected_vars.map(|v| v.into_iter().map(|i| i as usize).collect()),
+        })
+    }
+
+    #[napi]
+    pub fn sim_meta(&self) -> Result<Value> {
+        to_json(self.inner.sim_meta())
+    }
+
+    #[napi]
+    pub fn scalar_states(
+        &self,
+        channel: u32,
+        start: f64,
+        end: f64,
+        min_width: f64,
+        limit: u32,
+    ) -> Result<Value> {
+        to_json(self.inner.scalar_states(
+            channel as usize,
+            start.max(0.0) as u64,
+            end.max(0.0) as u64,
+            min_width,
+            limit as usize,
+        ))
+    }
+
+    #[napi]
+    pub fn bus_spans(
+        &self,
+        bus_id: u32,
+        start: f64,
+        end: f64,
+        min_width: f64,
+        format: String,
+        limit: u32,
+    ) -> Result<Value> {
+        let fmt = parse_bus_format(&format)?;
+        to_json(self.inner.bus_spans(
+            bus_id,
+            start.max(0.0) as u64,
+            end.max(0.0) as u64,
+            min_width,
+            fmt,
+            limit as usize,
+        ))
+    }
+
+    #[napi]
+    pub fn bus_value_at(&self, bus_id: u32, sample: f64, format: String) -> Result<Value> {
+        let fmt = parse_bus_format(&format)?;
+        to_json(self.inner.bus_value_at(bus_id, sample.max(0.0) as u64, fmt))
+    }
+
     #[napi]
     pub fn save(&self, path: String, names: Vec<String>, session: Option<Value>) -> Result<()> {
         let snap = self.inner.snapshot();
@@ -483,10 +599,11 @@ impl Engine {
     }
 
     #[napi(ts_return_type = "Promise<unknown>")]
-    pub fn load_reference_file(&self, path: String) -> AsyncTask<LoadReferenceTask> {
+    pub fn load_reference_file(&self, path: String, selected_vars: Option<Vec<u32>>) -> AsyncTask<LoadReferenceTask> {
         AsyncTask::new(LoadReferenceTask {
             engine: self.inner.clone(),
             path: PathBuf::from(path),
+            selected_vars: selected_vars.map(|v| v.into_iter().map(|i| i as usize).collect()),
         })
     }
 

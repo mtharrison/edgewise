@@ -25,7 +25,8 @@ const ENGINE_METHODS = new Set([
   'pinReference', 'loadReferenceFile', 'clearReference', 'referenceStatus', 'referenceRender', 'computeDiff',
   'suggestTimingContracts', 'evaluateTimingContracts',
   'suggestPipelines', 'tracePipeline',
-  'load', 'loadSession', 'save', 'exportVcd'
+  'load', 'loadSession', 'save', 'exportVcd',
+  'inspectSim', 'loadSim', 'simMeta', 'scalarStates', 'busSpans', 'busValueAt'
 ])
 
 const userFirmwareDir = join(app.getPath('userData'), 'firmware')
@@ -231,9 +232,9 @@ app.whenReady().then(() => {
   ipcMain.handle('dialog:open', async () => {
     const r = await dialog.showOpenDialog(win!, {
       filters: [
-        { name: 'Capture files', extensions: ['sr', 'vcd'] },
-        { name: 'sigrok session', extensions: ['sr'] },
-        { name: 'Value Change Dump', extensions: ['vcd'] }
+        { name: 'Captures & Simulations', extensions: ['sr', 'fst', 'vcd', 'ghw'] },
+        { name: 'Simulation Waveforms (FST / VCD / GHW)', extensions: ['fst', 'vcd', 'ghw'] },
+        { name: 'sigrok session', extensions: ['sr'] }
       ],
       properties: ['openFile']
     })

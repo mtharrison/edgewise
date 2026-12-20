@@ -16,6 +16,7 @@ import {
   openFile,
   pageBy,
   pinReference,
+  reopenSimPicker,
   resetSettings,
   resetTrackOrder,
   runAutoDetect,
@@ -70,7 +71,7 @@ export function CommandPalette() {
       {
         id: 'diff-load',
         category: 'Capture Diff',
-        title: 'Load Reference File (.sr or .vcd) for Diff…',
+        title: 'Load Reference File (.sr / .fst / .vcd / .ghw) for Diff…',
         run: () => {
           set({ inspectorTab: 'diff' })
           void loadReferenceFile()
@@ -168,7 +169,16 @@ export function CommandPalette() {
       { id: 'export-json', category: 'Export', title: 'Export Decoded Data as JSON…', run: () => exportDecoded('json', null) },
       { id: 'export-vcd', category: 'Export', title: 'Export Waveform as VCD…', hint: '⌘E', run: () => saveFile('vcd') },
       { id: 'save-sr', category: 'File', title: 'Save sigrok Session (.sr)…', hint: '⌘S', run: () => saveFile('sr') },
-      { id: 'open-file', category: 'File', title: 'Open Capture (.sr or .vcd)…', hint: '⌘O', run: () => openFile() },
+      { id: 'open-file', category: 'File', title: 'Open Capture or Simulation (.sr / .fst / .vcd / .ghw)…', hint: '⌘O', run: () => openFile() },
+      {
+        id: 'pick-sim-signals',
+        category: 'Simulation',
+        title: 'Pick Simulation Signals ($scope Hierarchy)…',
+        run: () => {
+          if (!get().simMeta) toast('Open a .fst, .vcd, or .ghw simulation file first')
+          else void reopenSimPicker()
+        }
+      },
       { id: 'capture-toggle', category: 'Capture', title: 'Start / Stop Capture', hint: 'Space', run: () => toggleCapture() },
       { id: 'fit', category: 'View', title: 'Zoom to Fit Capture', hint: 'F', run: () => { set({ follow: false }); fit() } },
       { id: 'page-left', category: 'View', title: 'Page Left (Previous Viewport)', hint: 'PgUp / ⇧←', run: () => pageBy(-1) },

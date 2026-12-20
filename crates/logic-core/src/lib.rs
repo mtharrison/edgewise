@@ -8,4 +8,5 @@ pub mod engine;
 pub mod formats;
 pub mod pipeline;
 pub mod session;
+pub mod sim;
 pub mod trigger;
