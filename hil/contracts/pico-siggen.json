@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "pico-spi-mosi-setup",
+      "name": "SPI MOSI Setup to SCK Rising (>= 2.5 us)",
+      "sourceCh": "MOSI",
+      "sourceEdge": "any",
+      "targetCh": "SCK",
+      "targetEdge": "rising",
+      "search": "next",
+      "qualifierCh": "CS",
+      "qualifierHigh": false,
+      "minNs": 2500.0,
+      "timeoutNs": 25000.0
+    },
+    {
+      "id": "pico-spi-mosi-hold",
+      "name": "SPI MOSI Hold after SCK Rising (>= 8 us)",
+      "sourceCh": "MOSI",
+      "sourceEdge": "any",
+      "targetCh": "SCK",
+      "targetEdge": "rising",
+      "search": "prev",
+      "qualifierCh": "CS",
+      "qualifierHigh": false,
+      "minNs": 8000.0,
+      "timeoutNs": 30000.0
+    },
+    {
+      "id": "pico-spi-cs-setup",
+      "name": "SPI CS Assert to First SCK Rising (8..25 us)",
+      "sourceCh": "CS",
+      "sourceEdge": "falling",
+      "targetCh": "SCK",
+      "targetEdge": "rising",
+      "search": "next",
+      "minNs": 8000.0,
+      "maxNs": 25000.0,
+      "timeoutNs": 40000.0
+    },
+    {
+      "id": "pico-spi-cs-hold",
+      "name": "SPI CS Hold after Last SCK Falling (5..20 us)",
+      "sourceCh": "CS",
+      "sourceEdge": "rising",
+      "targetCh": "SCK",
+      "targetEdge": "falling",
+      "search": "prev",
+      "minNs": 5000.0,
+      "maxNs": 20000.0,
+      "timeoutNs": 40000.0
+    },
+    {
+      "id": "pico-i2c-sda-setup",
+      "name": "I2C SDA Setup to SCL Rising (>= 2.5 us)",
+      "sourceCh": "SDA",
+      "sourceEdge": "any",
+      "targetCh": "SCL",
+      "targetEdge": "rising",
+      "search": "next",
+      "qualifierCh": "SCL",
+      "qualifierHigh": false,
+      "minNs": 2500.0,
+      "timeoutNs": 25000.0
+    },
+    {
+      "id": "pico-i2c-scl-low",
+      "name": "I2C SCL Low Pulse Width (6..16 us)",
+      "sourceCh": "SCL",
+      "sourceEdge": "falling",
+      "targetCh": "SCL",
+      "targetEdge": "rising",
+      "search": "next",
+      "minNs": 6000.0,
+      "maxNs": 16000.0,
+      "timeoutNs": 30000.0
+    }
+  ]
+}

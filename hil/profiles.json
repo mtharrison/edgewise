@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "channels": ["TX", "SCL", "SDA", "SCK", "MOSI", "MISO", "CS", "PWM"],
+  "profiles": {
+    "fx2": {
+      "description": "Cypress FX2 / fx2lafw 8-channel analyzer wired to Pico HIL signal generator",
+      "driverMatch": ["fx2lafw", "fx2"],
+      "rates": [1000000, 8000000, 16000000, 24000000],
+      "duration": "250ms",
+      "sustainedDuration": "2s",
+      "trigger": "D0=falling",
+      "pretrigger": 0.05,
+      "decoders": "decoders/pico-siggen.json",
+      "contracts": "contracts/pico-siggen.json",
+      "strictContracts": true,
+      "expected": {
+        "uartLines": ["EDGEWISE-HIL-OK", "SEQ=0123456789"],
+        "uartMaxErrors": 0,
+        "i2cData": ["Write 0x50", "0x10", "0xDE", "0xAD", "Write 0x50", "0x10", "Read 0x50", "0xBE", "0xEF"],
+        "spiMosi": [
+          ["0x9F", "0x00", "0x00", "0x00"],
+          ["0xA5", "0x5A", "0x12", "0x34"]
+        ],
+        "spiMiso": [
+          ["0xFF", "0xEF", "0x40", "0x18"],
+          ["0xCA", "0xFE", "0xBA", "0xBE"]
+        ],
+        "pwm": {
+          "minCycles": 100,
+          "freqHz": 10000,
+          "freqTolerancePct": 5,
+          "dutyPct": 25.0,
+          "dutyTolerancePct": 3.0
+        }
+      }
+    },
+    "saleae": {
+      "description": "Genuine Saleae Logic 8 (2nd gen) wired to Pico HIL signal generator",
+      "driverMatch": ["saleae"],
+      "rates": [1000000, 5000000, 10000000, 25000000],
+      "duration": "250ms",
+      "sustainedDuration": "2s",
+      "trigger": "D0=falling",
+      "pretrigger": 0.05,
+      "decoders": "decoders/pico-siggen.json",
+      "contracts": "contracts/pico-siggen.json",
+      "strictContracts": true,
+      "expected": {
+        "uartLines": ["EDGEWISE-HIL-OK", "SEQ=0123456789"],
+        "uartMaxErrors": 0,
+        "i2cData": ["Write 0x50", "0x10", "0xDE", "0xAD", "Write 0x50", "0x10", "Read 0x50", "0xBE", "0xEF"],
+        "spiMosi": [
+          ["0x9F", "0x00", "0x00", "0x00"],
+          ["0xA5", "0x5A", "0x12", "0x34"]
+        ],
+        "spiMiso": [
+          ["0xFF", "0xEF", "0x40", "0x18"],
+          ["0xCA", "0xFE", "0xBA", "0xBE"]
+        ],
+        "pwm": {
+          "minCycles": 100,
+          "freqHz": 10000,
+          "freqTolerancePct": 5,
+          "dutyPct": 25.0,
+          "dutyTolerancePct": 3.0
+        }
+      }
+    },
+    "sigrok": {
+      "description": "sigrok-cli analyzer (SLogic, DSLogic, Kingst, Pico-LA, fx2lafw via sigrok) wired to Pico HIL signal generator",
+      "driverMatch": ["sigrok"],
+      "rates": [1000000, 4000000, 8000000, 16000000],
+      "duration": "250ms",
+      "sustainedDuration": "1s",
+      "trigger": "D0=falling",
+      "pretrigger": 0.05,
+      "decoders": "decoders/pico-siggen.json",
+      "contracts": "contracts/pico-siggen.json",
+      "strictContracts": true,
+      "expected": {
+        "uartLines": ["EDGEWISE-HIL-OK", "SEQ=0123456789"],
+        "uartMaxErrors": 0,
+        "i2cData": ["Write 0x50", "0x10", "0xDE", "0xAD", "Write 0x50", "0x10", "Read 0x50", "0xBE", "0xEF"],
+        "spiMosi": [
+          ["0x9F", "0x00", "0x00", "0x00"],
+          ["0xA5", "0x5A", "0x12", "0x34"]
+        ],
+        "spiMiso": [
+          ["0xFF", "0xEF", "0x40", "0x18"],
+          ["0xCA", "0xFE", "0xBA", "0xBE"]
+        ],
+        "pwm": {
+          "minCycles": 100,
+          "freqHz": 10000,
+          "freqTolerancePct": 5,
+          "dutyPct": 25.0,
+          "dutyTolerancePct": 3.0
+        }
+      }
+    },
+    "demo": {
+      "description": "Built-in synthetic demo generator for harness self-test without physical USB hardware",
+      "driverMatch": ["demo"],
+      "rates": [20000000, 25000000],
+      "duration": "40ms",
+      "sustainedDuration": "100ms",
+      "trigger": null,
+      "pretrigger": 0.05,
+      "decoders": "decoders/demo.json",
+      "contracts": "contracts/demo.json",
+      "strictContracts": true,
+      "expected": {
+        "uartLines": ["Hello from Edgewise!", "temp=23.5C"],
+        "uartMaxErrors": 0,
+        "i2cData": ["Write 0x50", "0x10", "0xDE", "0xAD", "Write 0x50", "0x10", "Read 0x50", "0xBE", "0xEF"],
+        "spiMosi": [
+          ["0x9F", "0x00", "0x00", "0x00"]
+        ],
+        "spiMiso": [
+          ["0xFF", "0xEF", "0x40", "0x18"]
+        ],
+        "pwm": {
+          "minCycles": 50,
+          "freqHz": 10000,
+          "freqTolerancePct": 5,
+          "dutyRangePct": [5.0, 95.0]
+        }
+      }
+    }
+  }
+}

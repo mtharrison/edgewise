@@ -123,3 +123,7 @@ edgewise report capture.vcd --format json
 ## GitHub Actions CI example
 
 Copy [docs/examples/edgewise-ci.yml](examples/edgewise-ci.yml) into `.github/workflows/edgewise-ci.yml` in your firmware or FPGA repository and commit `.edgewise/contracts.json` (see [docs/examples/contracts.json](examples/contracts.json)).
+
+## Hardware-in-the-Loop (HIL) bench verification
+
+For physical analyzer verification (FX2, Saleae Logic 8, `sigrok-cli`) driven by a Raspberry Pi Pico signal generator, see [`hil/README.md`](../hil/README.md) and the self-hosted bench workflow example [`docs/examples/edgewise-hil.yml`](examples/edgewise-hil.yml).
