@@ -3,7 +3,7 @@
 //! work runs on background threads.
 
 use crate::analyze::{self, Anomaly, AutoDetectResult, ChannelStats};
-use crate::capture::{Capture, Snapshot};
+use crate::capture::{channel_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::contracts::{self, TimingContractResult, TimingContractRule};
 use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, TerminalLine};
 use crate::devices::{self, sigrok};
@@ -241,7 +241,7 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("acquisition".into())
             .spawn(move || {
-                let unit = if channels > 8 { 2 } else { 1 };
+                let unit = unitsize_for_channels(channels);
                 let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit);
                 let capped = capped && opts.sample_limit == 0;
                 let mut feeder = Feeder::with_pulse(
@@ -335,7 +335,10 @@ impl Engine {
         if sample >= s.len {
             return None;
         }
-        let m = 1u16 << channel;
+        let m = channel_mask(channel);
+        if m == 0 {
+            return None;
+        }
         let high = s.get(sample) & m != 0;
         let start = s.prev_change(m, sample).unwrap_or(0);
         let next = s.next_change(m, sample);
@@ -449,7 +452,7 @@ impl Engine {
         if snap.len == 0 {
             return Err("No capture samples to pin as Golden Reference".into());
         }
-        let ch_count = snap.meta.channels.min(16);
+        let ch_count = snap.meta.channels.min(MAX_CHANNELS);
         let channels: Vec<String> = (0..ch_count)
             .map(|i| {
                 channel_names
@@ -528,7 +531,7 @@ impl Engine {
         anchor: DiffAnchor,
         cur_marker_a: Option<u64>,
         cur_channels: Vec<String>,
-    ) -> Option<Vec<u16>> {
+    ) -> Option<Vec<u64>> {
         let ref_cap = self.reference.lock().clone()?;
         let cur_snap = self.snapshot();
         diff::render_reference(

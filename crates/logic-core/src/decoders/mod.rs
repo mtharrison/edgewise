@@ -198,7 +198,7 @@ impl DecoderConfig {
 
 #[inline]
 pub(crate) fn bit(snap: &Snapshot, ch: u8, i: u64) -> bool {
-    snap.get(i) >> ch & 1 == 1
+    (snap.get(i) & crate::capture::channel_mask(ch)) != 0
 }
 
 /// Annotations visible in [start, end), merging ones narrower than `min_w`

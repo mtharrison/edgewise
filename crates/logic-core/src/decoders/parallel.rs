@@ -1,5 +1,5 @@
 use super::{class, fmt_value, Annotation, Format};
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -38,16 +38,16 @@ impl Default for ParallelConfig {
 }
 
 pub fn decode(c: &ParallelConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn FnMut(Annotation)) {
-    if c.channels.is_empty() || c.channels.len() > 16 {
+    if c.channels.is_empty() || c.channels.len() > 32 {
         return;
     }
     let width = c.channels.len() as u8;
-    let en_m = c.enable.map_or(0u16, |ch| 1u16 << ch);
-    let enabled = |v: u16| en_m == 0 || ((v & en_m != 0) != c.enable_active_low);
-    let read_bus = |v: u16| -> u32 {
+    let en_m = c.enable.map_or(0u64, channel_mask);
+    let enabled = |v: u64| en_m == 0 || ((v & en_m != 0) != c.enable_active_low);
+    let read_bus = |v: u64| -> u32 {
         let mut acc = 0u32;
         for (i, &ch) in c.channels.iter().enumerate() {
-            if (v >> ch) & 1 != 0 {
+            if (v & channel_mask(ch)) != 0 {
                 acc |= 1 << i;
             }
         }
@@ -55,7 +55,7 @@ pub fn decode(c: &ParallelConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut d
     };
 
     if let Some(clk) = c.clk {
-        let clk_m = 1u16 << clk;
+        let clk_m = channel_mask(clk);
         let mut prev = s.get(0);
         let mut pos = 0u64;
         let mut n = 0u32;
@@ -92,7 +92,7 @@ pub fn decode(c: &ParallelConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut d
         // Unclocked parallel bus: emit span for every bus value change while enabled.
         let mut mask = en_m;
         for &ch in &c.channels {
-            mask |= 1u16 << ch;
+            mask |= channel_mask(ch);
         }
         let mut v0 = s.get(0);
         let mut span_start = 0u64;

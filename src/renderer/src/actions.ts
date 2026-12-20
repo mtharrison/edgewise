@@ -555,7 +555,7 @@ export const DECODER_DESC: Record<DecoderKind, string> = {
   can: 'CAN 2.0A / 2.0B with CRC-15 & stuff errors',
   onewire: 'Dallas / Maxim 1-Wire (DS18B20, EEPROM)',
   i2s: 'Stereo digital audio (Philips / LJ / RJ)',
-  parallel: '2–16 bit clocked or async parallel bus',
+  parallel: '2–32 bit clocked or async parallel bus',
   ws2812: 'NeoPixel RGB/RGBW LEDs with color swatches',
   pwm: 'Per-cycle duty cycle % and frequency'
 }

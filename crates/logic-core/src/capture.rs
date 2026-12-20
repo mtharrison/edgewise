@@ -1,33 +1,105 @@
 //! Append-only sample storage with per-chunk mipmaps.
 //!
-//! Samples are packed as 1 or 2 bytes (`unitsize`), one bit per channel.
-//! Storage is split into fixed-size chunks. Full chunks are immutable and
-//! shared via `Arc`, so readers take a cheap [`Snapshot`] and never block the
-//! acquisition thread for longer than a chunk append.
+//! Samples are packed as 1, 2, 4, or 8 bytes (`unitsize`), one bit per channel
+//! (up to 64 digital channels). Storage is split into fixed-size chunks. Full
+//! chunks are immutable and shared via `Arc`, so readers take a cheap
+//! [`Snapshot`] and never block the acquisition thread for longer than a chunk
+//! append.
 //!
-//! Each chunk carries a 4-level summary tree (fan-out 32). A node records the
-//! first sample, last sample, and a mask of channels that toggled inside it.
-//! That lets rendering and edge search skip millions of idle samples.
+//! Each chunk carries a 4-level summary tree (fan-out 32) stored at the exact
+//! sample word width (`u8`, `u16`, `u32`, or `u64`) so 8-channel and 16-channel
+//! captures pay zero extra memory overhead. A node records the first sample,
+//! last sample, and a mask of channels that toggled inside it, letting
+//! rendering and edge search skip millions of idle samples.
 
 use parking_lot::Mutex;
+use std::ops::{BitOr, BitOrAssign, BitXor};
 use std::sync::Arc;
 
 pub const CHUNK_BITS: u32 = 20;
 pub const CHUNK: usize = 1 << CHUNK_BITS;
+pub const MAX_CHANNELS: usize = 64;
 const FAN_BITS: u32 = 5;
 const LEVELS: usize = 4; // 32^4 == 2^20 == CHUNK
 
+/// Compact storage width in bytes (1, 2, 4, or 8) for `channels` digital channels.
+#[inline]
+pub fn unitsize_for_channels(channels: usize) -> usize {
+    match channels {
+        0..=8 => 1,
+        9..=16 => 2,
+        17..=32 => 4,
+        _ => 8,
+    }
+}
+
+/// Single-channel bitmask for `channel` in `0..64`, or `0` if out of range.
+#[inline]
+pub fn channel_mask(channel: u8) -> u64 {
+    if (channel as usize) < MAX_CHANNELS {
+        1u64 << channel
+    } else {
+        0
+    }
+}
+
+/// Bitmask covering channels `0..channels` (clamped at 64).
+#[inline]
+pub fn all_channels_mask(channels: usize) -> u64 {
+    match channels {
+        0 => 0,
+        1..=63 => (1u64 << channels) - 1,
+        _ => u64::MAX,
+    }
+}
+
+/// Decode sample `i` from a packed little-endian byte slice with `unitsize` in `{1, 2, 4, 8}`.
+#[inline]
+pub fn read_sample(data: &[u8], unitsize: usize, i: usize) -> u64 {
+    match unitsize {
+        1 => data[i] as u64,
+        2 => {
+            let o = 2 * i;
+            u16::from_le_bytes([data[o], data[o + 1]]) as u64
+        }
+        4 => {
+            let o = 4 * i;
+            u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as u64
+        }
+        8 => {
+            let o = 8 * i;
+            u64::from_le_bytes([
+                data[o],
+                data[o + 1],
+                data[o + 2],
+                data[o + 3],
+                data[o + 4],
+                data[o + 5],
+                data[o + 6],
+                data[o + 7],
+            ])
+        }
+        u => {
+            let o = u * i;
+            let mut bytes = [0u8; 8];
+            let n = u.min(8);
+            bytes[..n].copy_from_slice(&data[o..o + n]);
+            u64::from_le_bytes(bytes)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Node {
-    pub first: u16,
-    pub last: u16,
+    pub first: u64,
+    pub last: u64,
     /// Bits that toggled between consecutive samples inside the range.
-    pub mask: u16,
+    pub mask: u64,
 }
 
 impl Node {
     #[inline]
-    fn leaf(v: u16) -> Node {
+    fn leaf(v: u64) -> Node {
         Node { first: v, last: v, mask: 0 }
     }
     #[inline]
@@ -44,13 +116,197 @@ fn join_opt(a: Option<Node>, b: Node) -> Option<Node> {
     })
 }
 
+/// Compact per-width summary node stored inside each chunk's mipmap tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CompactNode<T> {
+    first: T,
+    last: T,
+    mask: T,
+}
+
+trait Word: Copy + Default + BitOr<Output = Self> + BitXor<Output = Self> + BitOrAssign {
+    fn read_at(data: &[u8], i: usize) -> Self;
+    fn to_u64(self) -> u64;
+}
+
+impl Word for u8 {
+    #[inline]
+    fn read_at(data: &[u8], i: usize) -> Self {
+        data[i]
+    }
+    #[inline]
+    fn to_u64(self) -> u64 {
+        self as u64
+    }
+}
+
+impl Word for u16 {
+    #[inline]
+    fn read_at(data: &[u8], i: usize) -> Self {
+        let o = 2 * i;
+        u16::from_le_bytes([data[o], data[o + 1]])
+    }
+    #[inline]
+    fn to_u64(self) -> u64 {
+        self as u64
+    }
+}
+
+impl Word for u32 {
+    #[inline]
+    fn read_at(data: &[u8], i: usize) -> Self {
+        let o = 4 * i;
+        u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]])
+    }
+    #[inline]
+    fn to_u64(self) -> u64 {
+        self as u64
+    }
+}
+
+impl Word for u64 {
+    #[inline]
+    fn read_at(data: &[u8], i: usize) -> Self {
+        let o = 8 * i;
+        u64::from_le_bytes([
+            data[o],
+            data[o + 1],
+            data[o + 2],
+            data[o + 3],
+            data[o + 4],
+            data[o + 5],
+            data[o + 6],
+            data[o + 7],
+        ])
+    }
+    #[inline]
+    fn to_u64(self) -> u64 {
+        self
+    }
+}
+
+impl<T: Word> CompactNode<T> {
+    #[inline]
+    fn join(self, b: Self) -> Self {
+        CompactNode {
+            first: self.first,
+            last: b.last,
+            mask: self.mask | b.mask | (self.last ^ b.first),
+        }
+    }
+
+    #[inline]
+    fn widen(self) -> Node {
+        Node {
+            first: self.first.to_u64(),
+            last: self.last.to_u64(),
+            mask: self.mask.to_u64(),
+        }
+    }
+}
+
+fn alloc_levels<T>() -> [Vec<CompactNode<T>>; LEVELS] {
+    std::array::from_fn(|l| Vec::with_capacity(CHUNK >> (FAN_BITS as usize * (l + 1))))
+}
+
+fn raw_compact<T: Word>(data: &[u8], a: usize, b: usize) -> CompactNode<T> {
+    let mut prev = T::read_at(data, a);
+    let first = prev;
+    let mut mask = T::default();
+    for i in a + 1..b {
+        let v = T::read_at(data, i);
+        mask |= prev ^ v;
+        prev = v;
+    }
+    CompactNode { first, last: prev, mask }
+}
+
+fn rebuild_typed<T: Word>(levels: &mut [Vec<CompactNode<T>>; LEVELS], data: &[u8], old: usize, new: usize) {
+    let mut lo = old;
+    let mut hi = new; // exclusive, in units of the level below
+    for l in 0..LEVELS {
+        let shift = FAN_BITS;
+        let first_node = lo >> shift;
+        let last_node = (hi - 1) >> shift;
+        let lvl_len = last_node + 1;
+        if levels[l].len() < lvl_len {
+            levels[l].resize(lvl_len, CompactNode::default());
+        }
+        for j in first_node..=last_node {
+            let a = j << shift;
+            let b = ((j + 1) << shift).min(hi);
+            let node = if l == 0 {
+                raw_compact::<T>(data, a, b)
+            } else {
+                let below = &levels[l - 1];
+                let mut n = below[a];
+                for c in &below[a + 1..b] {
+                    n = n.join(*c);
+                }
+                n
+            };
+            levels[l][j] = node;
+        }
+        lo = first_node;
+        hi = lvl_len;
+    }
+}
+
+#[derive(Clone)]
+enum Levels {
+    U8([Vec<CompactNode<u8>>; LEVELS]),
+    U16([Vec<CompactNode<u16>>; LEVELS]),
+    U32([Vec<CompactNode<u32>>; LEVELS]),
+    U64([Vec<CompactNode<u64>>; LEVELS]),
+}
+
+impl Levels {
+    fn new(unitsize: usize) -> Levels {
+        match unitsize {
+            1 => Levels::U8(alloc_levels()),
+            2 => Levels::U16(alloc_levels()),
+            4 => Levels::U32(alloc_levels()),
+            _ => Levels::U64(alloc_levels()),
+        }
+    }
+
+    #[inline]
+    fn get(&self, level_idx: usize, node_idx: usize) -> Node {
+        match self {
+            Levels::U8(lv) => lv[level_idx][node_idx].widen(),
+            Levels::U16(lv) => lv[level_idx][node_idx].widen(),
+            Levels::U32(lv) => lv[level_idx][node_idx].widen(),
+            Levels::U64(lv) => lv[level_idx][node_idx].widen(),
+        }
+    }
+
+    fn rebuild(&mut self, data: &[u8], old: usize, new: usize) {
+        match self {
+            Levels::U8(lv) => rebuild_typed::<u8>(lv, data, old, new),
+            Levels::U16(lv) => rebuild_typed::<u16>(lv, data, old, new),
+            Levels::U32(lv) => rebuild_typed::<u32>(lv, data, old, new),
+            Levels::U64(lv) => rebuild_typed::<u64>(lv, data, old, new),
+        }
+    }
+
+    #[cfg(test)]
+    fn allocated_bytes(&self) -> usize {
+        match self {
+            Levels::U8(lv) => lv.iter().map(|v| v.capacity() * std::mem::size_of::<CompactNode<u8>>()).sum(),
+            Levels::U16(lv) => lv.iter().map(|v| v.capacity() * std::mem::size_of::<CompactNode<u16>>()).sum(),
+            Levels::U32(lv) => lv.iter().map(|v| v.capacity() * std::mem::size_of::<CompactNode<u32>>()).sum(),
+            Levels::U64(lv) => lv.iter().map(|v| v.capacity() * std::mem::size_of::<CompactNode<u64>>()).sum(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Chunk {
     unitsize: usize,
     len: usize,
     data: Vec<u8>,
-    /// levels[l] summarises spans of 32^(l+1) samples.
-    levels: [Vec<Node>; LEVELS],
+    /// levels[l] summarises spans of 32^(l+1) samples at the chunk's native word width.
+    levels: Levels,
 }
 
 impl Chunk {
@@ -59,17 +315,13 @@ impl Chunk {
             unitsize,
             len: 0,
             data: Vec::with_capacity(CHUNK * unitsize),
-            levels: std::array::from_fn(|l| Vec::with_capacity(CHUNK >> (FAN_BITS as usize * (l + 1)))),
+            levels: Levels::new(unitsize),
         }
     }
 
     #[inline]
-    pub fn get(&self, i: usize) -> u16 {
-        if self.unitsize == 1 {
-            self.data[i] as u16
-        } else {
-            u16::from_le_bytes([self.data[2 * i], self.data[2 * i + 1]])
-        }
+    pub fn get(&self, i: usize) -> u64 {
+        read_sample(&self.data, self.unitsize, i)
     }
 
     pub fn len(&self) -> usize {
@@ -86,58 +338,16 @@ impl Chunk {
         let old = self.len;
         self.data.extend_from_slice(&bytes[..n * self.unitsize]);
         self.len += n;
-        self.rebuild(old, self.len);
+        self.levels.rebuild(&self.data, old, self.len);
         n
     }
 
     fn raw_node(&self, a: usize, b: usize) -> Node {
-        let mut prev = self.get(a);
-        let first = prev;
-        let mut mask = 0u16;
-        if self.unitsize == 1 {
-            for &v in &self.data[a + 1..b] {
-                mask |= prev ^ v as u16;
-                prev = v as u16;
-            }
-        } else {
-            for i in a + 1..b {
-                let v = self.get(i);
-                mask |= prev ^ v;
-                prev = v;
-            }
-        }
-        Node { first, last: prev, mask }
-    }
-
-    /// Recompute summary nodes touched by samples [old, new).
-    fn rebuild(&mut self, old: usize, new: usize) {
-        let mut lo = old;
-        let mut hi = new; // exclusive, in units of the level below
-        for l in 0..LEVELS {
-            let shift = FAN_BITS;
-            let first_node = lo >> shift;
-            let last_node = (hi - 1) >> shift;
-            let lvl_len = last_node + 1;
-            if self.levels[l].len() < lvl_len {
-                self.levels[l].resize(lvl_len, Node::default());
-            }
-            for j in first_node..=last_node {
-                let a = j << shift;
-                let b = ((j + 1) << shift).min(hi);
-                let node = if l == 0 {
-                    self.raw_node(a, b)
-                } else {
-                    let below = &self.levels[l - 1];
-                    let mut n = below[a];
-                    for c in &below[a + 1..b] {
-                        n = n.join(*c);
-                    }
-                    n
-                };
-                self.levels[l][j] = node;
-            }
-            lo = first_node;
-            hi = lvl_len;
+        match self.unitsize {
+            1 => raw_compact::<u8>(&self.data, a, b).widen(),
+            2 => raw_compact::<u16>(&self.data, a, b).widen(),
+            4 => raw_compact::<u32>(&self.data, a, b).widen(),
+            _ => raw_compact::<u64>(&self.data, a, b).widen(),
         }
     }
 
@@ -165,7 +375,7 @@ impl Chunk {
         if level == 0 {
             Node::leaf(self.get(pos))
         } else {
-            self.levels[level - 1][pos >> (FAN_BITS as usize * level)]
+            self.levels.get(level - 1, pos >> (FAN_BITS as usize * level))
         }
     }
 
@@ -190,7 +400,7 @@ impl Chunk {
 
     /// First local i in [lo, len) where (s[i] ^ s[i-1]) & mask != 0.
     /// `prev` is the value of the sample before `lo`.
-    fn find_fwd(&self, mask: u16, lo: usize, mut prev: u16) -> Option<usize> {
+    fn find_fwd(&self, mask: u64, lo: usize, mut prev: u64) -> Option<usize> {
         let mut pos = lo;
         let mut maxl = LEVELS;
         while pos < self.len {
@@ -210,7 +420,7 @@ impl Chunk {
 
     /// Largest local i in [1, cur] with an edge between i-1 and i, where the
     /// value at index `cur` is `carry` (it may live in the next chunk).
-    fn find_back(&self, mask: u16, cur: usize, mut carry: u16) -> Option<usize> {
+    fn find_back(&self, mask: u64, cur: usize, mut carry: u64) -> Option<usize> {
         let mut cur = cur;
         let mut maxl = LEVELS;
         while cur > 0 {
@@ -258,7 +468,8 @@ pub struct Capture {
 
 impl Capture {
     pub fn new(samplerate: u64, channels: usize) -> Capture {
-        let unitsize = if channels > 8 { 2 } else { 1 };
+        let channels = channels.min(MAX_CHANNELS);
+        let unitsize = unitsize_for_channels(channels);
         Capture {
             state: Mutex::new(State {
                 meta: CaptureMeta { samplerate, channels, unitsize, trigger: None },
@@ -310,7 +521,7 @@ impl Snapshot {
     }
 
     #[inline]
-    pub fn get(&self, i: u64) -> u16 {
+    pub fn get(&self, i: u64) -> u64 {
         self.chunks[(i >> CHUNK_BITS) as usize].get((i as usize) & (CHUNK - 1))
     }
 
@@ -335,9 +546,9 @@ impl Snapshot {
     }
 
     /// Smallest i > from with (s[i] ^ s[i-1]) & mask != 0.
-    pub fn next_change(&self, mask: u16, from: u64) -> Option<u64> {
+    pub fn next_change(&self, mask: u64, from: u64) -> Option<u64> {
         let start = from + 1;
-        if start >= self.len {
+        if start >= self.len || mask == 0 {
             return None;
         }
         let mut prev = self.get(from);
@@ -356,8 +567,8 @@ impl Snapshot {
     }
 
     /// Largest i <= from (i >= 1) with (s[i] ^ s[i-1]) & mask != 0.
-    pub fn prev_change(&self, mask: u16, from: u64) -> Option<u64> {
-        if self.len == 0 {
+    pub fn prev_change(&self, mask: u64, from: u64) -> Option<u64> {
+        if self.len == 0 || mask == 0 {
             return None;
         }
         let from = from.min(self.len - 1);
@@ -383,8 +594,8 @@ impl Snapshot {
     /// `tolerance` samples outside the burst (clamped below `max_gap`, so the
     /// nearest transition decides). A lone transition is not a burst.
     /// Each end stops extending after `budget` steps.
-    pub fn burst_at(&self, mask: u16, sample: u64, max_gap: u64, tolerance: u64, budget: usize) -> Option<(u64, u64)> {
-        if self.len == 0 || max_gap < 2 {
+    pub fn burst_at(&self, mask: u64, sample: u64, max_gap: u64, tolerance: u64, budget: usize) -> Option<(u64, u64)> {
+        if self.len == 0 || max_gap < 2 || mask == 0 {
             return None;
         }
         let tolerance = tolerance.min(max_gap - 1);
@@ -429,8 +640,8 @@ impl Snapshot {
     /// `start`, `spp` samples per pixel. Each pixel's range includes the first
     /// sample of the next pixel so boundary transitions are not lost.
     /// Pixels outside the capture get mask 0 and first 0.
-    pub fn render(&self, start: f64, spp: f64, width: usize) -> Vec<u16> {
-        let mut out = vec![0u16; width * 2];
+    pub fn render(&self, start: f64, spp: f64, width: usize) -> Vec<u64> {
+        let mut out = vec![0u64; width * 2];
         let len = self.len as f64;
         for px in 0..width {
             let a = (start + px as f64 * spp).floor();
@@ -448,7 +659,7 @@ impl Snapshot {
         out
     }
 
-    pub fn samples(&self, start: u64, count: u64) -> Vec<u16> {
+    pub fn samples(&self, start: u64, count: u64) -> Vec<u64> {
         let end = (start + count).min(self.len);
         (start.min(end)..end).map(|i| self.get(i)).collect()
     }
@@ -500,9 +711,9 @@ mod tests {
                 mask |= w[0] ^ w[1];
             }
             let n = s.summary(a as u64, b as u64).unwrap();
-            assert_eq!(n.first, data[a] as u16);
-            assert_eq!(n.last, data[b - 1] as u16);
-            assert_eq!(n.mask, mask as u16, "range {a}..{b}");
+            assert_eq!(n.first, data[a] as u64);
+            assert_eq!(n.last, data[b - 1] as u64);
+            assert_eq!(n.mask, mask as u64, "range {a}..{b}");
         }
     }
 
@@ -525,16 +736,16 @@ mod tests {
             *x = (*x & !4) | (flip & 4);
         }
         let s = cap_from(&data);
-        for mask in [1u16, 2, 4, 7] {
+        for mask in [1u64, 2, 4, 7] {
             for _ in 0..200 {
                 let from = lcg(&mut seed) % data.len() as u64;
                 let brute_next = (from as usize + 1..data.len())
-                    .find(|&i| (data[i] ^ data[i - 1]) as u16 & mask != 0)
+                    .find(|&i| (data[i] ^ data[i - 1]) as u64 & mask != 0)
                     .map(|i| i as u64);
                 assert_eq!(s.next_change(mask, from), brute_next, "next from {from} mask {mask}");
                 let brute_prev = (1..=from as usize)
                     .rev()
-                    .find(|&i| (data[i] ^ data[i - 1]) as u16 & mask != 0)
+                    .find(|&i| (data[i] ^ data[i - 1]) as u64 & mask != 0)
                     .map(|i| i as u64);
                 assert_eq!(s.prev_change(mask, from), brute_prev, "prev from {from} mask {mask}");
             }
@@ -650,5 +861,136 @@ mod tests {
         let (a, b) = s.burst_at(1, 50_000, 10, 0, 3).unwrap();
         assert!(a < 50_000 && a > 49_900 && b > 50_000 && b < 50_100, "{a}..{b}");
         assert_eq!(s.burst_at(1, 50_000, 10, 0, usize::MAX), Some((4, 99_996)));
+    }
+
+    #[test]
+    fn zero_memory_regression_for_8_and_16_channels() {
+        assert_eq!(unitsize_for_channels(1), 1);
+        assert_eq!(unitsize_for_channels(8), 1);
+        assert_eq!(unitsize_for_channels(9), 2);
+        assert_eq!(unitsize_for_channels(16), 2);
+        assert_eq!(unitsize_for_channels(17), 4);
+        assert_eq!(unitsize_for_channels(24), 4);
+        assert_eq!(unitsize_for_channels(32), 4);
+        assert_eq!(unitsize_for_channels(33), 8);
+        assert_eq!(unitsize_for_channels(64), 8);
+
+        assert_eq!(std::mem::size_of::<CompactNode<u8>>(), 3);
+        assert_eq!(std::mem::size_of::<CompactNode<u16>>(), 6);
+        assert_eq!(std::mem::size_of::<CompactNode<u32>>(), 12);
+        assert_eq!(std::mem::size_of::<CompactNode<u64>>(), 24);
+
+        let total_nodes = (CHUNK >> 5) + (CHUNK >> 10) + (CHUNK >> 15) + (CHUNK >> 20);
+        let c8 = Chunk::new(1);
+        let c16 = Chunk::new(2);
+        let c32 = Chunk::new(4);
+        let c64 = Chunk::new(8);
+        // 8-channel mipmap uses 3 bytes/node (half the previous u16 6-byte node size);
+        // 16-channel mipmap uses 6 bytes/node (exact zero regression).
+        assert_eq!(c8.data.capacity(), CHUNK);
+        assert_eq!(c8.levels.allocated_bytes(), total_nodes * 3);
+        assert_eq!(c16.data.capacity(), CHUNK * 2);
+        assert_eq!(c16.levels.allocated_bytes(), total_nodes * 6);
+        assert_eq!(c32.data.capacity(), CHUNK * 4);
+        assert_eq!(c32.levels.allocated_bytes(), total_nodes * 12);
+        assert_eq!(c64.data.capacity(), CHUNK * 8);
+        assert_eq!(c64.levels.allocated_bytes(), total_nodes * 24);
+    }
+
+    #[test]
+    fn summary_edge_and_burst_search_for_24_32_and_64_channels() {
+        for (channels, want_unit, test_bits) in [
+            (24usize, 4usize, &[0u8, 15, 16, 23][..]),
+            (32usize, 4usize, &[0u8, 16, 24, 31][..]),
+            (64usize, 8usize, &[0u8, 23, 31, 32, 47, 63][..]),
+        ] {
+            let mut seed = 1000 + channels as u64;
+            let n = CHUNK + 20_000;
+            let mut v = 0u64;
+            let mut samples = Vec::with_capacity(n);
+            let mut raw = Vec::with_capacity(n * want_unit);
+            for i in 0..n {
+                if i == CHUNK {
+                    // Force a transition right on the chunk boundary on the highest channel.
+                    v ^= 1u64 << (channels - 1);
+                } else if lcg(&mut seed) % 10_000 == 0 {
+                    let b = test_bits[lcg(&mut seed) as usize % test_bits.len()];
+                    v ^= 1u64 << b;
+                }
+                samples.push(v);
+                raw.extend_from_slice(&v.to_le_bytes()[..want_unit]);
+            }
+
+            let cap = Capture::new(10_000_000, channels);
+            for part in raw.chunks(55_555 * want_unit) {
+                cap.append(part);
+            }
+            let snap = cap.snapshot();
+            assert_eq!(snap.meta.channels, channels);
+            assert_eq!(snap.meta.unitsize, want_unit);
+            assert_eq!(snap.len as usize, n);
+
+            // Summary tree matches brute force across chunk boundaries.
+            for _ in 0..80 {
+                let a = lcg(&mut seed) as usize % n;
+                let b = a + 1 + (lcg(&mut seed) as usize % (n - a)).min(150_000);
+                let mut mask = 0u64;
+                for w in samples[a..b].windows(2) {
+                    mask |= w[0] ^ w[1];
+                }
+                let node = snap.summary(a as u64, b as u64).unwrap();
+                assert_eq!(node.first, samples[a], "ch={channels} first {a}..{b}");
+                assert_eq!(node.last, samples[b - 1], "ch={channels} last {a}..{b}");
+                assert_eq!(node.mask, mask, "ch={channels} mask {a}..{b}");
+            }
+
+            // Edge search on highest channel crosses chunk boundary cleanly.
+            let top_mask = 1u64 << (channels - 1);
+            assert_eq!(snap.next_change(top_mask, CHUNK as u64 - 1), Some(CHUNK as u64));
+            assert_eq!(snap.prev_change(top_mask, CHUNK as u64), Some(CHUNK as u64));
+
+            for &b in test_bits {
+                let m = 1u64 << b;
+                for _ in 0..25 {
+                    let from = lcg(&mut seed) % n as u64;
+                    let brute_next = (from as usize + 1..n)
+                        .find(|&i| (samples[i] ^ samples[i - 1]) & m != 0)
+                        .map(|i| i as u64);
+                    assert_eq!(snap.next_change(m, from), brute_next, "ch={channels} bit={b} next from {from}");
+                    let brute_prev = (1..=from as usize)
+                        .rev()
+                        .find(|&i| (samples[i] ^ samples[i - 1]) & m != 0)
+                        .map(|i| i as u64);
+                    assert_eq!(snap.prev_change(m, from), brute_prev, "ch={channels} bit={b} prev from {from}");
+                }
+            }
+
+            // Render & samples preserve high bits.
+            let lod = snap.render(0.0, n as f64 / 64.0, 64);
+            assert_eq!(lod.len(), 128);
+            let combined_mask = lod.iter().skip(1).step_by(2).fold(0u64, |a, &b| a | b);
+            assert!(combined_mask & top_mask != 0, "ch={channels} render missed top bit");
+            assert_eq!(snap.samples(CHUNK as u64 - 1, 2), vec![samples[CHUNK - 1], samples[CHUNK]]);
+        }
+
+        // Burst search on channel 63 (bit 63).
+        let cap = Capture::new(1_000_000, 64);
+        let mut raw = vec![0u8; 4_000 * 8];
+        let b63 = 1u64 << 63;
+        let b31 = 1u64 << 31;
+        let mut cur = 0u64;
+        for i in 0..4_000usize {
+            if matches!(i, 500 | 510 | 520 | 530) {
+                cur ^= b63;
+            }
+            if i % 5 == 0 {
+                cur ^= b31;
+            }
+            raw[i * 8..(i + 1) * 8].copy_from_slice(&cur.to_le_bytes());
+        }
+        cap.append(&raw);
+        let snap = cap.snapshot();
+        assert_eq!(snap.burst_at(b63, 515, 25, 0, 100), Some((500, 530)));
+        assert_eq!(snap.burst_at(b63, 2000, 25, 0, 100), None);
     }
 }

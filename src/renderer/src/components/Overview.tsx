@@ -100,10 +100,18 @@ interface HoverTip {
   items: { id: string; label: string; time: string; color: string }[]
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
+function popcnt32(x: number): number {
+  x = x - ((x >>> 1) & 0x55555555)
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333)
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24
+}
+
 /** Whole-capture activity strip with the visible window and trigger/marker/bookmark ticks. */
 export function Overview() {
   const ref = useRef<HTMLCanvasElement>(null)
-  const data = useRef<{ key: string; cols: Uint16Array | null }>({ key: '', cols: null })
+  const data = useRef<{ key: string; cols: BigUint64Array | null }>({ key: '', cols: null })
   const status = useStore((s) => s.status)
   const view = useStore((s) => s.view)
   const plotWidth = useStore((s) => s.plotWidth)
@@ -164,15 +172,27 @@ export function Overview() {
       if (n <= 0) return
 
       if (cols) {
-        const mask = channels.filter((c) => c.visible).reduce((m, c) => m | (1 << c.index), 0)
-        const count = cols.length / 2
+        let maskLo = 0
+        let maskHi = 0
+        let visCount = 0
+        for (const c of channels) {
+          if (!c.visible) continue
+          visCount++
+          if (c.index >= 0 && c.index < 32) maskLo |= 1 << c.index
+          else if (c.index >= 32 && c.index < 64) maskHi |= 1 << (c.index - 32)
+        }
+        const denom = Math.max(visCount, 8)
+        const u32 = new Uint32Array(cols.buffer, cols.byteOffset, cols.byteLength >>> 2)
+        const loOff = IS_LITTLE_ENDIAN ? 2 : 3
+        const hiOff = IS_LITTLE_ENDIAN ? 3 : 2
+        const count = cols.length >>> 1
         for (let i = 0; i < count; i++) {
-          const toggles = cols[2 * i + 1] & mask
-          let bits = 0
-          for (let t = toggles; t; t &= t - 1) bits++
+          const base = i << 2
+          const bits = popcnt32(u32[base + loOff] & maskLo) + popcnt32(u32[base + hiOff] & maskHi)
           if (!bits) continue
-          const bh = 3 + (bits / 8) * (h - 8)
-          ctx.fillStyle = `rgba(${theme.overviewBarRgb},${0.32 + 0.08 * bits})`
+          const frac = Math.min(1, bits / denom)
+          const bh = 3 + frac * (h - 8)
+          ctx.fillStyle = `rgba(${theme.overviewBarRgb},${0.32 + 0.6 * frac})`
           ctx.fillRect(i / dpr, (h - bh) / 2, 1 / dpr, bh)
         }
       }

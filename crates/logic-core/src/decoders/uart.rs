@@ -1,5 +1,5 @@
 use super::{bit, class, fmt_value, Annotation, Format};
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,7 +45,7 @@ pub fn decode(c: &UartConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn F
     if spb < 2.0 || c.data_bits == 0 || c.data_bits > 9 {
         return;
     }
-    let mask = 1u16 << c.channel;
+    let mask = channel_mask(c.channel);
     let active = |i: u64| bit(s, c.channel, i) == c.invert; // start bit level
     let par_bits = if c.parity == Parity::None { 0.0 } else { 1.0 };
     let at = |start: u64, bits: f64| start + (spb * bits) as u64;

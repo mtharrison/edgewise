@@ -4,7 +4,7 @@
 Moves captures in and out of Edgewise: opening and saving sigrok session (`.sr`) files for use with PulseView and sigrok tools, and exporting VCD for waveform viewers.
 ## Requirements
 ### Requirement: Open sigrok sessions
-The system SHALL open a `.sr` file and replace the current capture with its contents. It SHALL read the sample rate, channel count, sample width (unitsize) and channel names from the file's metadata, defaulting to 1 MHz, 8 channels, 1 byte and `D<n>` names when missing. It SHALL keep at most 16 channels. Opening SHALL stop any running capture and leave the state `done`. When the `.sr` archive contains a supported versioned `edgewise.json` entry, opening SHALL automatically restore the saved workspace state (channel names, colors, order, visibility, active decoders and configs, markers, bookmarks, segment rules, timing contracts, pipeline specs, trigger sample, and glitch filter) with decoder ID references remapped cleanly. Opening a plain PulseView or `sigrok-cli` `.sr` archive without `edgewise.json` (or with an unreadable/unsupported `edgewise.json`) SHALL continue to succeed with zero errors, adopting the file's probe names and fitting the view.
+The system SHALL open a `.sr` file and replace the current capture with its contents. It SHALL read the sample rate, channel count, sample width (unitsize) and channel names from the file's metadata, defaulting to 1 MHz, 8 channels, 1 byte and `D<n>` names when missing. It SHALL keep at most 64 channels. Opening SHALL stop any running capture and leave the state `done`. When the `.sr` archive contains a supported versioned `edgewise.json` entry, opening SHALL automatically restore the saved workspace state (channel names, colors, order, visibility, active decoders and configs, markers, bookmarks, segment rules, timing contracts, pipeline specs, trigger sample, and glitch filter) with decoder ID references remapped cleanly. Opening a plain PulseView or `sigrok-cli` `.sr` archive without `edgewise.json` (or with an unreadable/unsupported `edgewise.json`) SHALL continue to succeed with zero errors, adopting the file's probe names and fitting the view.
 
 #### Scenario: Round trip
 - **WHEN** a 3,000,000-sample 24 MHz capture with named channels is saved as `.sr` and opened again
@@ -53,7 +53,7 @@ Open and save SHALL use native file dialogs filtered to `.sr` (sigrok session) o
 
 
 ### Requirement: Open VCD files
-The system SHALL open Value Change Dump (`.vcd`) files (up to 16 digital channels, expanding multi-bit vectors as needed), derive a lossless sample rate within memory limits, replace the current capture in state `done`, adopt the file's signal names and fit the view.
+The system SHALL open Value Change Dump (`.vcd`) files (up to 64 digital channels, expanding multi-bit vectors as needed), derive a lossless sample rate within memory limits, replace the current capture in state `done`, adopt the file's signal names and fit the view.
 
 #### Scenario: VCD round trip
 - **WHEN** a capture is exported to `.vcd` and opened again

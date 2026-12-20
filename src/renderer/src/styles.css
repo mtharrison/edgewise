@@ -409,18 +409,35 @@ input[type='checkbox'] {
   margin-bottom: 8px;
 }
 
+.trig-filter {
+  width: 100%;
+  height: 26px !important;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+}
+
 .trig-grid {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 4px;
-  max-height: 320px;
-  overflow: auto;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .trig-row {
   display: grid;
-  grid-template-columns: 4px 1fr 130px;
+  grid-template-columns: 4px minmax(0, 1fr) 130px;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+}
+
+.trig-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .trig-row select {
@@ -558,11 +575,25 @@ input[type='checkbox'] {
   overflow-x: hidden;
   background: var(--panel);
   border-right: 1px solid var(--border);
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 
 .gutter::-webkit-scrollbar {
-  display: none;
+  width: 6px;
+}
+
+.gutter::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.gutter::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 3px;
+}
+
+.gutter:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.26);
 }
 
 .gutter-head {
@@ -696,7 +727,8 @@ input[type='checkbox'] {
 .ch-index {
   font: 10px var(--mono);
   color: var(--muted);
-  width: 22px;
+  width: 24px;
+  flex-shrink: 0;
 }
 
 .ch-name {
@@ -1527,6 +1559,9 @@ input[type='checkbox'] {
   display: flex;
   flex-wrap: wrap;
   gap: 3px;
+  max-height: 112px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .bit-chip {

@@ -1,4 +1,5 @@
 use crate::CliError;
+use logic_core::capture::MAX_CHANNELS;
 use logic_core::contracts::{EdgeKind, TargetSearch, TimingContractRule};
 use logic_core::decoders::DecoderConfig;
 use logic_core::trigger::{Condition, PulseMode, PulseTrigger, TriggerTerm};
@@ -73,15 +74,18 @@ pub fn parse_duration_s(raw: &str) -> Result<f64, CliError> {
     Ok(secs)
 }
 
-/// Parse a channel specifier (`0`..`15` or `D0`..`D15`, case-insensitive).
+/// Parse a channel specifier (`0`..`63` or `D0`..`D63`, case-insensitive).
 pub fn parse_channel_index(raw: &str) -> Result<u8, CliError> {
     let s = raw.trim();
     let digits = s.strip_prefix('D').or_else(|| s.strip_prefix('d')).unwrap_or(s);
     let idx: u8 = digits
         .parse()
-        .map_err(|_| CliError(format!("Invalid channel '{raw}' (expected 0..15 or D0..D15)")))?;
-    if idx >= 16 {
-        return Err(CliError(format!("Channel {idx} out of range (maximum supported channel index is 15)")));
+        .map_err(|_| CliError(format!("Invalid channel '{raw}' (expected 0..{} or D0..D{})", MAX_CHANNELS - 1, MAX_CHANNELS - 1)))?;
+    if (idx as usize) >= MAX_CHANNELS {
+        return Err(CliError(format!(
+            "Channel {idx} out of range (maximum supported channel index is {})",
+            MAX_CHANNELS - 1
+        )));
     }
     Ok(idx)
 }
@@ -200,7 +204,7 @@ enum ChannelRef {
 
 impl ChannelRef {
     fn resolve(&self, channel_names: &[String], channel_count: usize, field: &str) -> Result<u8, CliError> {
-        let cap = channel_count.min(16);
+        let cap = channel_count.min(MAX_CHANNELS);
         match self {
             ChannelRef::Index(idx) => {
                 if (*idx as usize) >= cap {
@@ -401,7 +405,8 @@ mod tests {
         assert_eq!((terms[0].channel, terms[0].condition), (0, Condition::Falling));
         assert_eq!((terms[1].channel, terms[1].condition), (5, Condition::High));
         assert_eq!((terms[2].channel, terms[2].condition), (6, Condition::Rising));
-        assert!(parse_trigger_terms(&["D16=rising".into()]).is_err());
+        assert_eq!(parse_trigger_terms(&["D63=rising".into()]).unwrap()[0].channel, 63);
+        assert!(parse_trigger_terms(&["D64=rising".into()]).is_err());
         assert!(parse_trigger_terms(&["D0=bogus".into()]).is_err());
 
         let pt = parse_pulse_trigger("D2:low:greater:25us").unwrap();

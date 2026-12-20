@@ -31,7 +31,7 @@
 //!   `(p95_us, mean_us, stalled_here)` (breaking ties by lowest `hop_index`); falls back to max
 //!   `stalled_here > 0` if no hop has completed samples.
 
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot, MAX_CHANNELS};
 use crate::contracts::EdgeKind;
 use crate::decoders::{class, parse_byte_token_with_dec, Annotation, DecoderConfig, Format};
 use serde::{Deserialize, Serialize};
@@ -681,7 +681,7 @@ fn extract_gpio_events(
     warnings: &mut Vec<String>,
     truncated_stage: &mut bool,
 ) -> Vec<StageEvent> {
-    let ch_cap = snap.meta.channels.min(16) as u8;
+    let ch_cap = snap.meta.channels.min(MAX_CHANNELS) as u8;
     if channel >= ch_cap {
         push_warning(
             warnings,
@@ -689,7 +689,7 @@ fn extract_gpio_events(
         );
         return Vec::new();
     }
-    let mask = 1u16 << channel;
+    let mask = channel_mask(channel);
     let mut events = Vec::new();
     let mut edges_seen = 0usize;
     let mut pos = lo.saturating_sub(1);
@@ -1632,9 +1632,9 @@ pub fn suggest_pipelines(
 
     // Fallback starter template using active channels when < 2 decoders or no presets matched.
     if specs.is_empty() && snap.len >= 2 {
-        let ch_count = snap.meta.channels.min(16) as u8;
+        let ch_count = snap.meta.channels.min(MAX_CHANNELS) as u8;
         let active_channels: Vec<u8> = (0..ch_count)
-            .filter(|&ch| snap.next_change(1u16 << ch, 0).is_some())
+            .filter(|&ch| snap.next_change(channel_mask(ch), 0).is_some())
             .collect();
         if let Some((dec_id, dec_cfg)) = sorted.first() {
             if let Some(&ch) = active_channels.last() {
