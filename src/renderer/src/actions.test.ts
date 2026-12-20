@@ -35,14 +35,19 @@ import {
   pollStatus,
   refreshDevices,
   removeBookmark,
+  removeDecoder,
   reorderChannels,
+  reorderTrack,
   resetSettings,
+  resetTrackOrder,
   restoreSettings,
   runAutoDetect,
   sameFx2Model,
   selectDevice,
+  setDecoderPlacement,
   setGlitchFilter,
   setPulseTrigger,
+  setReverseChannels,
   setTrigger,
   startCapture,
   updateChannel,
@@ -637,5 +642,51 @@ describe('marquee zoom, keyboard paging and jump to trigger', () => {
     expect(useStore.getState().follow).toBe(false)
     const v = useStore.getState().view
     expect(v.start + 500 * v.spp).toBeCloseTo(25_000)
+  })
+})
+
+describe('decoder row placement and custom track order', () => {
+  it('reorders decoder rows freely, persists across save/restore with new decoder IDs, and prunes on removal', async () => {
+    vi.mocked(engine.decoderRows).mockResolvedValue(['Data', 'Errors'])
+    vi.mocked(engine.listDevices).mockResolvedValue([demo])
+    await refreshDevices()
+
+    await addDecoder('uart')
+    const i2cId = (await addDecoder('i2c'))!
+
+    // Drag I²C Data above D0.
+    reorderTrack(`dec:${i2cId}:0`, 'ch:0')
+    expect(useStore.getState().trackOrder[0]).toBe(`dec:${i2cId}:0`)
+    expect(useStore.getState().trackOrder[1]).toBe('ch:0')
+
+    // Save and restore with different engine IDs (101, 102).
+    const saved = toSaved(useStore.getState())
+    expect(saved.trackOrder?.[0]).toBe('d:1:0')
+
+    useStore.setState(useStore.getInitialState(), true)
+    let nextId = 101
+    vi.mocked(engine.addDecoder).mockImplementation(async () => nextId++)
+    vi.mocked(engine.listDevices).mockResolvedValueOnce([demo])
+    restoreSettings(saved)
+    await refreshDevices()
+
+    expect(useStore.getState().decoders.map((d) => d.id)).toEqual([101, 102])
+    expect(useStore.getState().trackOrder[0]).toBe('dec:102:0')
+    expect(useStore.getState().trackOrder[1]).toBe('ch:0')
+
+    // Removing decoder 102 prunes its trackOrder entries.
+    removeDecoder(102)
+    expect(useStore.getState().trackOrder.some((k) => k.startsWith('dec:102:'))).toBe(false)
+
+    // Toggling placement / reverse channels clears custom trackOrder and persists setting.
+    setDecoderPlacement('above')
+    expect(useStore.getState().decoderPlacement).toBe('above')
+    expect(useStore.getState().trackOrder).toEqual([])
+
+    setReverseChannels(true)
+    expect(useStore.getState().reverseChannels).toBe(true)
+
+    resetTrackOrder()
+    expect(useStore.getState().trackOrder).toEqual([])
   })
 })

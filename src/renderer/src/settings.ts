@@ -1,5 +1,5 @@
 import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
-import { DURATIONS, makeChannels, type State } from './store'
+import { DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
 import type { Channel, DecoderConfig, DeviceInfo, TriggerCondition } from './types'
 
 /** The capture settings kept across launches (spec: app-shell, Remembered capture settings). */
@@ -25,6 +25,12 @@ export interface Saved {
   channels: (SavedChannel | null)[]
   /** Optional display ordering of hardware channel indices (omitted when default 0..n-1). */
   channelOrder?: number[]
+  /** Optional decoder row placement relative to signals (omitted when default 'below'). */
+  decoderPlacement?: DecoderPlacement
+  /** Optional reversed bottom-up channel order (omitted when false). */
+  reverseChannels?: boolean
+  /** Optional custom interleaved track order (`c:<ch>` and `d:<decoderIdx>:<row>`). */
+  trackOrder?: string[]
   decoders: SavedDecoder[]
 }
 
@@ -34,8 +40,11 @@ const DEFAULT_PRETRIGGER = 0.1
 const DEFAULT_PRETRIGGER_TIME = 0.1
 const TRIGGERS: (TriggerCondition | null)[] = [null, 'rising', 'falling', 'edge', 'high', 'low']
 
+const SAVED_TRACK_RE = /^(?:c:\d+|d:\d+:\d+)$/
+
 export function toSaved(
-  s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'>
+  s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'> &
+    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder'>>
 ): Saved {
   // Store channels indexed by hardware index for backward compatibility with v1 settings.
   const byIndex: (SavedChannel | null)[] = Array.from({ length: s.channels.length }, () => null)
@@ -44,6 +53,20 @@ export function toSaved(
   }
   const order = s.channels.map((c) => c.index)
   const isDefaultOrder = order.every((idx, pos) => idx === pos)
+  const decIdToIdx = new Map<number, number>(s.decoders.map((d, idx) => [d.id, idx]))
+  const savedTrackOrder: string[] = []
+  for (const key of s.trackOrder ?? []) {
+    if (key.startsWith('ch:')) {
+      const ch = Number(key.slice(3))
+      if (Number.isInteger(ch) && ch >= 0) savedTrackOrder.push(`c:${ch}`)
+    } else if (key.startsWith('dec:')) {
+      const parts = key.split(':')
+      const id = Number(parts[1])
+      const row = Number(parts[2])
+      const idx = decIdToIdx.get(id)
+      if (idx !== undefined && Number.isInteger(row) && row >= 0) savedTrackOrder.push(`d:${idx}:${row}`)
+    }
+  }
   return {
     version: 1,
     deviceId: s.deviceId,
@@ -53,6 +76,9 @@ export function toSaved(
     pretriggerTime: s.pretriggerTime,
     channels: byIndex,
     ...(isDefaultOrder ? {} : { channelOrder: order }),
+    ...(s.decoderPlacement === 'above' ? { decoderPlacement: 'above' as const } : {}),
+    ...(s.reverseChannels ? { reverseChannels: true } : {}),
+    ...(savedTrackOrder.length > 0 ? { trackOrder: savedTrackOrder } : {}),
     decoders: s.decoders.map(({ config, visible }) => ({ config, visible }))
   }
 }
@@ -97,10 +123,28 @@ export function parseSaved(text: string | null): Saved | null {
     return null
   }
   if (!isObj(v) || v.version !== 1) return null
-  const { deviceId, samplerate, duration, pretrigger, pretriggerTime, channels, channelOrder, decoders } = v
+  const {
+    deviceId,
+    samplerate,
+    duration,
+    pretrigger,
+    pretriggerTime,
+    channels,
+    channelOrder,
+    decoderPlacement,
+    reverseChannels,
+    trackOrder,
+    decoders
+  } = v
   const parsedOrder =
     Array.isArray(channelOrder) && channelOrder.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0)
       ? (channelOrder as number[])
+      : undefined
+  const parsedPlacement: DecoderPlacement | undefined = decoderPlacement === 'above' ? 'above' : undefined
+  const parsedReverse = reverseChannels === true ? true : undefined
+  const parsedTrackOrder =
+    Array.isArray(trackOrder) && trackOrder.length > 0
+      ? trackOrder.filter((k): k is string => typeof k === 'string' && SAVED_TRACK_RE.test(k))
       : undefined
   return {
     version: 1,
@@ -112,6 +156,9 @@ export function parseSaved(text: string | null): Saved | null {
       typeof pretriggerTime === 'number' && pretriggerTime >= 0 && pretriggerTime <= 1 ? pretriggerTime : DEFAULT_PRETRIGGER_TIME,
     channels: Array.isArray(channels) ? channels.map(parseChannel) : [],
     ...(parsedOrder ? { channelOrder: parsedOrder } : {}),
+    ...(parsedPlacement ? { decoderPlacement: parsedPlacement } : {}),
+    ...(parsedReverse ? { reverseChannels: parsedReverse } : {}),
+    ...(parsedTrackOrder && parsedTrackOrder.length > 0 ? { trackOrder: parsedTrackOrder } : {}),
     decoders: Array.isArray(decoders) ? decoders.map(parseDecoder).filter((d): d is SavedDecoder => d !== null) : []
   }
 }
@@ -152,6 +199,9 @@ export interface Fitted {
   deviceId: string
   samplerate: number
   channels: Channel[]
+  decoderPlacement: DecoderPlacement
+  reverseChannels: boolean
+  trackOrder: string[]
   decoders: SavedDecoder[]
 }
 
@@ -161,10 +211,33 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
   const dev =
     (deviceId && (devices.find((d) => d.id === deviceId) ?? devices.find((d) => sameFx2Model(d.id, deviceId)))) || devices[0]
   if (!dev) return null
+  const oldToNewIdx = new Map<number, number>()
+  const decoders: SavedDecoder[] = []
+  saved.decoders.forEach((d, oldIdx) => {
+    if (decoderChannels(d.config).every((ch) => ch < dev.channels)) {
+      oldToNewIdx.set(oldIdx, decoders.length)
+      decoders.push(d)
+    }
+  })
+  const trackOrder: string[] = []
+  for (const key of saved.trackOrder ?? []) {
+    if (key.startsWith('c:')) {
+      const ch = Number(key.slice(2))
+      if (Number.isInteger(ch) && ch >= 0 && ch < dev.channels) trackOrder.push(key)
+    } else if (key.startsWith('d:')) {
+      const parts = key.split(':')
+      const newIdx = oldToNewIdx.get(Number(parts[1]))
+      const row = Number(parts[2])
+      if (newIdx !== undefined && Number.isInteger(row) && row >= 0) trackOrder.push(`d:${newIdx}:${row}`)
+    }
+  }
   return {
     deviceId: dev.id,
     samplerate: dev.samplerates.includes(saved.samplerate) ? saved.samplerate : dev.defaultSamplerate,
     channels: overlayChannels(dev.channels, saved.channels, saved.channelOrder),
-    decoders: saved.decoders.filter((d) => decoderChannels(d.config).every((ch) => ch < dev.channels))
+    decoderPlacement: saved.decoderPlacement ?? 'below',
+    reverseChannels: saved.reverseChannels ?? false,
+    trackOrder,
+    decoders
   }
 }

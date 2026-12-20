@@ -113,6 +113,37 @@ describe('parseSaved', () => {
     expect(fitted.decoders).toHaveLength(6)
     expect(fitted.decoders[3].config).toMatchObject({ kind: 'parallel', channels: [0, 1, 2, 3], clk: 4 })
   })
+
+  it('round-trips decoderPlacement, reverseChannels and remaps trackOrder when fitting to fewer channels', () => {
+    const saved = toSaved({
+      deviceId: board.id,
+      samplerate: 20_000_000,
+      duration: 0.1,
+      pretrigger: 0.1,
+      pretriggerTime: 0.1,
+      channels: makeChannels(16),
+      decoderPlacement: 'above',
+      reverseChannels: true,
+      trackOrder: ['dec:11:0', 'ch:0', 'dec:22:0', 'dec:22:1', 'ch:12'],
+      decoders: [
+        { id: 11, name: 'I²C', color: '#fff', rows: ['Data'], visible: true, config: { ...DECODER_DEFAULTS.i2c, scl: 11, sda: 12 } },
+        { id: 22, name: 'UART', color: '#fff', rows: ['Data', 'Errors'], visible: true, config: { ...DECODER_DEFAULTS.uart, channel: 0 } }
+      ]
+    })
+    expect(saved.decoderPlacement).toBe('above')
+    expect(saved.reverseChannels).toBe(true)
+    expect(saved.trackOrder).toEqual(['d:0:0', 'c:0', 'd:1:0', 'd:1:1', 'c:12'])
+
+    const back = parseSaved(JSON.stringify(saved))!
+    expect(back).toEqual(saved)
+
+    // Fitting to 8-channel demo drops decoder 0 (on D11/D12) and ch 12, remapping decoder 1 -> index 0.
+    const fitted = fitToDevice(back, [demo])!
+    expect(fitted.decoderPlacement).toBe('above')
+    expect(fitted.reverseChannels).toBe(true)
+    expect(fitted.decoders).toHaveLength(1)
+    expect(fitted.trackOrder).toEqual(['c:0', 'd:0:0', 'd:0:1'])
+  })
 })
 
 describe('fitToDevice', () => {

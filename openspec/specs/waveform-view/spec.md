@@ -111,11 +111,19 @@ Each channel SHALL show its colour, index (`D<n>`) and name. Double-clicking the
 - **THEN** D0 is labelled "TX" in the waveform, the decoder settings and saved files
 
 ### Requirement: Decoder rows on the waveform
-Each visible decoder's rows SHALL be placed directly under the highest-numbered visible channel it reads, or at the end if none are visible. Annotations SHALL be drawn as coloured boxes with text that is truncated with an ellipsis to fit, and without text when narrower than about 14 pixels.
+Each visible decoder's rows SHALL default to being placed directly under the bottommost visible channel it reads (or at the end if none are visible), and users SHALL be able to toggle decoder row placement to Above signals (directly above the topmost visible channel each decoder reads), optionally reverse channel order (bottom-up), and drag decoder rows in the gutter to reorder them freely relative to channels and other decoders. Decoder placement, channel order reversal, and custom interleaved track order SHALL be persisted in remembered settings. Waveform rendering, Cmd/Ctrl+click hit-testing, hover tooltips, timing contract brackets, and causal trace arcs SHALL stay aligned to the reordered row Y-coordinates. Annotations SHALL be drawn as coloured boxes with text that is truncated with an ellipsis to fit, and without text when narrower than about 14 pixels.
 
 #### Scenario: I²C rows placement
-- **WHEN** an I²C decoder reads D1 and D2
+- **WHEN** an I²C decoder reads D1 and D2 with default Below signals placement
 - **THEN** its Data and Events rows appear directly under D2
+
+#### Scenario: Decodes above signals
+- **WHEN** the user switches decoder row placement to Above signals with an I²C decoder on D1 and D2
+- **THEN** its Data and Events rows appear directly above D1 and stay there across reloads
+
+#### Scenario: Custom dragged decoder row order
+- **WHEN** the user drags a decoder row above D0 in the gutter
+- **THEN** that decoder row moves above D0 in both the gutter and waveform canvas, hit-testing stays aligned, and the custom order persists across reloads
 
 ### Requirement: Zoom to an annotation
 While Cmd (macOS) or Ctrl (Windows and Linux) is held, the annotation on a decoder row under the pointer SHALL be highlighted, including when the key is pressed or released without moving the pointer. Cmd/Ctrl+click on an annotation SHALL zoom and pan the view so that the annotation is centred and fills the plot width except for a small margin on each side, within the normal zoom limits, and SHALL turn follow mode off. When the annotation is a merged block of narrow annotations, the whole block SHALL be framed. Cmd/Ctrl+click where there is no annotation SHALL change nothing. A modified click SHALL NOT start a pan or select a row in the decoded-data table.
