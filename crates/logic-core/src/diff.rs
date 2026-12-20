@@ -1,6 +1,6 @@
 //! Cross-capture "Golden vs. Suspect" structural & protocol diffing.
 
-use crate::capture::{Capture, Snapshot};
+use crate::capture::{all_channels_mask, channel_mask, Capture, Snapshot, MAX_CHANNELS};
 use crate::decoders::{class, Annotation, DecoderConfig};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
@@ -224,7 +224,7 @@ pub(crate) fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
 
 /// Remaps all configured channel indices using `map[cur_ch] -> Option<ref_ch>`.
 /// Returns `None` if any required channel is unmapped.
-pub(crate) fn remap_channels(cfg: &DecoderConfig, map: &[Option<u8>; 16]) -> Option<DecoderConfig> {
+pub(crate) fn remap_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS]) -> Option<DecoderConfig> {
     let r = |ch: u8| -> Option<u8> { map.get(ch as usize).copied().flatten() };
     let ro = |ch: Option<u8>| -> Option<Option<u8>> {
         match ch {
@@ -311,14 +311,8 @@ pub(crate) fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String 
     }
 }
 
-fn all_mask(channels: usize) -> u16 {
-    if channels >= 16 {
-        u16::MAX
-    } else if channels == 0 {
-        0
-    } else {
-        (1u16 << channels) - 1
-    }
+fn all_mask(channels: usize) -> u64 {
+    all_channels_mask(channels)
 }
 
 pub fn build_summary(r: &ReferenceCapture) -> ReferenceSummary {
@@ -352,14 +346,14 @@ pub fn build_summary(r: &ReferenceCapture) -> ReferenceSummary {
 
 pub struct ChannelMatchResult {
     pub mappings: Vec<ChannelMapping>,
-    pub cur_to_ref: [Option<u8>; 16],
-    pub ref_to_cur: [Option<u8>; 16],
+    pub cur_to_ref: [Option<u8>; MAX_CHANNELS],
+    pub ref_to_cur: [Option<u8>; MAX_CHANNELS],
     pub unmatched_ref: Vec<String>,
     pub unmatched_cur: Vec<String>,
 }
 
 fn normalize_channel_names(names: &[String], count: usize) -> Vec<String> {
-    let n = count.min(16);
+    let n = count.min(MAX_CHANNELS);
     (0..n)
         .map(|i| {
             names
@@ -389,17 +383,17 @@ pub fn match_channels(
     cur_channels: &[String],
     cur_count: usize,
 ) -> ChannelMatchResult {
-    let n_ref = ref_count.min(16);
-    let n_cur = cur_count.min(16);
+    let n_ref = ref_count.min(MAX_CHANNELS);
+    let n_cur = cur_count.min(MAX_CHANNELS);
     let ref_names = normalize_channel_names(ref_channels, n_ref);
     let cur_names = normalize_channel_names(cur_channels, n_cur);
     let ref_norms: Vec<String> = ref_names.iter().map(|s| s.to_ascii_lowercase()).collect();
     let cur_norms: Vec<String> = cur_names.iter().map(|s| s.to_ascii_lowercase()).collect();
 
-    let mut used_ref = [false; 16];
-    let mut used_cur = [false; 16];
-    let mut cur_to_ref = [None; 16];
-    let mut ref_to_cur = [None; 16];
+    let mut used_ref = [false; MAX_CHANNELS];
+    let mut used_cur = [false; MAX_CHANNELS];
+    let mut cur_to_ref = [None; MAX_CHANNELS];
+    let mut ref_to_cur = [None; MAX_CHANNELS];
     let mut mappings = Vec::new();
 
     // Pass 1: non-generic custom names (prefer same index first when duplicate names exist).
@@ -477,8 +471,8 @@ pub fn resolve_anchor(
     cur_snap: &Snapshot,
     cur_marker_a: Option<u64>,
     anchor: DiffAnchor,
-    mask_ref: u16,
-    mask_cur: u16,
+    mask_ref: u64,
+    mask_cur: u64,
 ) -> Result<(f64, f64), String> {
     let ref_rate = ref_snap.meta.samplerate.max(1) as f64;
     let cur_rate = cur_snap.meta.samplerate.max(1) as f64;
@@ -516,12 +510,12 @@ pub fn resolve_anchor(
 }
 
 #[inline]
-fn remap_bits(ref_bits: u16, cur_to_ref: &[Option<u8>; 16]) -> u16 {
-    let mut out = 0u16;
+fn remap_bits(ref_bits: u64, cur_to_ref: &[Option<u8>; MAX_CHANNELS]) -> u64 {
+    let mut out = 0u64;
     for (cur_ch, slot) in cur_to_ref.iter().enumerate() {
         if let Some(ref_ch) = slot {
             if (ref_bits >> *ref_ch) & 1 != 0 {
-                out |= 1u16 << cur_ch;
+                out |= 1u64 << cur_ch;
             }
         }
     }
@@ -539,18 +533,18 @@ pub fn render_reference(
     anchor: DiffAnchor,
     cur_marker_a: Option<u64>,
     cur_channels: &[String],
-) -> Option<Vec<u16>> {
+) -> Option<Vec<u64>> {
     let ref_snap = ref_cap.capture.snapshot();
     if ref_snap.len == 0 || cur_snap.len == 0 || spp_s <= 0.0 || !start_s.is_finite() || !spp_s.is_finite() {
         return None;
     }
     let width = width.clamp(1, 16_384);
     let cm = match_channels(&ref_cap.channels, ref_snap.meta.channels, cur_channels, cur_snap.meta.channels);
-    let mut mask_ref = 0u16;
-    let mut mask_cur = 0u16;
+    let mut mask_ref = 0u64;
+    let mut mask_cur = 0u64;
     for m in &cm.mappings {
-        mask_ref |= 1u16 << m.ref_index;
-        mask_cur |= 1u16 << m.cur_index;
+        mask_ref |= channel_mask(m.ref_index);
+        mask_cur |= channel_mask(m.cur_index);
     }
     let (t0_ref_s, t0_cur_s) = resolve_anchor(
         &ref_snap,
@@ -567,7 +561,7 @@ pub fn render_reference(
     let ref_start = (start_s + (t0_ref_s - t0_cur_s)) * ref_rate;
     let ref_spp = spp_s * ref_rate;
     let len_f = ref_snap.len as f64;
-    let mut out = vec![0u16; width * 2];
+    let mut out = vec![0u64; width * 2];
 
     if ref_spp >= 1.0 {
         for px in 0..width {
@@ -617,7 +611,7 @@ fn collect_edges(
         return (false, Vec::new(), false);
     }
     let rate = snap.meta.samplerate.max(1) as f64;
-    let mask = 1u16 << ch;
+    let mask = channel_mask(ch);
     let start_samples = (win_start_s + t0_s) * rate;
     let end_samples = (win_end_s + t0_s) * rate;
     let s_min = (start_samples + start_samples.abs().max(1.0) * 1e-11)
@@ -1325,11 +1319,11 @@ pub fn compute_diff(
     }
 
     let cm = match_channels(&ref_cap.channels, ref_snap.meta.channels, cur_channels, cur_snap.meta.channels);
-    let mut mask_ref = 0u16;
-    let mut mask_cur = 0u16;
+    let mut mask_ref = 0u64;
+    let mut mask_cur = 0u64;
     for m in &cm.mappings {
-        mask_ref |= 1u16 << m.ref_index;
-        mask_cur |= 1u16 << m.cur_index;
+        mask_ref |= channel_mask(m.ref_index);
+        mask_cur |= channel_mask(m.cur_index);
     }
 
     let (t0_ref_s, t0_cur_s) = resolve_anchor(

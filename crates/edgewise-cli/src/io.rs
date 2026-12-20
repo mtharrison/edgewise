@@ -1,6 +1,6 @@
 use crate::CliError;
 use logic_core::analyze;
-use logic_core::capture::Capture;
+use logic_core::capture::{Capture, MAX_CHANNELS};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -29,7 +29,7 @@ pub fn load_capture(path: &Path, glitch_filter_samples: u64) -> Result<LoadedCap
         capture = analyze::glitch_filter(&snap, glitch_filter_samples);
     }
     let snap = capture.snapshot();
-    let ch_count = snap.meta.channels.min(16);
+    let ch_count = snap.meta.channels.min(MAX_CHANNELS);
     let channels: Vec<String> = (0..ch_count)
         .map(|i| {
             raw_names

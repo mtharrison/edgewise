@@ -1,5 +1,5 @@
 use super::{bit, class, fmt_value, Annotation, Format};
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,7 +45,7 @@ pub fn decode(c: &CanConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn Fn
         return;
     }
     let sp = c.sample_point.clamp(0.25, 0.9);
-    let mask = 1u16 << c.channel;
+    let mask = channel_mask(c.channel);
     let level = |i: u64| bit(s, c.channel, i) ^ c.invert; // true = recessive (1), false = dominant (0)
 
     let mut pos = 0u64;
@@ -71,7 +71,7 @@ pub fn decode(c: &CanConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn Fn
             s: &'a Snapshot,
             ch: u8,
             invert: bool,
-            mask: u16,
+            mask: u64,
             spb: f64,
             sp: f64,
             bit_start: f64,

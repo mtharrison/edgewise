@@ -2,7 +2,7 @@
 //! baud detection, non-destructive glitch filtering, anomaly hunting, and
 //! structured diagnostic report generation.
 
-use crate::capture::{Capture, Snapshot};
+use crate::capture::{channel_mask, Capture, Snapshot};
 use crate::decoders::{
     self, can, class, i2c, onewire, spi, uart, ws2812, Annotation, CanConfig, DecoderConfig, Format, I2cConfig,
     OneWireConfig, PwmConfig, SpiConfig, UartConfig, Ws2812Config, Ws2812Order,
@@ -87,7 +87,10 @@ pub fn channel_stats(snap: &Snapshot, start: u64, end: u64) -> Vec<ChannelStats>
     let mut out = Vec::with_capacity(ch_count);
 
     for ch in 0..ch_count {
-        let mask = 1u16 << ch;
+        let mask = channel_mask(ch as u8);
+        if mask == 0 {
+            continue;
+        }
         let initial_high = snap.get(lo) & mask != 0;
         let mut cur_high = initial_high;
         let mut pos = lo;
@@ -207,7 +210,7 @@ pub fn channel_stats(snap: &Snapshot, start: u64, end: u64) -> Vec<ChannelStats>
 
 /// Collect up to `limit` edge indices for one channel.
 fn collect_edges(snap: &Snapshot, ch: u8, limit: usize) -> Vec<u64> {
-    let mask = 1u16 << ch;
+    let mask = channel_mask(ch);
     let mut out = Vec::new();
     let mut pos = 0u64;
     while out.len() < limit {
@@ -406,7 +409,7 @@ fn detect_i2c(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
         if !scl_start_hi && !scl_end_hi {
             continue;
         }
-        let scl_m = 1u16 << scl;
+        let scl_m = channel_mask(scl);
 
         for &sda in active {
             if sda == scl || edge_map[sda as usize].len() < 4 {
@@ -417,7 +420,7 @@ fn detect_i2c(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
             if !sda_start_hi && !sda_end_hi {
                 continue;
             }
-            let sda_m = 1u16 << sda;
+            let sda_m = channel_mask(sda);
             let mask = scl_m | sda_m;
 
             // Physical I2C integrity check over the first ~4000 combined edges:
@@ -685,7 +688,7 @@ fn detect_spi(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
             let first_data = data_chs[0];
             let mut near_leading = 0usize;
             let mut near_trailing = 0usize;
-            let clk_m = 1u16 << clk;
+            let clk_m = channel_mask(clk);
             for &de in edge_map[first_data as usize].iter().take(128) {
                 if let Some(ce) = snap.prev_change(clk_m, de).filter(|&ce| de - ce <= half / 2 + 1) {
                     let rising = (snap.get(ce) & clk_m) != 0;
@@ -1033,10 +1036,13 @@ pub fn glitch_filter(snap: &Snapshot, min_samples: u64) -> Capture {
     let unit = snap.meta.unitsize;
 
     // Collect glitch intervals (start, end, bit_mask) using the O(log N) summary tree.
-    let mut glitches: Vec<(u64, u64, u16)> = Vec::new();
+    let mut glitches: Vec<(u64, u64, u64)> = Vec::new();
     if min_samples > 1 {
         for ch in 0..ch_count {
-            let mask = 1u16 << ch;
+            let mask = channel_mask(ch as u8);
+            if mask == 0 {
+                continue;
+            }
             let mut pos = 0u64;
             while let Some(e1) = snap.next_change(mask, pos) {
                 if let Some(e2) = snap.next_change(mask, e1) {
@@ -1055,7 +1061,7 @@ pub fn glitch_filter(snap: &Snapshot, min_samples: u64) -> Capture {
     glitches.sort_by_key(|g| g.0);
 
     let mut gi = 0usize;
-    let mut active: Vec<(u64, u16)> = Vec::new(); // (end, mask)
+    let mut active: Vec<(u64, u64)> = Vec::new(); // (end, mask)
     let mut base = 0u64;
     let mut scratch = Vec::new();
 
@@ -1100,18 +1106,37 @@ pub fn glitch_filter(snap: &Snapshot, min_samples: u64) -> Capture {
     cap
 }
 
-fn xor_span(buf: &mut [u8], unit: usize, a: usize, b: usize, mask: u16) {
-    if unit == 1 {
-        let m = mask as u8;
-        for byte in &mut buf[a..b] {
-            *byte ^= m;
+fn xor_span(buf: &mut [u8], unit: usize, a: usize, b: usize, mask: u64) {
+    let bytes = mask.to_le_bytes();
+    match unit {
+        1 => {
+            let m = bytes[0];
+            for byte in &mut buf[a..b] {
+                *byte ^= m;
+            }
         }
-    } else {
-        let lo = (mask & 0xFF) as u8;
-        let hi = (mask >> 8) as u8;
-        for i in a..b {
-            buf[2 * i] ^= lo;
-            buf[2 * i + 1] ^= hi;
+        2 => {
+            for i in a..b {
+                buf[2 * i] ^= bytes[0];
+                buf[2 * i + 1] ^= bytes[1];
+            }
+        }
+        4 => {
+            for i in a..b {
+                let o = 4 * i;
+                buf[o] ^= bytes[0];
+                buf[o + 1] ^= bytes[1];
+                buf[o + 2] ^= bytes[2];
+                buf[o + 3] ^= bytes[3];
+            }
+        }
+        _ => {
+            for i in a..b {
+                let o = 8 * i;
+                for k in 0..8 {
+                    buf[o + k] ^= bytes[k];
+                }
+            }
         }
     }
 }
@@ -1152,7 +1177,10 @@ pub fn find_anomalies(
     // 2. Glitches / runt pulses & clock dropouts on every active channel.
     if snap.len >= 4 {
         for ch in 0..snap.meta.channels {
-            let mask = 1u16 << ch;
+            let mask = channel_mask(ch as u8);
+            if mask == 0 {
+                continue;
+            }
             let ch_name = channel_names.get(ch).cloned().unwrap_or_else(|| format!("D{ch}"));
             let edges = collect_edges(snap, ch as u8, 20_000);
             if edges.len() < 3 {

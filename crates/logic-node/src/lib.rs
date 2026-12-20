@@ -231,20 +231,20 @@ impl Engine {
         to_json(self.inner.status())
     }
 
-    /// Interleaved (first, toggleMask) per pixel.
+    /// Interleaved (first, toggleMask) per pixel (64-bit channel words).
     #[napi]
-    pub fn render(&self, start: f64, spp: f64, width: u32) -> Uint16Array {
-        Uint16Array::new(self.inner.snapshot().render(start, spp, width as usize))
+    pub fn render(&self, start: f64, spp: f64, width: u32) -> BigUint64Array {
+        BigUint64Array::new(self.inner.snapshot().render(start, spp, width as usize))
     }
 
     #[napi]
-    pub fn samples(&self, start: f64, count: u32) -> Uint16Array {
-        Uint16Array::new(self.inner.snapshot().samples(start.max(0.0) as u64, count as u64))
+    pub fn samples(&self, start: f64, count: u32) -> BigUint64Array {
+        BigUint64Array::new(self.inner.snapshot().samples(start.max(0.0) as u64, count as u64))
     }
 
     #[napi]
     pub fn measure(&self, channel: u32, sample: f64) -> Result<Value> {
-        if sample < 0.0 {
+        if sample < 0.0 || channel >= logic_core::capture::MAX_CHANNELS as u32 {
             return Ok(Value::Null);
         }
         to_json(self.inner.measure(channel as u8, sample as u64))
@@ -253,8 +253,11 @@ impl Engine {
     /// Next (forward) or previous edge on a channel, as a sample index.
     #[napi]
     pub fn find_edge(&self, channel: u32, from: f64, forward: bool) -> Option<f64> {
+        if channel >= logic_core::capture::MAX_CHANNELS as u32 {
+            return None;
+        }
         let s = self.inner.snapshot();
-        let m = 1u16 << channel;
+        let m = 1u64 << channel;
         let from = from.max(0.0) as u64;
         let r = if forward { s.next_change(m, from) } else { s.prev_change(m, from.saturating_sub(1)) };
         r.map(|v| v as f64)
@@ -263,8 +266,11 @@ impl Engine {
     /// First and last transition of the burst at `sample` on a channel, or null.
     #[napi]
     pub fn burst_at(&self, channel: u32, sample: f64, max_gap: f64, tolerance: f64) -> Result<Value> {
+        if channel >= logic_core::capture::MAX_CHANNELS as u32 {
+            return Ok(Value::Null);
+        }
         let s = self.inner.snapshot();
-        let r = s.burst_at(1u16 << channel, sample.max(0.0) as u64, max_gap.ceil() as u64, tolerance.ceil() as u64, 10_000);
+        let r = s.burst_at(1u64 << channel, sample.max(0.0) as u64, max_gap.ceil() as u64, tolerance.ceil() as u64, 10_000);
         Ok(r.map_or(Value::Null, |(start, end)| json!({ "start": start, "end": end })))
     }
 
@@ -444,12 +450,12 @@ impl Engine {
         anchor: String,
         cur_marker_a: Option<f64>,
         cur_channels: Vec<String>,
-    ) -> Result<Option<Uint16Array>> {
+    ) -> Result<Option<BigUint64Array>> {
         let anc = parse_anchor(&anchor)?;
         Ok(self
             .inner
             .reference_render(start_s, spp_s, width, anc, opt_sample(cur_marker_a), cur_channels)
-            .map(Uint16Array::new))
+            .map(BigUint64Array::new))
     }
 
     #[napi(ts_return_type = "Promise<unknown>")]

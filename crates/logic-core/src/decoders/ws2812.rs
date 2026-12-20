@@ -1,5 +1,5 @@
 use super::{bit, class, Annotation};
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -42,7 +42,7 @@ pub fn decode(c: &Ws2812Config, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn
         Ws2812Order::Grbw | Ws2812Order::Rgbw => 32usize,
     };
 
-    let mask = 1u16 << c.channel;
+    let mask = channel_mask(c.channel);
     let mut pos = 0u64;
     let mut n = 0u32;
     let mut acc = 0u32;

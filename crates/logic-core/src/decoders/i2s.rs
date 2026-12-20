@@ -1,5 +1,5 @@
 use super::{class, fmt_value, Annotation, Format};
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -51,9 +51,9 @@ fn fmt_sample(val: u32, bits: u8, signed: bool, f: Format) -> String {
 
 pub fn decode(c: &I2sConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn FnMut(Annotation)) {
     let word_bits = c.bits.clamp(4, 32) as usize;
-    let sck_m = 1u16 << c.sck;
-    let ws_m = 1u16 << c.ws;
-    let sd_m = 1u16 << c.sd;
+    let sck_m = channel_mask(c.sck);
+    let ws_m = channel_mask(c.ws);
+    let sd_m = channel_mask(c.sd);
 
     let mut prev = s.get(0);
     let mut pos = 0u64;

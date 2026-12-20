@@ -262,12 +262,20 @@ function TriggerChip() {
   // "Until stopped" has no length to take a percentage of, so it keeps a time instead.
   const untilStopped = useStore((s) => s.duration === 0)
   const [open, setOpen] = useState(false)
+  const [filter, setFilter] = useState('')
   const ref = useRef<HTMLDivElement>(null)
   const active = channels.filter((c) => c.trigger)
   const byIndex = [...channels].sort((a, b) => a.index - b.index)
+  const q = filter.trim().toLowerCase()
+  const filtered = q
+    ? byIndex.filter((c) => c.name.toLowerCase().includes(q) || `d${c.index}`.includes(q))
+    : byIndex
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setFilter('')
+      return
+    }
     const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
     window.addEventListener('mousedown', close)
     return () => window.removeEventListener('mousedown', close)
@@ -295,11 +303,21 @@ function TriggerChip() {
       {open && (
         <div className="popover">
           <div className="popover-title">Trigger when all match</div>
+          {byIndex.length > 16 && (
+            <input
+              className="trig-filter"
+              placeholder={`Filter ${byIndex.length} channels…`}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+          )}
           <div className="trig-grid">
-            {byIndex.map((c) => (
+            {filtered.map((c) => (
               <div key={c.index} className="trig-row">
                 <span className="ch-bar sm" style={{ background: c.color }} />
-                <span className="trig-name">{c.name}</span>
+                <span className="trig-name" title={`D${c.index} · ${c.name}`}>
+                  {c.name}
+                </span>
                 <select value={c.trigger ?? ''} onChange={(e) => setTrigger(c.index, (e.target.value || null) as any)}>
                   <option value="">—</option>
                   {Object.entries(COND_LABEL).map(([k, v]) => (

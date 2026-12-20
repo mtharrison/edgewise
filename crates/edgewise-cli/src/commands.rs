@@ -12,7 +12,7 @@ use crate::parse::{
 };
 use crate::{CliError, CliOutcome};
 use logic_core::analyze;
-use logic_core::capture::Snapshot;
+use logic_core::capture::{Snapshot, MAX_CHANNELS};
 use logic_core::contracts::{self, TimingContractResult, TimingContractRule};
 use logic_core::decoders::{self, class, Annotation, DecoderConfig};
 use logic_core::devices::{self, DeviceInfo};
@@ -72,7 +72,7 @@ fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
     }
 }
 
-fn remap_decoder_channels(cfg: &DecoderConfig, map: &[Option<u8>; 16]) -> Option<DecoderConfig> {
+fn remap_decoder_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS]) -> Option<DecoderConfig> {
     let r = |ch: u8| -> Option<u8> { map.get(ch as usize).copied().flatten() };
     let ro = |ch: Option<u8>| -> Option<Option<u8>> {
         match ch {

@@ -1,5 +1,5 @@
 use super::{bit, class, fmt_value, Annotation, Format};
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,7 +45,7 @@ pub fn decode(c: &OneWireConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dy
     let sample_delay = us(15.0 * scale);
     let slot_max = us(160.0 * scale);
 
-    let mask = 1u16 << c.channel;
+    let mask = channel_mask(c.channel);
     let mut pos = 0u64;
     let mut n = 0u32;
     let mut expect_rom_cmd = false;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, GripVertical, Rows3, Zap } from 'lucide-react'
 import { bridge, engine } from '../api'
 import {
@@ -129,7 +129,7 @@ export function Waveform() {
     annKey: string
     anns: Map<string, Annotation[]>
     refKey: string
-    ghostWave: Uint16Array | null
+    ghostWave: BigUint64Array | null
   }>({
     waveKey: '',
     wave: null,
@@ -208,22 +208,29 @@ export function Waveform() {
               )
               .catch(() => null)
 
-      const [nextWave, nextAnns, nextRef] = await Promise.all([wavePromise, annsPromise, refPromise])
-      if (wavePromise !== null) {
-        c.wave = nextWave
-        c.waveKey = waveKey
-      }
-      if (annsPromise !== null && nextAnns !== null) {
-        c.anns = new Map(decRows.map((r, i) => [annKey(r.dec.id, r.row), nextAnns[i]]))
-        c.annKey = annK
-      }
-      if (!refActive) {
+      if (wavePromise !== null || annsPromise !== null || refPromise !== null) {
+        const [nextWave, nextAnns, nextRef] = await Promise.all([wavePromise, annsPromise, refPromise])
+        if (wavePromise !== null) {
+          c.wave = nextWave
+          c.waveKey = waveKey
+        }
+        if (annsPromise !== null && nextAnns !== null) {
+          c.anns = new Map(decRows.map((r, i) => [annKey(r.dec.id, r.row), nextAnns[i]]))
+          c.annKey = annK
+        }
+        if (!refActive) {
+          c.ghostWave = null
+          c.refKey = 'off'
+        } else if (refPromise !== null) {
+          c.ghostWave = nextRef
+          c.refKey = refKey
+        }
+      } else if (!refActive) {
         c.ghostWave = null
         c.refKey = 'off'
-      } else if (refPromise !== null) {
-        c.ghostWave = nextRef
-        c.refKey = refKey
       }
+
+      if (gutterRef.current) scrollRef.current = gutterRef.current.scrollTop
 
       const hl = hitTest()
       const prev = highlightRef.current
@@ -610,25 +617,34 @@ export function Waveform() {
   const rowKeys = rows.map(rowTrackKey)
   const dragIdx = dragKey ? rowKeys.indexOf(dragKey) : -1
 
-  const beginDrag = (key: string, e: React.DragEvent) => {
+  const beginDrag = useCallback((key: string, e: React.DragEvent) => {
     dragKeyRef.current = key
     setDragKey(key)
     e.dataTransfer.effectAllowed = 'move'
     e.dataTransfer.setData('text/plain', key)
-  }
+  }, [])
 
-  const endDrag = () => {
+  const onTrackDragOver = useCallback((key: string, e: React.DragEvent) => {
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    if (dragKeyRef.current) setDropTarget(key)
+  }, [])
+
+  const endDrag = useCallback(() => {
     dragKeyRef.current = null
     setDragKey(null)
     setDropTarget(null)
-  }
+  }, [])
 
-  const handleDrop = (targetKey: string, e: React.DragEvent) => {
-    e.preventDefault()
-    const from = dragKeyRef.current || e.dataTransfer.getData('text/plain')
-    if (from && from !== targetKey) reorderTrack(from, targetKey)
-    endDrag()
-  }
+  const handleDrop = useCallback(
+    (targetKey: string, e: React.DragEvent) => {
+      e.preventDefault()
+      const from = dragKeyRef.current || e.dataTransfer.getData('text/plain')
+      if (from && from !== targetKey) reorderTrack(from, targetKey)
+      endDrag()
+    },
+    [endDrag]
+  )
 
   return (
     <div className="wave">
@@ -677,13 +693,9 @@ export function Waveform() {
                 top={r.y}
                 isDragging={dragKey === key}
                 dropPos={dropPos}
-                onDragStart={(e) => beginDrag(key, e)}
-                onDragOver={(e) => {
-                  e.preventDefault()
-                  e.dataTransfer.dropEffect = 'move'
-                  if (dragKeyRef.current) setDropTarget(key)
-                }}
-                onDrop={(e) => handleDrop(key, e)}
+                onDragStart={beginDrag}
+                onDragOver={onTrackDragOver}
+                onDrop={handleDrop}
                 onDragEnd={endDrag}
               />
             ) : (
@@ -781,7 +793,7 @@ export function Waveform() {
   )
 }
 
-function ChannelLabel({
+const ChannelLabel = memo(function ChannelLabel({
   trackKey,
   ch,
   top,
@@ -797,9 +809,9 @@ function ChannelLabel({
   top: number
   isDragging: boolean
   dropPos: 'none' | 'before' | 'after'
-  onDragStart: (e: React.DragEvent) => void
-  onDragOver: (e: React.DragEvent) => void
-  onDrop: (e: React.DragEvent) => void
+  onDragStart: (key: string, e: React.DragEvent) => void
+  onDragOver: (key: string, e: React.DragEvent) => void
+  onDrop: (key: string, e: React.DragEvent) => void
   onDragEnd: () => void
 }) {
   const [editing, setEditing] = useState(false)
@@ -819,9 +831,9 @@ function ChannelLabel({
       className={`ch-label ${isDragging ? 'dragging' : ''} ${dropPos === 'before' ? 'drop-target' : dropPos === 'after' ? 'drop-target-after' : ''}`}
       style={{ top, height: CH_H }}
       draggable={!editing}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
+      onDragStart={(e) => onDragStart(trackKey, e)}
+      onDragOver={(e) => onDragOver(trackKey, e)}
+      onDrop={(e) => onDrop(trackKey, e)}
       onDragEnd={onDragEnd}
     >
       <span className="ch-bar clickable" style={{ background: ch.color }} onClick={cycleColor} title="Click to change color" />
@@ -877,7 +889,7 @@ function ChannelLabel({
       )}
     </div>
   )
-}
+})
 
 function MarqueeHud({ marquee }: { marquee: Marquee | null }) {
   const view = useStore((s) => s.view)

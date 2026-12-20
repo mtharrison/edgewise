@@ -1,6 +1,6 @@
 //! sigrok session files (.sr), VCD import/export, and decoded protocol CSV/JSON export.
 
-use crate::capture::{Capture, Snapshot};
+use crate::capture::{all_channels_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::decoders::{class, Annotation};
 use crate::session::{EdgewiseSession, EDGEWISE_SESSION_ENTRY, MAX_SESSION_JSON_BYTES};
 use std::collections::{BTreeMap, HashMap};
@@ -116,9 +116,12 @@ pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option
     }
     let probes: usize = kv.get("total probes").and_then(|v| v.parse().ok()).unwrap_or(8);
     let unitsize: usize = kv.get("unitsize").and_then(|v| v.parse().ok()).unwrap_or(1);
+    if unitsize == 0 {
+        return Err(format!("Opening {}: invalid unitsize 0", path.display()));
+    }
     let rate = kv.get("samplerate").and_then(|v| parse_rate(v)).unwrap_or(1_000_000);
     let base = kv.get("capturefile").cloned().unwrap_or_else(|| "logic-1".into());
-    let channels = probes.min(16);
+    let channels = probes.min(MAX_CHANNELS);
     let names: Vec<String> = (1..=channels)
         .map(|i| kv.get(&format!("probe{i}")).cloned().unwrap_or_else(|| format!("D{}", i - 1)))
         .collect();
@@ -136,7 +139,7 @@ pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option
     parts.sort();
 
     let cap = Capture::new(rate, channels);
-    let keep = if channels > 8 { 2 } else { 1 };
+    let keep = unitsize_for_channels(channels);
     let mut buf = Vec::new();
     for (_, name) in parts {
         buf.clear();
@@ -144,8 +147,15 @@ pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option
         if unitsize == keep {
             cap.append(&buf);
         } else {
-            // Keep only the channels we store (first 8 or 16).
-            let v: Vec<u8> = buf.chunks_exact(unitsize).flat_map(|s| s[..keep.min(unitsize)].to_vec()).collect();
+            // Repack each sample to `keep` bytes (truncating >64ch or zero-padding odd widths like 3/5/6/7 bytes).
+            let samples = buf.len() / unitsize;
+            let mut v = Vec::with_capacity(samples * keep);
+            let copy_n = unitsize.min(keep);
+            let pad_n = keep.saturating_sub(unitsize);
+            for s in buf.chunks_exact(unitsize) {
+                v.extend_from_slice(&s[..copy_n]);
+                v.resize(v.len() + pad_n, 0);
+            }
             cap.append(&v);
         }
     }
@@ -202,7 +212,7 @@ fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     a
 }
 
-/// Load a Value Change Dump (.vcd) file into a Capture (up to 16 digital channels).
+/// Load a Value Change Dump (.vcd) file into a Capture (up to 64 digital channels).
 pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
     let e = |err: &dyn std::fmt::Display| format!("Opening {}: {err}", path.display());
     let file = std::fs::File::open(path).map_err(|x| e(&x))?;
@@ -216,9 +226,9 @@ pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
     let mut cmd_buf: Vec<String> = Vec::new();
 
     // Events: (timestamp_in_vcd_ticks, new_word_value)
-    let mut events: Vec<(u128, u16)> = Vec::new();
+    let mut events: Vec<(u128, u64)> = Vec::new();
     let mut cur_time = 0u128;
-    let mut cur_val = 0u16;
+    let mut cur_val = 0u64;
     let mut saw_time = false;
     let mut in_dumpvars = false;
 
@@ -251,7 +261,7 @@ pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
                         }
                         "$var" => {
                             // $var <type> <size> <id> <name> [bitselect] $end
-                            if cmd_buf.len() >= 4 && names.len() < 16 {
+                            if cmd_buf.len() >= 4 && names.len() < MAX_CHANNELS {
                                 let size: usize = cmd_buf[1].parse().unwrap_or(1);
                                 let id = cmd_buf[2].clone();
                                 let var_name = cmd_buf[3].clone();
@@ -260,10 +270,10 @@ pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
                                     names.push(var_name);
                                     id_to_channels.entry(id).or_default().push(ch);
                                 } else {
-                                    // Expand multi-bit vector MSB..LSB up to 16 total channels.
+                                    // Expand multi-bit vector MSB..LSB up to MAX_CHANNELS total channels.
                                     let entry = id_to_channels.entry(id).or_default();
                                     for bit in (0..size).rev() {
-                                        if names.len() >= 16 {
+                                        if names.len() >= MAX_CHANNELS {
                                             break;
                                         }
                                         let ch = names.len();
@@ -328,9 +338,9 @@ pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
                 let hi = first == b'1';
                 for &ch in chs {
                     if hi {
-                        cur_val |= 1u16 << ch;
+                        cur_val |= 1u64 << ch;
                     } else {
-                        cur_val &= !(1u16 << ch);
+                        cur_val &= !(1u64 << ch);
                     }
                 }
             }
@@ -352,9 +362,9 @@ pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
                             false
                         };
                         if hi {
-                            cur_val |= 1u16 << ch;
+                            cur_val |= 1u64 << ch;
                         } else {
-                            cur_val &= !(1u16 << ch);
+                            cur_val &= !(1u64 << ch);
                         }
                     }
                 }
@@ -401,7 +411,7 @@ pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
     let samplerate = (1e12 / sample_ps).round().clamp(1.0, 1_000_000_000.0) as u64;
     let channels = names.len();
     let cap = Capture::new(samplerate, channels);
-    let unit = if channels > 8 { 2 } else { 1 };
+    let unit = unitsize_for_channels(channels);
 
     // Stream samples in chunks so memory stays lean.
     let mut buf = Vec::with_capacity(65_536 * unit);
@@ -409,17 +419,30 @@ pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
     let mut val = events[0].1;
     let total_samples = ((span_ticks / step) as u64).max(1);
 
-    let push_run = |cap: &Capture, buf: &mut Vec<u8>, count: u64, v: u16, unit: usize| {
+    let push_run = |cap: &Capture, buf: &mut Vec<u8>, count: u64, v: u64, unit: usize| {
         let mut rem = count;
         while rem > 0 {
             let chunk = rem.min(65_536) as usize;
             buf.clear();
-            if unit == 1 {
-                buf.resize(chunk, v as u8);
-            } else {
-                let bytes = v.to_le_bytes();
-                for _ in 0..chunk {
-                    buf.extend_from_slice(&bytes);
+            match unit {
+                1 => buf.resize(chunk, v as u8),
+                2 => {
+                    let bytes = (v as u16).to_le_bytes();
+                    for _ in 0..chunk {
+                        buf.extend_from_slice(&bytes);
+                    }
+                }
+                4 => {
+                    let bytes = (v as u32).to_le_bytes();
+                    for _ in 0..chunk {
+                        buf.extend_from_slice(&bytes);
+                    }
+                }
+                _ => {
+                    let bytes = v.to_le_bytes();
+                    for _ in 0..chunk {
+                        buf.extend_from_slice(&bytes);
+                    }
                 }
             }
             cap.append(buf);
@@ -459,8 +482,8 @@ pub fn export_vcd(snap: &Snapshot, names: &[String], path: &Path) -> Result<(), 
         return Ok(());
     }
     let rate = snap.meta.samplerate.max(1) as u128;
-    let all = if ch >= 16 { u16::MAX } else { (1u16 << ch) - 1 };
-    let emit = |w: &mut std::io::BufWriter<std::fs::File>, i: u64, prev: Option<u16>, v: u16| {
+    let all = all_channels_mask(ch);
+    let emit = |w: &mut std::io::BufWriter<std::fs::File>, i: u64, prev: Option<u64>, v: u64| {
         let t = i as u128 * 1_000_000_000_000 / rate;
         let mut s = format!("#{t}\n");
         for c in 0..ch {
@@ -596,7 +619,7 @@ mod tests {
         assert_eq!(n2, names);
         assert_eq!(s.meta.samplerate, 24_000_000);
         assert_eq!(s.len, data.len() as u64);
-        assert_eq!(s.get(2_999_999), data[2_999_999] as u16);
+        assert_eq!(s.get(2_999_999), data[2_999_999] as u64);
         assert_eq!(parse_rate("500 kHz"), Some(500_000));
         let _ = std::fs::remove_file(&dir);
     }
@@ -871,6 +894,125 @@ mod tests {
             assert!(!raw_json.contains(forbidden), "edgewise.json leaked {forbidden}: {raw_json}");
             assert!(!raw_meta.contains(forbidden), "metadata leaked {forbidden}: {raw_meta}");
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sr_roundtrip_24_32_64_channels_and_packed_unitsizes() {
+        for (channels, want_unit) in [(24usize, 4usize), (32usize, 4usize), (64usize, 8usize)] {
+            let cap = Capture::new(50_000_000, channels);
+            let n = 50_000usize;
+            let mut raw = Vec::with_capacity(n * want_unit);
+            let mut expected = Vec::with_capacity(n);
+            for i in 0..n {
+                let mut w = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                if channels < 64 {
+                    w &= (1u64 << channels) - 1;
+                }
+                expected.push(w);
+                raw.extend_from_slice(&w.to_le_bytes()[..want_unit]);
+            }
+            cap.append(&raw);
+            let path = std::env::temp_dir().join(format!("edgewise-test-{channels}ch.sr"));
+            let names: Vec<String> = (0..channels).map(|i| format!("BUS_{i}")).collect();
+            save_sr(&cap.snapshot(), &names, &path).unwrap();
+
+            let (back, back_names) = load_sr(&path).unwrap();
+            let s = back.snapshot();
+            assert_eq!(back_names, names);
+            assert_eq!(s.meta.channels, channels);
+            assert_eq!(s.meta.unitsize, want_unit);
+            assert_eq!(s.meta.samplerate, 50_000_000);
+            assert_eq!(s.len as usize, n);
+            for idx in [0, 1, 777, n / 2, n - 1] {
+                assert_eq!(s.get(idx as u64), expected[idx], "ch={channels} idx={idx}");
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+
+        // External 24-channel .sr packed with unitsize=3 (like PulseView / sigrok-cli).
+        let path24 = std::env::temp_dir().join("edgewise-test-24ch-u3.sr");
+        {
+            let file = std::fs::File::create(&path24).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            let mut meta = String::from(
+                "[global]\nsigrok version=0.5.2\n\n[device 1]\ncapturefile=logic-1\ntotal probes=24\nsamplerate=10 MHz\nunitsize=3\n",
+            );
+            for i in 1..=24 {
+                meta += &format!("probe{i}=P{i}\n");
+            }
+            zip.start_file("version", opts).unwrap();
+            zip.write_all(b"2").unwrap();
+            zip.start_file("metadata", opts).unwrap();
+            zip.write_all(meta.as_bytes()).unwrap();
+            zip.start_file("logic-1-1", opts).unwrap();
+            // 3 samples: 0x010203, 0xA0B0C0, 0xFFFFFF
+            zip.write_all(&[0x03, 0x02, 0x01, 0xC0, 0xB0, 0xA0, 0xFF, 0xFF, 0xFF]).unwrap();
+            zip.finish().unwrap();
+        }
+        let (cap24, names24) = load_sr(&path24).unwrap();
+        let s24 = cap24.snapshot();
+        assert_eq!(s24.meta.channels, 24);
+        assert_eq!(s24.meta.unitsize, 4);
+        assert_eq!(names24.len(), 24);
+        assert_eq!(names24[23], "P24");
+        assert_eq!(s24.len, 3);
+        assert_eq!(s24.get(0), 0x010203);
+        assert_eq!(s24.get(1), 0xA0B0C0);
+        assert_eq!(s24.get(2), 0xFFFFFF);
+        let _ = std::fs::remove_file(&path24);
+
+        // External 48-channel .sr packed with unitsize=6 -> stored as unitsize=8 with zero high bytes.
+        let path48 = std::env::temp_dir().join("edgewise-test-48ch-u6.sr");
+        {
+            let file = std::fs::File::create(&path48).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            let meta = "[global]\nsigrok version=0.5.2\n\n[device 1]\ncapturefile=logic-1\ntotal probes=48\nsamplerate=1 MHz\nunitsize=6\n";
+            zip.start_file("version", opts).unwrap();
+            zip.write_all(b"2").unwrap();
+            zip.start_file("metadata", opts).unwrap();
+            zip.write_all(meta.as_bytes()).unwrap();
+            zip.start_file("logic-1-1", opts).unwrap();
+            zip.write_all(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]).unwrap();
+            zip.finish().unwrap();
+        }
+        let (cap48, _) = load_sr(&path48).unwrap();
+        let s48 = cap48.snapshot();
+        assert_eq!(s48.meta.channels, 48);
+        assert_eq!(s48.meta.unitsize, 8);
+        assert_eq!(s48.get(0), 0x0000_6655_4433_2211);
+        assert_eq!(s48.get(1), 0x0000_FFEE_DDCC_BBAA);
+        let _ = std::fs::remove_file(&path48);
+    }
+
+    #[test]
+    fn vcd_roundtrip_64_channels() {
+        let cap = Capture::new(1_000_000, 64);
+        let mut raw = vec![0u8; 40 * 8];
+        let pattern1 = (1u64 << 0) | (1u64 << 23) | (1u64 << 31) | (1u64 << 32) | (1u64 << 63);
+        let pattern2 = (1u64 << 15) | (1u64 << 48) | (1u64 << 62);
+        for i in 5..15 {
+            raw[i * 8..(i + 1) * 8].copy_from_slice(&pattern1.to_le_bytes());
+        }
+        for i in 20..30 {
+            raw[i * 8..(i + 1) * 8].copy_from_slice(&pattern2.to_le_bytes());
+        }
+        cap.append(&raw);
+        let path = std::env::temp_dir().join("edgewise-test-64ch.vcd");
+        let names: Vec<String> = (0..64).map(|i| format!("SIG{i}")).collect();
+        export_vcd(&cap.snapshot(), &names, &path).unwrap();
+        let (back, back_names) = load_vcd(&path).unwrap();
+        let s = back.snapshot();
+        assert_eq!(back_names, names);
+        assert_eq!(s.meta.channels, 64);
+        assert_eq!(s.meta.unitsize, 8);
+        let scale = 1_000_000 / s.meta.samplerate;
+        assert_eq!(s.get(0), 0);
+        assert_eq!(s.get(5 / scale), pattern1);
+        assert_eq!(s.get(20 / scale), pattern2);
+        assert_eq!(s.get(30 / scale), 0);
         let _ = std::fs::remove_file(&path);
     }
 

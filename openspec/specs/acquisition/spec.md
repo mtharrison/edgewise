@@ -72,11 +72,15 @@ If an FX2 board or a sigrok device stops sending data for 1 second after it has 
 - **THEN** the state is `error` with a message and the captured samples remain viewable
 
 ### Requirement: Channel storage
-The system SHALL store up to 16 channels, one bit per channel per sample. Samples SHALL be addressable by index from 0 to the stored count minus one.
+The system SHALL store up to 64 digital channels, one bit per channel per sample, packing samples into 1, 2, 4, or 8 bytes (`unitsize`) according to channel count with zero extra per-sample or mipmap memory overhead for 8-channel and 16-channel captures. Samples SHALL be addressable by index from 0 to the stored count minus one.
 
 #### Scenario: 16-channel device
 - **WHEN** a 16-channel board is captured
-- **THEN** all 16 channels are stored and displayed
+- **THEN** all 16 channels are stored with `unitsize = 2` and displayed
+
+#### Scenario: 32-channel and 64-channel captures
+- **WHEN** a 24-, 32-, or 64-channel capture is stored
+- **THEN** all channels are stored with `unitsize` of 4 (for 17–32 channels) or 8 (for 33–64 channels), with full summary trees, edge search, triggers, and scrollable rendering
 
 ### Requirement: Clear a capture
 Clearing SHALL discard the current capture's samples, replace it with an empty capture, set the state to `idle` with no message, and change the capture id. Clearing SHALL NOT start a capture or open a device. It SHALL be ignored while a capture is `starting`, `waiting` or `running`.

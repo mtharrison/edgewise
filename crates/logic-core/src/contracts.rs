@@ -1,6 +1,6 @@
 //! Cross-channel timing contract & setup/hold / handshake verifier (Feature F2).
 
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot, MAX_CHANNELS};
 use crate::decoders::{ClkEdge, DecoderConfig};
 use serde::{Deserialize, Serialize};
 
@@ -180,7 +180,7 @@ fn bound_quantization_warning(
 }
 
 #[inline]
-fn matches_edge(snap: &Snapshot, idx: u64, mask: u16, kind: EdgeKind) -> bool {
+fn matches_edge(snap: &Snapshot, idx: u64, mask: u64, kind: EdgeKind) -> bool {
     if idx == 0 || idx >= snap.len {
         return false;
     }
@@ -196,7 +196,7 @@ fn matches_edge(snap: &Snapshot, idx: u64, mask: u16, kind: EdgeKind) -> bool {
     }
 }
 
-fn find_next_edge(snap: &Snapshot, from: u64, mask: u16, kind: EdgeKind) -> Option<u64> {
+fn find_next_edge(snap: &Snapshot, from: u64, mask: u64, kind: EdgeKind) -> Option<u64> {
     let t1 = snap.next_change(mask, from)?;
     if matches_edge(snap, t1, mask, kind) {
         return Some(t1);
@@ -209,7 +209,7 @@ fn find_next_edge(snap: &Snapshot, from: u64, mask: u16, kind: EdgeKind) -> Opti
     }
 }
 
-fn find_prev_edge(snap: &Snapshot, from: u64, mask: u16, kind: EdgeKind) -> Option<u64> {
+fn find_prev_edge(snap: &Snapshot, from: u64, mask: u64, kind: EdgeKind) -> Option<u64> {
     if from == 0 || snap.len < 2 {
         return None;
     }
@@ -324,7 +324,7 @@ fn evaluate_one(
         );
     }
 
-    let ch_cap = snap.meta.channels.min(16) as u8;
+    let ch_cap = snap.meta.channels.min(MAX_CHANNELS) as u8;
     if rule.source_ch >= ch_cap || rule.target_ch >= ch_cap {
         return empty_result(
             rule,
@@ -346,10 +346,10 @@ fn evaluate_one(
         return empty_result(rule, quantum_ns, static_warning);
     }
 
-    let src_mask = 1u16 << rule.source_ch;
-    let dst_mask = 1u16 << rule.target_ch;
-    let qual_mask = rule.qualifier_ch.map(|q| 1u16 << q);
-    let qual_ok = |v: u16| -> bool {
+    let src_mask = channel_mask(rule.source_ch);
+    let dst_mask = channel_mask(rule.target_ch);
+    let qual_mask = rule.qualifier_ch.map(channel_mask);
+    let qual_ok = |v: u64| -> bool {
         rule.qualifier_ch
             .map_or(true, |q| ((v >> q) & 1 != 0) == rule.qualifier_high)
     };
@@ -670,10 +670,10 @@ fn evaluate_one(
 
 fn estimate_half_period_ns(snap: &Snapshot, clk_ch: u8) -> Option<f64> {
     let rate = snap.meta.samplerate;
-    if rate == 0 || snap.len < 2 || clk_ch as usize >= snap.meta.channels.min(16) {
+    if rate == 0 || snap.len < 2 || clk_ch as usize >= snap.meta.channels.min(MAX_CHANNELS) {
         return None;
     }
-    let mask = 1u16 << clk_ch;
+    let mask = channel_mask(clk_ch);
     let mut pos = 0u64;
     let mut edges = Vec::with_capacity(64);
     while edges.len() < 64 {
@@ -859,7 +859,7 @@ pub fn suggest_timing_contracts(
 
                     let mut seen_ch = Vec::new();
                     for &ch in &c.channels {
-                        if ch >= 16 || seen_ch.contains(&ch) {
+                        if ch as usize >= MAX_CHANNELS || seen_ch.contains(&ch) {
                             continue;
                         }
                         seen_ch.push(ch);

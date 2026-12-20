@@ -1,5 +1,5 @@
 use super::{class, fmt_value, Annotation, Format};
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -37,12 +37,12 @@ impl Default for SpiConfig {
 
 pub fn decode(c: &SpiConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn FnMut(Annotation)) {
     let bits_per_word = c.word_bits.clamp(1, 32) as u32;
-    let clk_m = 1u16 << c.clk;
-    let cs_m = c.cs.map_or(0, |ch| 1u16 << ch);
+    let clk_m = channel_mask(c.clk);
+    let cs_m = c.cs.map_or(0u64, channel_mask);
     let mask = clk_m | cs_m;
     let sample_on_rising = (c.cpol & 1) == (c.cpha & 1);
-    let cs_active = |v: u16| cs_m == 0 || ((v & cs_m != 0) != c.cs_active_low);
-    let get = |v: u16, ch: Option<u8>| ch.map(|ch| (v >> ch & 1) as u32);
+    let cs_active = |v: u64| cs_m == 0 || ((v & cs_m != 0) != c.cs_active_low);
+    let get = |v: u64, ch: Option<u8>| ch.map(|ch| ((v & channel_mask(ch)) != 0) as u32);
 
     let mut prev = s.get(0);
     let mut pos = 0u64;

@@ -9,6 +9,7 @@
 //! on stdin stops `sigrok-cli` with its data flushed.
 
 use super::{stall_message, DeviceInfo, Driver};
+use crate::capture::{unitsize_for_channels, MAX_CHANNELS};
 use serde::Serialize;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -18,7 +19,6 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub const DOWNLOAD_PAGE: &str = "https://sigrok.org/wiki/Downloads";
-const MAX_CHANNELS: usize = 16;
 const DEFAULT_RATE_CEILING: u64 = 24_000_000;
 
 /// Logic-analyzer drivers scanned by default. No `demo`.
@@ -102,7 +102,7 @@ pub struct SigrokDevice {
     pub cli: PathBuf,
     /// `-d` argument, e.g. `dreamsourcelab-dslogic:conn=1.7`.
     pub spec: String,
-    /// Logic channels to capture (at most 16).
+    /// Logic channels to capture (at most 64).
     pub channels: Vec<String>,
     /// Bytes per sample in `-O binary` output, from the device's logic channel count.
     pub unit: usize,
@@ -489,7 +489,7 @@ enum Msg {
 }
 
 /// Whole-sample chunks for the sink: sigrok writes `unit` bytes per sample;
-/// the engine takes the first `keep` of them.
+/// the engine stores `keep` bytes per sample (truncating >64ch or zero-padding odd widths like 3/5/6/7 bytes).
 struct Repack {
     unit: usize,
     keep: usize,
@@ -505,7 +505,15 @@ impl Repack {
         if self.keep == self.unit {
             chunk
         } else {
-            chunk.chunks_exact(self.unit).flat_map(|s| s[..self.keep].iter().copied()).collect()
+            let samples = chunk.len() / self.unit;
+            let mut out = Vec::with_capacity(samples * self.keep);
+            let copy_n = self.unit.min(self.keep);
+            let pad_n = self.keep.saturating_sub(self.unit);
+            for s in chunk.chunks_exact(self.unit) {
+                out.extend_from_slice(&s[..copy_n]);
+                out.resize(out.len() + pad_n, 0);
+            }
+            out
         }
     }
 }
@@ -564,7 +572,7 @@ impl Driver for Sigrok {
         });
 
         let unit = self.dev.unit;
-        let keep = if self.dev.channels.len() > 8 { 2 } else { 1 };
+        let keep = unitsize_for_channels(self.dev.channels.len());
         let mut repack = Repack { unit, keep, carry: Vec::new() };
         let mut feed = |d: &[u8]| {
             let chunk = repack.push(d);
@@ -775,34 +783,71 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn caps_at_16_channels_with_a_note() {
-        let names: Vec<String> = (0..32).map(|i| i.to_string()).collect();
-        let (kept, cut) = capped(&names);
-        assert_eq!(kept.len(), 16);
+    fn supports_24_32_64_channels_without_truncation_and_caps_above_64() {
+        for (count, want_unit, desc) in [
+            (24usize, 3usize, "Pico 24ch Logic Analyzer"),
+            (32usize, 4usize, "Zeroplus LAP-C(32128)"),
+            (64usize, 8usize, "64ch FPGA Logic Analyzer"),
+        ] {
+            let names: Vec<String> = (0..count).map(|i| format!("D{i}")).collect();
+            let (kept, cut) = capped(&names);
+            assert_eq!(kept.len(), count);
+            assert!(!cut);
+            let line = ScanLine {
+                spec: "zeroplus-logic-cube".into(),
+                driver: "zeroplus-logic-cube".into(),
+                conn: None,
+                description: desc.into(),
+                channels: names.clone(),
+            };
+            let show = Show { logic: names.clone(), rates: Some(Rates::List(vec![100_000_000])) };
+            let dev = device(&cli(), &line, &show).unwrap();
+            assert_eq!(dev.info.channels, count);
+            assert_eq!(dev.channels, names);
+            assert_eq!(dev.unit, want_unit);
+            assert_eq!(dev.info.note.as_deref(), Some("via sigrok-cli 0.7.2"));
+        }
+
+        // Above 64 channels: capped at 64 with truncation note.
+        let names80: Vec<String> = (0..80).map(|i| format!("D{i}")).collect();
+        let (kept, cut) = capped(&names80);
+        assert_eq!(kept.len(), 64);
         assert!(cut);
         let line = ScanLine {
-            spec: "zeroplus-logic-cube".into(),
-            driver: "zeroplus-logic-cube".into(),
+            spec: "wide-la".into(),
+            driver: "wide-la".into(),
             conn: None,
-            description: "Zeroplus LAP-C(32128)".into(),
-            channels: names.clone(),
+            description: "Wide 80ch Analyzer".into(),
+            channels: names80.clone(),
         };
-        let show = Show { logic: names, rates: Some(Rates::List(vec![100_000_000])) };
+        let show = Show { logic: names80, rates: Some(Rates::List(vec![100_000_000])) };
         let dev = device(&cli(), &line, &show).unwrap();
-        assert_eq!(dev.info.channels, 16);
-        assert_eq!(dev.channels, (0..16).map(|i| i.to_string()).collect::<Vec<_>>());
-        assert_eq!(dev.unit, 4);
-        assert_eq!(dev.info.note.as_deref(), Some("via sigrok-cli 0.7.2 · only the first 16 channels are captured"));
+        assert_eq!(dev.info.channels, 64);
+        assert_eq!(dev.channels, (0..64).map(|i| format!("D{i}")).collect::<Vec<_>>());
+        assert_eq!(dev.unit, 10);
+        assert_eq!(dev.info.note.as_deref(), Some("via sigrok-cli 0.7.2 · only the first 64 channels are captured"));
     }
 
     #[test]
-    fn repack_keeps_whole_samples_and_low_bytes() {
-        let mut r = Repack { unit: 4, keep: 2, carry: vec![] };
-        assert_eq!(r.push(&[1, 2, 3]), Vec::<u8>::new());
-        assert_eq!(r.push(&[4, 5, 6, 7, 8, 9]), vec![1, 2, 5, 6]);
-        let mut r = Repack { unit: 2, keep: 2, carry: vec![] };
-        assert_eq!(r.push(&[1, 2, 3]), vec![1, 2]);
-        assert_eq!(r.push(&[4]), vec![3, 4]);
+    fn repack_handles_passthrough_truncation_and_zero_padding() {
+        // Truncate 10-byte (80ch) samples to 8 bytes (64ch).
+        let mut r = Repack { unit: 10, keep: 8, carry: vec![] };
+        assert_eq!(r.push(&[1, 2, 3, 4, 5]), Vec::<u8>::new());
+        assert_eq!(r.push(&[6, 7, 8, 9, 10, 11, 12]), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+
+        // Zero-pad 3-byte (24ch) samples to 4 bytes (unitsize = 4).
+        let mut r24 = Repack { unit: 3, keep: 4, carry: vec![] };
+        assert_eq!(r24.push(&[0xAA, 0xBB]), Vec::<u8>::new());
+        assert_eq!(r24.push(&[0xCC, 0x11, 0x22, 0x33]), vec![0xAA, 0xBB, 0xCC, 0x00, 0x11, 0x22, 0x33, 0x00]);
+
+        // Zero-pad 6-byte (48ch) samples to 8 bytes (unitsize = 8).
+        let mut r48 = Repack { unit: 6, keep: 8, carry: vec![] };
+        assert_eq!(r48.push(&[1, 2, 3, 4, 5, 6]), vec![1, 2, 3, 4, 5, 6, 0, 0]);
+
+        // Pass-through for aligned 4-byte (32ch) and 8-byte (64ch) streams.
+        let mut r32 = Repack { unit: 4, keep: 4, carry: vec![] };
+        assert_eq!(r32.push(&[1, 2, 3, 4, 5]), vec![1, 2, 3, 4]);
+        assert_eq!(r32.push(&[6, 7, 8]), vec![5, 6, 7, 8]);
     }
 
     #[test]

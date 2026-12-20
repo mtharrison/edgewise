@@ -45,6 +45,31 @@ export interface DiffSpanOverlay {
   skewNs: number | null
 }
 
+export type WaveData = Uint16Array | Uint32Array | BigUint64Array
+
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
+interface WaveView {
+  words: Uint16Array | Uint32Array
+  wordsPerField: 1 | 2
+  maxCh: number
+}
+
+function toWaveView(data: WaveData): WaveView {
+  if (data instanceof BigUint64Array) {
+    return {
+      words: new Uint32Array(data.buffer, data.byteOffset, data.byteLength >>> 2),
+      wordsPerField: 2,
+      maxCh: 64
+    }
+  }
+  return {
+    words: data,
+    wordsPerField: 1,
+    maxCh: data instanceof Uint16Array ? 16 : 32
+  }
+}
+
 export interface Frame {
   view: View
   samplerate: number
@@ -53,7 +78,7 @@ export interface Frame {
   rows: Row[]
   scrollY: number
   /** Either per-pixel (first, mask) pairs, or raw samples when zoomed in. */
-  wave: { kind: 'lod'; data: Uint16Array; start: number; spp: number } | { kind: 'raw'; data: Uint16Array; first: number } | null
+  wave: { kind: 'lod'; data: WaveData; start: number; spp: number } | { kind: 'raw'; data: WaveData; first: number } | null
   annotations: Map<string, Annotation[]>
   markers: { a: number | null; b: number | null }
   bookmarks: Bookmark[]
@@ -63,7 +88,7 @@ export interface Frame {
   highlight: Highlight | null
   burst: Burst | null
   marquee?: Marquee | null
-  ghostWave?: Uint16Array | null
+  ghostWave?: WaveData | null
   ghostBounds?: { startSample: number; endSample: number } | null
   diffSpans?: DiffSpanOverlay[] | null
   diffT0CurS?: number
@@ -100,22 +125,27 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   ctx.clip()
   ctx.translate(0, RULER_H - f.scrollY)
 
-  // Row backgrounds.
-  f.rows.forEach((r, i) => {
+  const visTop = f.scrollY
+  const visBot = f.scrollY + Math.max(h - RULER_H, 0)
+
+  // Row backgrounds (viewport-culled for 32/64-channel captures).
+  for (let i = 0; i < f.rows.length; i++) {
+    const r = f.rows[i]
+    if (r.y + r.h < visTop || r.y > visBot) continue
     if (i % 2 === 1) {
       ctx.fillStyle = theme.rowAlt
       ctx.fillRect(0, r.y, w, r.h)
     }
-  })
-  const contentH = Math.max(h, (f.rows.at(-1)?.y ?? 0) + (f.rows.at(-1)?.h ?? 0) + RULER_H)
+  }
+  const visH = Math.max(h - RULER_H, 0)
   ctx.lineWidth = 1
   for (const t of ticks) {
     for (let m = 0; m < 5; m++) {
       const px = Math.round(tx(t + (m * step) / 5)) + 0.5
       ctx.strokeStyle = m === 0 ? theme.gridMajor : theme.grid
       ctx.beginPath()
-      ctx.moveTo(px, f.scrollY)
-      ctx.lineTo(px, contentH)
+      ctx.moveTo(px, visTop)
+      ctx.lineTo(px, visBot)
       ctx.stroke()
     }
   }
@@ -123,13 +153,13 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   // Samples outside the capture.
   const endX = x(f.samples)
   ctx.fillStyle = theme.outsideCapture
-  if (x(0) > 0) ctx.fillRect(0, f.scrollY, x(0), contentH)
-  if (endX < w) ctx.fillRect(endX, f.scrollY, w - endX, contentH)
+  if (x(0) > 0) ctx.fillRect(0, visTop, x(0), visH)
+  if (endX < w) ctx.fillRect(endX, visTop, w - endX, visH)
 
   // Hovered pulse highlight.
   if (f.measurement && f.hoverChannel !== null) {
     const r = f.rows.find((r) => r.kind === 'channel' && r.ch.index === f.hoverChannel)
-    if (r) {
+    if (r && r.y + r.h >= visTop && r.y <= visBot) {
       ctx.fillStyle = theme.hoverPulse
       const a = x(f.measurement.start)
       ctx.fillRect(a, r.y + 2, x(f.measurement.end) - a, r.h - 4)
@@ -138,7 +168,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
 
   // Burst under the pointer.
   const burstRow = f.burst && f.rows.find((r) => r.kind === 'channel' && r.ch.index === f.burst!.channel)
-  if (f.burst && burstRow?.kind === 'channel') {
+  if (f.burst && burstRow?.kind === 'channel' && burstRow.y + burstRow.h >= visTop && burstRow.y <= visBot) {
     const x0 = Math.max(x(f.burst.start), -10)
     const x1 = Math.min(x(f.burst.end), w + 10)
     const bw = Math.max(x1 - x0, 1)
@@ -153,9 +183,13 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
   // Divergence highlight ribbons (Golden vs. Suspect).
   if (f.diffSpans && f.diffSpans.length > 0 && f.samplerate > 0) {
     const t0CurS = f.diffT0CurS ?? 0
+    const chRowMap = new Map<number, Row>()
+    for (const row of f.rows) {
+      if (row.kind === 'channel' && row.y + row.h >= visTop && row.y <= visBot) chRowMap.set(row.ch.index, row)
+    }
     for (const span of f.diffSpans) {
-      const r = f.rows.find((row) => row.kind === 'channel' && row.ch.index === span.channel)
-      if (!r || r.y + r.h < f.scrollY || r.y > f.scrollY + h) continue
+      const r = chRowMap.get(span.channel)
+      if (!r) continue
       const x0 = x((t0CurS + span.startS) * f.samplerate)
       const x1 = x((t0CurS + span.endS) * f.samplerate)
       if (x1 < -4 || x0 > w + 4) continue
@@ -170,12 +204,15 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     }
   }
 
+  const waveView = f.wave ? toWaveView(f.wave.data) : null
+  const ghostView = f.ghostWave && f.ghostWave.length >= 2 ? toWaveView(f.ghostWave) : null
+
   for (const r of f.rows) {
-    if (r.y + r.h < f.scrollY || r.y > f.scrollY + h) continue
+    if (r.y + r.h < visTop || r.y > visBot) continue
     if (r.kind === 'channel') {
       const traceColor = adaptTraceColor(r.ch.color, theme.mode)
-      if (f.ghostWave && f.ghostWave.length >= 2) drawGhostChannel(ctx, dpr, r.ch.index, traceColor, r.y, r.h, f, theme)
-      drawChannel(ctx, w, dpr, r.ch.index, traceColor, r.y, r.h, f, theme)
+      if (ghostView) drawGhostChannel(ctx, dpr, r.ch.index, traceColor, r.y, r.h, f, ghostView, theme)
+      if (waveView) drawChannel(ctx, dpr, r.ch.index, traceColor, r.y, r.h, f, waveView, theme)
     } else {
       const hl = f.highlight?.decoder === r.dec.id && f.highlight.row === r.row ? f.highlight : null
       drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl, theme)
@@ -315,62 +352,75 @@ function drawRuler(
 
 function drawChannel(
   ctx: CanvasRenderingContext2D,
-  w: number,
   dpr: number,
   ch: number,
   color: string,
   y: number,
   h: number,
   f: Frame,
+  wv: WaveView,
   theme: CanvasTheme
 ) {
   const wave = f.wave
-  if (!wave) return
+  if (!wave || ch < 0 || ch >= wv.maxCh) return
   const hi = y + 9
   const lo = y + h - 9
-  const bit = 1 << ch
+  const words = wv.words
+  const wpf = wv.wordsPerField
+  const wordOff = wpf === 2 ? (IS_LITTLE_ENDIAN ? (ch >= 32 ? 1 : 0) : ch >= 32 ? 0 : 1) : 0
+  const bit = 1 << (ch & 31)
   ctx.lineWidth = 1.5
   ctx.strokeStyle = color
   ctx.lineJoin = 'miter'
 
   if (wave.kind === 'raw') {
-    // Exact steps: one segment per sample.
-    const { data, first } = wave
+    // Exact steps: one segment per sample, with merged high-fill runs.
+    const { first } = wave
+    const n = wave.data.length
+    if (n === 0) return
+    const invSpp = 1 / f.view.spp
     ctx.beginPath()
     let prevY = -1
-    for (let i = 0; i < data.length; i++) {
-      const x0 = (first + i - f.view.start) / f.view.spp
-      const x1 = x0 + 1 / f.view.spp
-      const yy = data[i] & bit ? hi : lo
+    for (let i = 0; i < n; i++) {
+      const x0 = (first + i - f.view.start) * invSpp
+      const x1 = x0 + invSpp
+      const yy = (words[i * wpf + wordOff] & bit) !== 0 ? hi : lo
       if (i === 0) ctx.moveTo(x0, yy)
       else if (yy !== prevY) ctx.lineTo(x0, yy)
       ctx.lineTo(x1, yy)
       prevY = yy
     }
     ctx.stroke()
-    // Soft fill under high segments.
     ctx.fillStyle = hexA(color, theme.traceFillAlpha)
-    for (let i = 0; i < data.length; i++) {
-      if (data[i] & bit) {
-        const x0 = (first + i - f.view.start) / f.view.spp
-        ctx.fillRect(x0, hi, 1 / f.view.spp, lo - hi)
+    let runStart = -1
+    for (let i = 0; i <= n; i++) {
+      const high = i < n && (words[i * wpf + wordOff] & bit) !== 0
+      if (high && runStart < 0) runStart = i
+      if (!high && runStart >= 0) {
+        const x0 = (first + runStart - f.view.start) * invSpp
+        ctx.fillRect(x0, hi, (i - runStart) * invSpp, lo - hi)
+        runStart = -1
       }
     }
     return
   }
 
   // Level-of-detail: one column per device pixel.
-  const { data } = wave
-  const cols = data.length / 2
+  const cols = wave.data.length >>> 1
   const colW = 1 / dpr
   const firstCol = Math.max(0, Math.floor((-f.view.start / f.view.spp) * dpr))
   const lastCol = Math.min(cols, Math.ceil(((f.samples - f.view.start) / f.view.spp) * dpr))
   if (lastCol <= firstCol) return
 
+  const stride = wpf << 1
+  const firstOff = wordOff
+  const maskOff = wpf + wordOff
+
+  // Soft fill under high runs.
   ctx.fillStyle = hexA(color, theme.traceFillAlpha)
   let runStart = -1
   for (let c = firstCol; c <= lastCol; c++) {
-    const high = c < lastCol && data[2 * c] & bit
+    const high = c < lastCol && (words[c * stride + firstOff] & bit) !== 0
     if (high && runStart < 0) runStart = c
     if (!high && runStart >= 0) {
       ctx.fillRect(runStart * colW, hi, (c - runStart) * colW, lo - hi)
@@ -378,26 +428,36 @@ function drawChannel(
     }
   }
 
+  // Digital trace polyline.
   ctx.beginPath()
-  let prevY = data[2 * firstCol] & bit ? hi : lo
+  let prevY = (words[firstCol * stride + firstOff] & bit) !== 0 ? hi : lo
   ctx.moveTo(firstCol * colW, prevY)
-  const busy: number[] = []
+  let hasBusy = false
   for (let c = firstCol; c < lastCol; c++) {
-    const yy = data[2 * c] & bit ? hi : lo
+    const base = c * stride
+    const yy = (words[base + firstOff] & bit) !== 0 ? hi : lo
     if (yy !== prevY) {
       ctx.lineTo(c * colW, prevY)
       ctx.lineTo(c * colW, yy)
       prevY = yy
     }
-    if (data[2 * c + 1] & bit) busy.push(c)
+    if ((words[base + maskOff] & bit) !== 0) hasBusy = true
   }
   ctx.lineTo(lastCol * colW, prevY)
   ctx.stroke()
 
-  // Columns with toggles inside: vertical bars (dense activity reads as a block).
-  if (busy.length) {
+  // Columns with toggles inside: merge adjacent busy columns into horizontal fill runs.
+  if (hasBusy) {
     ctx.fillStyle = color
-    for (const c of busy) ctx.fillRect(c * colW, hi, Math.max(colW, 1 / dpr), lo - hi)
+    let bStart = -1
+    for (let c = firstCol; c <= lastCol; c++) {
+      const tog = c < lastCol && (words[c * stride + maskOff] & bit) !== 0
+      if (tog && bStart < 0) bStart = c
+      if (!tog && bStart >= 0) {
+        ctx.fillRect(bStart * colW, hi, (c - bStart) * colW, lo - hi)
+        bStart = -1
+      }
+    }
   }
 }
 
@@ -409,15 +469,22 @@ function drawGhostChannel(
   y: number,
   h: number,
   f: Frame,
+  gv: WaveView,
   theme: CanvasTheme
 ) {
   const data = f.ghostWave
-  if (!data || data.length < 2) return
-  const cols = data.length / 2
+  if (!data || data.length < 2 || ch < 0 || ch >= gv.maxCh) return
+  const cols = data.length >>> 1
   const colW = 1 / dpr
   const hi = y + 9
   const lo = y + h - 9
-  const bit = 1 << ch
+  const words = gv.words
+  const wpf = gv.wordsPerField
+  const wordOff = wpf === 2 ? (IS_LITTLE_ENDIAN ? (ch >= 32 ? 1 : 0) : ch >= 32 ? 0 : 1) : 0
+  const stride = wpf << 1
+  const firstOff = wordOff
+  const maskOff = wpf + wordOff
+  const bit = 1 << (ch & 31)
 
   const firstCol = f.ghostBounds
     ? Math.max(0, Math.floor(((f.ghostBounds.startSample - f.view.start) / f.view.spp) * dpr))
@@ -430,7 +497,7 @@ function drawGhostChannel(
   ctx.fillStyle = hexA(color, theme.ghostFillAlpha)
   let runStart = -1
   for (let c = firstCol; c <= lastCol; c++) {
-    const high = c < lastCol && (data[2 * c] & bit) !== 0
+    const high = c < lastCol && (words[c * stride + firstOff] & bit) !== 0
     if (high && runStart < 0) runStart = c
     if (!high && runStart >= 0) {
       ctx.fillRect(runStart * colW, hi, (c - runStart) * colW, lo - hi)
@@ -444,25 +511,34 @@ function drawGhostChannel(
   ctx.strokeStyle = hexA(color, theme.ghostStrokeAlpha)
   ctx.lineJoin = 'miter'
   ctx.beginPath()
-  let prevY = data[2 * firstCol] & bit ? hi : lo
+  let prevY = (words[firstCol * stride + firstOff] & bit) !== 0 ? hi : lo
   ctx.moveTo(firstCol * colW, prevY)
-  const busy: number[] = []
+  let hasBusy = false
   for (let c = firstCol; c < lastCol; c++) {
-    const yy = data[2 * c] & bit ? hi : lo
+    const base = c * stride
+    const yy = (words[base + firstOff] & bit) !== 0 ? hi : lo
     if (yy !== prevY) {
       ctx.lineTo(c * colW, prevY)
       ctx.lineTo(c * colW, yy)
       prevY = yy
     }
-    if (data[2 * c + 1] & bit) busy.push(c)
+    if ((words[base + maskOff] & bit) !== 0) hasBusy = true
   }
   ctx.lineTo(lastCol * colW, prevY)
   ctx.stroke()
   ctx.setLineDash([])
 
-  if (busy.length) {
+  if (hasBusy) {
     ctx.fillStyle = hexA(color, 0.25)
-    for (const c of busy) ctx.fillRect(c * colW, hi, Math.max(colW, 1 / dpr), lo - hi)
+    let bStart = -1
+    for (let c = firstCol; c <= lastCol; c++) {
+      const tog = c < lastCol && (words[c * stride + maskOff] & bit) !== 0
+      if (tog && bStart < 0) bStart = c
+      if (!tog && bStart >= 0) {
+        ctx.fillRect(bStart * colW, hi, (c - bStart) * colW, lo - hi)
+        bStart = -1
+      }
+    }
   }
   ctx.restore()
 }

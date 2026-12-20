@@ -65,8 +65,8 @@ export const engine = {
   clear: (): Promise<void> => call('clear'),
   setGlitchFilter: (minSamples: number): Promise<void> => call('setGlitchFilter', minSamples),
   status: (): Promise<Status> => call('status'),
-  render: (start: number, spp: number, width: number): Promise<Uint16Array> => call('render', start, spp, width),
-  samples: (start: number, count: number): Promise<Uint16Array> => call('samples', start, count),
+  render: (start: number, spp: number, width: number): Promise<BigUint64Array> => call('render', start, spp, width),
+  samples: (start: number, count: number): Promise<BigUint64Array> => call('samples', start, count),
   measure: (channel: number, sample: number): Promise<Measurement | null> => call('measure', channel, sample),
   findEdge: (channel: number, from: number, forward: boolean): Promise<number | null> =>
     call('findEdge', channel, from, forward),
@@ -112,7 +112,7 @@ export const engine = {
     anchor: DiffAnchor,
     curMarkerA: number | null,
     curChannels: string[]
-  ): Promise<Uint16Array | null> => call('referenceRender', startS, sppS, width, anchor, curMarkerA, curChannels),
+  ): Promise<BigUint64Array | null> => call('referenceRender', startS, sppS, width, anchor, curMarkerA, curChannels),
   computeDiff: (
     anchor: DiffAnchor,
     curMarkerA: number | null,

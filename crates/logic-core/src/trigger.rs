@@ -3,7 +3,7 @@
 //! Supports multi-channel edge/level conditions AND optional pulse-width
 //! (glitch `< duration` or timeout `> duration`) triggering.
 
-use crate::capture::Capture;
+use crate::capture::{channel_mask, read_sample, Capture};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -43,18 +43,21 @@ pub struct PulseTrigger {
 
 #[derive(Default, Clone, Copy)]
 struct Masks {
-    high: u16,
-    low: u16,
-    rising: u16,
-    falling: u16,
-    edge: u16,
+    high: u64,
+    low: u64,
+    rising: u64,
+    falling: u64,
+    edge: u64,
 }
 
 impl Masks {
     fn from(terms: &[TriggerTerm]) -> Masks {
         let mut m = Masks::default();
         for t in terms {
-            let b = 1u16 << t.channel;
+            let b = channel_mask(t.channel);
+            if b == 0 {
+                continue;
+            }
             match t.condition {
                 Condition::High => m.high |= b,
                 Condition::Low => m.low |= b,
@@ -67,7 +70,7 @@ impl Masks {
     }
 
     #[inline]
-    fn matches(&self, prev: u16, v: u16) -> bool {
+    fn matches(&self, prev: u64, v: u64) -> bool {
         v & self.high == self.high
             && !v & self.low == self.low
             && !prev & v & self.rising == self.rising
@@ -77,7 +80,7 @@ impl Masks {
 }
 
 struct PulseState {
-    mask: u16,
+    mask: u64,
     high: bool,
     mode: PulseMode,
     threshold: u64,
@@ -90,7 +93,7 @@ impl PulseState {
     fn new(p: &PulseTrigger, samplerate: u64) -> PulseState {
         let threshold = (p.duration_s.max(0.0) * samplerate as f64).round().max(1.0) as u64;
         PulseState {
-            mask: 1u16 << p.channel,
+            mask: channel_mask(p.channel),
             high: p.high,
             mode: p.mode,
             threshold,
@@ -101,7 +104,10 @@ impl PulseState {
     }
 
     #[inline]
-    fn step(&mut self, v: u16) -> bool {
+    fn step(&mut self, v: u64) -> bool {
+        if self.mask == 0 {
+            return false;
+        }
         let active = (v & self.mask != 0) == self.high;
         if active {
             if !self.in_pulse {
@@ -146,7 +152,7 @@ pub struct Feeder {
     pulse: Option<PulseState>,
     pre_bytes: usize,
     ring: VecDeque<u8>,
-    prev: Option<u16>,
+    prev: Option<u64>,
     trigger_at: Option<u64>,
 }
 
@@ -193,12 +199,9 @@ impl Feeder {
         self.masks.is_some() || self.pulse.is_some()
     }
 
-    fn sample(&self, data: &[u8], i: usize) -> u16 {
-        if self.unit == 1 {
-            data[i] as u16
-        } else {
-            u16::from_le_bytes([data[2 * i], data[2 * i + 1]])
-        }
+    #[inline]
+    fn sample(&self, data: &[u8], i: usize) -> u64 {
+        read_sample(data, self.unit, i)
     }
 
     fn write(&mut self, data: &[u8]) -> bool {
@@ -341,5 +344,89 @@ mod tests {
         assert_eq!(s.len, 2000);
         assert_eq!(s.get(999), 0);
         assert_eq!(s.get(1000), 1);
+    }
+
+    #[test]
+    fn triggers_work_for_24_32_and_64_channel_captures() {
+        // 24-channel (unitsize = 4): rising on D23 while D20 is high.
+        let cap24 = Arc::new(Capture::new(1_000_000, 24));
+        let terms24 = [
+            TriggerTerm { channel: 23, condition: Condition::Rising },
+            TriggerTerm { channel: 20, condition: Condition::High },
+        ];
+        let mut f24 = Feeder::new(cap24.clone(), 4, 80, &terms24, 0.25, 0);
+        let mut raw24 = Vec::with_capacity(400 * 4);
+        for i in 0..400usize {
+            let mut w = 0u32;
+            if i == 50 {
+                w |= 1 << 23; // D20 low -> must NOT trigger
+            }
+            if i >= 200 {
+                w |= 1 << 20;
+            }
+            if i >= 250 {
+                w |= 1 << 23; // D23 rises while D20 high -> fires!
+            }
+            raw24.extend_from_slice(&w.to_le_bytes());
+        }
+        assert!(!f24.push(&raw24));
+        let s24 = cap24.snapshot();
+        assert_eq!(s24.meta.unitsize, 4);
+        assert_eq!(s24.len, 80);
+        assert_eq!(s24.meta.trigger, Some(20));
+        assert_eq!(s24.get(19) & (1u64 << 23), 0);
+        assert_ne!(s24.get(20) & (1u64 << 23), 0);
+        assert_ne!(s24.get(20) & (1u64 << 20), 0);
+
+        // 32-channel (unitsize = 4): pulse-width glitch trigger on D31.
+        let cap32 = Arc::new(Capture::new(1_000_000, 32));
+        let pt32 = PulseTrigger { channel: 31, high: true, mode: PulseMode::Less, duration_s: 5e-6 };
+        let mut f32 = Feeder::with_pulse(cap32.clone(), 4, 100, &[], Some(&pt32), 0.1, 0);
+        let mut raw32 = Vec::with_capacity(300 * 4);
+        for i in 0..300usize {
+            let w = if (20..32).contains(&i) || (120..123).contains(&i) { 1u32 << 31 } else { 0 };
+            raw32.extend_from_slice(&w.to_le_bytes());
+        }
+        assert!(!f32.push(&raw32));
+        let s32 = cap32.snapshot();
+        assert_eq!(s32.meta.trigger, Some(10));
+        assert_ne!(s32.get(9) & (1u64 << 31), 0);
+        assert_eq!(s32.get(10) & (1u64 << 31), 0);
+
+        // 64-channel (unitsize = 8): rising on D63 + high on D32 + low on D0.
+        let cap64 = Arc::new(Capture::new(1_000_000, 64));
+        let terms64 = [
+            TriggerTerm { channel: 63, condition: Condition::Rising },
+            TriggerTerm { channel: 32, condition: Condition::High },
+            TriggerTerm { channel: 0, condition: Condition::Low },
+        ];
+        let mut f64 = Feeder::new(cap64.clone(), 8, 100, &terms64, 0.2, 0);
+        let mut raw64 = Vec::with_capacity(300 * 8);
+        for i in 0..300usize {
+            let mut w = 0u64;
+            if i >= 100 {
+                w |= 1u64 << 32;
+            }
+            if i == 120 {
+                w |= (1u64 << 63) | 1u64; // D0 is high -> must NOT trigger
+            }
+            if i >= 180 {
+                w |= 1u64 << 63; // D63 rises while D32=1, D0=0 -> fires!
+            }
+            raw64.extend_from_slice(&w.to_le_bytes());
+        }
+        assert!(!f64.push(&raw64));
+        let s64 = cap64.snapshot();
+        assert_eq!(s64.meta.unitsize, 8);
+        assert_eq!(s64.len, 100);
+        assert_eq!(s64.meta.trigger, Some(20));
+        assert_eq!(s64.get(19) & (1u64 << 63), 0);
+        assert_ne!(s64.get(20) & (1u64 << 63), 0);
+        assert_ne!(s64.get(20) & (1u64 << 32), 0);
+        assert_eq!(s64.get(20) & 1, 0);
+
+        // Pre-trigger cap scales cleanly with unitsize 4 and 8.
+        assert_eq!(pretrigger_samples(1.0, 100_000_000, 4), (PRETRIGGER_CAP_BYTES / 4, true));
+        assert_eq!(pretrigger_samples(1.0, 100_000_000, 8), (PRETRIGGER_CAP_BYTES / 8, true));
     }
 }

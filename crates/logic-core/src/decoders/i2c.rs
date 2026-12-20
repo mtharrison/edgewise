@@ -1,5 +1,5 @@
 use super::{class, fmt_value, Annotation, Format};
-use crate::capture::Snapshot;
+use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,8 +18,8 @@ impl Default for I2cConfig {
 }
 
 pub fn decode(c: &I2cConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn FnMut(Annotation)) {
-    let scl_m = 1u16 << c.scl;
-    let sda_m = 1u16 << c.sda;
+    let scl_m = channel_mask(c.scl);
+    let sda_m = channel_mask(c.sda);
     let mask = scl_m | sda_m;
     let next_edge = |e: u64| s.next_change(mask, e).unwrap_or(e + 1);
 
