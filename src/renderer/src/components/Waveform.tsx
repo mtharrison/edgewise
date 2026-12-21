@@ -881,6 +881,15 @@ export function Waveform() {
                 <span className="dec-grip" aria-hidden="true">
                   <GripVertical size={11} />
                 </span>
+                {r.stackDepth > 0 && (
+                  <span
+                    className="dec-stack-indent"
+                    style={{ marginLeft: Math.min(r.stackDepth - 1, 3) * 8 }}
+                    title="Stacked protocol decoder"
+                  >
+                    ↳
+                  </span>
+                )}
                 <span className="dot" style={{ background: r.dec.color }} />
                 <span className="dec-name">{r.dec.name}</span>
                 <span className="dec-row">{r.label}</span>

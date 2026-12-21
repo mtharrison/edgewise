@@ -268,6 +268,14 @@ export interface SigrokDecoderConfig {
   decoderId: string
   channels: Record<string, number | null>
   options: Record<string, string | number>
+  /** When set, this decoder stacks onto the parent decoder instance's structured protocol frames. */
+  parentId?: number | null
+}
+
+export interface ProtocolFrame {
+  start: number
+  end: number
+  data: unknown
 }
 
 export type NativeDecoderConfig = { kind: NativeDecoderKind } & Record<string, string | number | boolean | number[] | null>
@@ -275,6 +283,45 @@ export type DecoderConfig = NativeDecoderConfig | SigrokDecoderConfig
 
 export function isSigrokConfig(cfg: DecoderConfig): cfg is SigrokDecoderConfig {
   return cfg.kind === 'sigrok'
+}
+
+export function isStackedConfig(cfg: DecoderConfig): cfg is SigrokDecoderConfig & { parentId: number } {
+  return cfg.kind === 'sigrok' && typeof cfg.parentId === 'number'
+}
+
+export function nativeDecoderOutputs(kind: NativeDecoderKind): string[] {
+  switch (kind) {
+    case 'i2c':
+      return ['i2c']
+    case 'spi':
+      return ['spi']
+    case 'uart':
+      return ['uart']
+    case 'onewire':
+      return ['onewire_link']
+    case 'can':
+      return ['can']
+    default:
+      return []
+  }
+}
+
+export function decoderOutputs(d: Pick<DecoderInst, 'config' | 'sigrokMeta'>): string[] {
+  if (isSigrokConfig(d.config)) {
+    return d.sigrokMeta?.outputs ?? []
+  }
+  return nativeDecoderOutputs(d.config.kind)
+}
+
+export function compatibleStackedDecoders(
+  parent: Pick<DecoderInst, 'config' | 'sigrokMeta'>,
+  catalog: SigrokDecoderInfo[]
+): SigrokDecoderInfo[] {
+  const outs = decoderOutputs(parent)
+  if (outs.length === 0) return []
+  return catalog
+    .filter((info) => info.inputs.some((inp) => inp !== 'logic' && outs.includes(inp)))
+    .sort((a, b) => a.name.localeCompare(b.name))
 }
 
 export interface DecoderInst {

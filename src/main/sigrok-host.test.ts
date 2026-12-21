@@ -526,4 +526,199 @@ describe('SigrokHost out-of-process Python decoder host', () => {
       expect(jtagFlat).toContain('UPDATE-IR')
     }
   )
+
+  it('chains multi-stage stacked decoders (i2c -> i2cfilter -> eeprom24xx, spi -> spiflash) via OUTPUT_PYTHON', async () => {
+    const host = makeHost([FIXTURE_DIR])
+    const catalog = await host.listDecoders()
+    const byId = new Map(catalog.decoders.map((d) => [d.id, d]))
+    expect(byId.get('eeprom24xx')?.inputs).toEqual(['i2c'])
+    expect(byId.get('i2cfilter')?.inputs).toEqual(['i2c'])
+    expect(byId.get('i2cfilter')?.outputs).toEqual(['i2c'])
+    expect(byId.get('spiflash')?.inputs).toEqual(['spi'])
+
+    const framesById = new Map<number, { samplerate: number; totalSamples: number; frames: any[] }>()
+    const rowsById = new Map<number, SigrokAnnotation[][]>()
+    const busyById = new Map<number, boolean>()
+    let nextId = 200
+    const mockEngine: EngineExternalBridge = {
+      addExternalDecoder: vi.fn(() => nextId++),
+      updateExternalDecoder: vi.fn(),
+      setExternalDecoderBusy: vi.fn((id, busy) => {
+        busyById.set(id, busy)
+      }),
+      setExternalAnnotations: vi.fn((id, rows) => {
+        rowsById.set(id, rows)
+        busyById.set(id, false)
+      }),
+      setExternalFrames: vi.fn((id, frames) => {
+        const prev = framesById.get(id)
+        framesById.set(id, {
+          samplerate: prev?.samplerate ?? 1_000_000,
+          totalSamples: prev?.totalSamples ?? i2cStream.totalSamples,
+          frames
+        })
+      }),
+      decoderBusy: vi.fn((id) => busyById.get(id) ?? false),
+      decoderFrames: vi.fn((id) => {
+        const rec = framesById.get(id)
+        return {
+          captureId: 1,
+          samplerate: rec?.samplerate ?? 1_000_000,
+          totalSamples: rec?.totalSamples ?? 0,
+          busy: busyById.get(id) ?? false,
+          frames: rec?.frames ?? []
+        }
+      }),
+      removeDecoder: vi.fn(),
+      extractTransitions: vi.fn(() => ({
+        captureId: 1,
+        samplerate: 1_000_000,
+        totalSamples: i2cStream.totalSamples,
+        channels: 4,
+        initialValue: i2cStream.initialValue,
+        truncated: false,
+        transitionCount: i2cStream.data.length / 16,
+        data: i2cStream.data
+      }))
+    }
+
+    // 3-stage I2C stack: i2c -> i2cfilter (addr 0x50 = 80) -> eeprom24xx (addr 0x50)
+    const i2cStream = packTransitions(synthI2cWrite(0x50, 0x42))
+    const i2cId = host.addEngineInstance(
+      mockEngine,
+      { kind: 'sigrok', decoderId: 'i2c', channels: { scl: 0, sda: 1 }, options: { address_format: 'shifted' } },
+      byId.get('i2c')!
+    )
+    const filterId = host.addEngineInstance(
+      mockEngine,
+      { kind: 'sigrok', decoderId: 'i2cfilter', channels: {}, options: { address: 80 }, parentId: i2cId },
+      byId.get('i2cfilter')!
+    )
+    const eepromId = host.addEngineInstance(
+      mockEngine,
+      { kind: 'sigrok', decoderId: 'eeprom24xx', channels: {}, options: { address: '0x50' }, parentId: filterId },
+      byId.get('eeprom24xx')!
+    )
+
+    expect((await host.decodeEngineInstance(mockEngine, i2cId)).ok).toBe(true)
+    expect(framesById.get(i2cId)?.frames.length).toBeGreaterThan(0)
+
+    expect((await host.decodeEngineInstance(mockEngine, filterId)).ok).toBe(true)
+    expect(rowsById.get(filterId)?.flat().map((a) => a.text)).toContain('Pass 0x50')
+
+    expect((await host.decodeEngineInstance(mockEngine, eepromId)).ok).toBe(true)
+    const eepromTexts = rowsById.get(eepromId)?.flat().map((a) => a.text) ?? []
+    expect(eepromTexts).toContain('EEPROM Write @ 50')
+    expect(eepromTexts).toContain('Data write: 42')
+    expect(eepromTexts).toContain('WRITE [42]')
+
+    // Changing filter address to 0x51 drops the transaction cleanly downstream.
+    host.updateEngineInstance(mockEngine, filterId, {
+      kind: 'sigrok',
+      decoderId: 'i2cfilter',
+      channels: {},
+      options: { address: 0x51 },
+      parentId: i2cId
+    })
+    expect((await host.decodeEngineInstance(mockEngine, filterId)).ok).toBe(true)
+    expect((await host.decodeEngineInstance(mockEngine, eepromId)).ok).toBe(true)
+    expect(rowsById.get(eepromId)?.flat() ?? []).toHaveLength(0)
+
+    // SPI -> spiflash
+    const spiStream = packTransitions(synthSpiMode0(0xa5, 0x3c))
+    const spiRes = await host.decodeDirect(301, {
+      decoderId: 'spi',
+      samplerate: 1_000_000,
+      totalSamples: spiStream.totalSamples,
+      initialValue: spiStream.initialValue,
+      transitions: spiStream.data,
+      channels: { clk: 0, miso: 1, mosi: 2, cs: 3 },
+      options: { cpol: 0, cpha: 0, wordsize: 8, cs_polarity: 'active-low' },
+      capturePython: true
+    })
+    expect(spiRes.ok).toBe(true)
+    const spiFrames = (spiRes.pythonOutputs ?? []).map((p) => ({
+      start: Number(p[0]),
+      end: Number(p[1]),
+      data: p[2]
+    }))
+    const flashRes = await host.decodeStackedDirect(302, {
+      decoderId: 'spiflash',
+      samplerate: 1_000_000,
+      totalSamples: spiStream.totalSamples,
+      frames: spiFrames,
+      options: { format: 'name' }
+    })
+    expect(flashRes.ok).toBe(true)
+    expect(flashRes.rows.flat().map((a) => a.text)).toContain('CMD: CUSTOM_A5')
+  })
+
+  it.skipIf(!SYSTEM_SIGROK_DIR)(
+    'stacks real upstream GPL eeprom24xx and spiflash decoders over OUTPUT_PYTHON',
+    async () => {
+      const host = makeHost([SYSTEM_SIGROK_DIR!])
+      const catalog = await host.listDecoders()
+      const hasEeprom = catalog.decoders.some((d) => d.id === 'eeprom24xx')
+      const hasSpiflash = catalog.decoders.some((d) => d.id === 'spiflash')
+      if (!hasEeprom && !hasSpiflash) return
+
+      if (hasEeprom) {
+        const i2cStream = packTransitions(synthI2cWrite(0x50, 0x42))
+        const i2c = await host.decodeDirect(401, {
+          decoderId: 'i2c',
+          samplerate: 1_000_000,
+          totalSamples: i2cStream.totalSamples,
+          initialValue: i2cStream.initialValue,
+          transitions: i2cStream.data,
+          channels: { scl: 0, sda: 1 },
+          options: { address_format: 'shifted' },
+          capturePython: true
+        })
+        expect(i2c.ok).toBe(true)
+        const frames = (i2c.pythonOutputs ?? []).map((p) => ({
+          start: Number(p[0]),
+          end: Number(p[1]),
+          data: p[2]
+        }))
+        const eeprom = await host.decodeStackedDirect(402, {
+          decoderId: 'eeprom24xx',
+          samplerate: 1_000_000,
+          totalSamples: i2cStream.totalSamples,
+          frames,
+          options: {}
+        })
+        expect(eeprom.ok).toBe(true)
+        expect(eeprom.annotationCount).toBeGreaterThan(0)
+      }
+
+      if (hasSpiflash) {
+        const spiStream = packTransitions(synthSpiMode0(0x06, 0x00))
+        const spi = await host.decodeDirect(403, {
+          decoderId: 'spi',
+          samplerate: 1_000_000,
+          totalSamples: spiStream.totalSamples,
+          initialValue: spiStream.initialValue,
+          transitions: spiStream.data,
+          channels: { clk: 0, miso: 1, mosi: 2, cs: 3 },
+          options: { cpol: 0, cpha: 0, wordsize: 8, cs_polarity: 'active-low' },
+          capturePython: true
+        })
+        expect(spi.ok).toBe(true)
+        const frames = (spi.pythonOutputs ?? []).map((p) => ({
+          start: Number(p[0]),
+          end: Number(p[1]),
+          data: p[2]
+        }))
+        const flash = await host.decodeStackedDirect(404, {
+          decoderId: 'spiflash',
+          samplerate: 1_000_000,
+          totalSamples: spiStream.totalSamples,
+          frames,
+          options: {}
+        })
+        expect(flash.ok).toBe(true)
+        expect(flash.annotationCount).toBeGreaterThan(0)
+      }
+    }
+  )
 })

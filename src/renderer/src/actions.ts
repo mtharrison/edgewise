@@ -27,7 +27,9 @@ import {
   type PipelineStatusFilter
 } from './store'
 import {
+  compatibleStackedDecoders,
   isSigrokConfig,
+  isStackedConfig,
   type BusTrack,
   type CaptureDiffReport,
   type CausalTrace,
@@ -403,10 +405,7 @@ export async function pollStatus() {
   if (newCapture || finished || live) {
     lastCaptureId = s.captureId
     lastDecodeAt = performance.now()
-    for (const d of get().decoders) {
-      if (isSigrokConfig(d.config)) void runSigrokDecode(d.id)
-      else engine.decode(d.id)
-    }
+    void runDecoderCascade(get().decoders.map((d) => d.id))
   }
   if (finished && s.state === 'error' && s.message) {
     if (isMissingWinusbError(s.message)) {
@@ -819,6 +818,104 @@ export async function chooseSigrokDecodersDir() {
   }
 }
 
+const cascadeGen = new Map<number, number>()
+
+/** Return all transitive stacked child decoder IDs underneath `rootId`. */
+export function descendantDecoderIds(rootId: number, decoders: DecoderInst[]): number[] {
+  const result: number[] = []
+  const visited = new Set<number>([rootId])
+  const queue: number[] = [rootId]
+  while (queue.length > 0) {
+    const cur = queue.shift()!
+    for (const d of decoders) {
+      if (visited.has(d.id)) continue
+      if (isStackedConfig(d.config) && d.config.parentId === cur) {
+        visited.add(d.id)
+        result.push(d.id)
+        queue.push(d.id)
+      }
+    }
+  }
+  return result
+}
+
+/**
+ * Partition `rootIds` and all of their transitive stacked descendants into strict
+ * topological execution levels (level 0 = roots, level 1 = direct children, ...).
+ */
+export function topologicalDecoderLevels(rootIds: number[], decoders: DecoderInst[]): DecoderInst[][] {
+  const byId = new Map<number, DecoderInst>(decoders.map((d) => [d.id, d]))
+  const affected = new Set<number>()
+  for (const rid of rootIds) {
+    if (!byId.has(rid)) continue
+    affected.add(rid)
+    for (const cid of descendantDecoderIds(rid, decoders)) affected.add(cid)
+  }
+  if (affected.size === 0) return []
+
+  const depthCache = new Map<number, number>()
+  const depthOf = (id: number, stack: Set<number>): number => {
+    const cached = depthCache.get(id)
+    if (cached !== undefined) return cached
+    const d = byId.get(id)
+    if (!d || !isStackedConfig(d.config) || !affected.has(d.config.parentId) || stack.has(d.config.parentId)) {
+      depthCache.set(id, 0)
+      return 0
+    }
+    stack.add(id)
+    const dep = depthOf(d.config.parentId, stack) + 1
+    stack.delete(id)
+    depthCache.set(id, dep)
+    return dep
+  }
+
+  const levels: DecoderInst[][] = []
+  for (const d of decoders) {
+    if (!affected.has(d.id)) continue
+    const lvl = depthOf(d.id, new Set())
+    while (levels.length <= lvl) levels.push([])
+    levels[lvl].push(d)
+  }
+  return levels
+}
+
+/**
+ * Execute `rootIds` and all downstream stacked decoders in strict topological order,
+ * immediately cancelling any stale in-flight sigrok runs on affected decoders.
+ */
+export async function runDecoderCascade(rootIds: number[]): Promise<void> {
+  const levels = topologicalDecoderLevels(rootIds, get().decoders)
+  if (levels.length === 0) return
+
+  const myGen = new Map<number, number>()
+  for (const level of levels) {
+    for (const d of level) {
+      const next = (cascadeGen.get(d.id) ?? 0) + 1
+      cascadeGen.set(d.id, next)
+      myGen.set(d.id, next)
+      if (isSigrokConfig(d.config)) {
+        void bridge.sigrokCancel?.(d.id)
+      }
+    }
+  }
+
+  for (const level of levels) {
+    const active = level.filter(
+      (d) => cascadeGen.get(d.id) === myGen.get(d.id) && get().decoders.some((x) => x.id === d.id)
+    )
+    if (active.length === 0) continue
+    await Promise.all(
+      active.map(async (d) => {
+        if (isSigrokConfig(d.config)) {
+          await runSigrokDecode(d.id)
+        } else {
+          await engine.decode(d.id)
+        }
+      })
+    )
+  }
+}
+
 export async function runSigrokDecode(id: number) {
   const inst = get().decoders.find((d) => d.id === id)
   if (inst && isSigrokConfig(inst.config) && inst.config.decoderId.startsWith('custom:')) return
@@ -907,7 +1004,60 @@ export async function addSigrokDecoder(
       sigrokMeta: info
     }
     set({ decoders: [...get().decoders, d], table: { ...get().table, decoder: id, row: 0, focus: null } })
-    void runSigrokDecode(id)
+    void runDecoderCascade([id])
+    return id
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return null
+  }
+}
+
+export async function addStackedDecoder(
+  parentId: number,
+  info: SigrokDecoderInfo,
+  overrides?: Partial<Pick<SigrokDecoderConfig, 'options'>>
+) {
+  if (!bridge.sigrokAddDecoder) {
+    toast('Sigrok decoder host is unavailable')
+    return null
+  }
+  const parent = get().decoders.find((d) => d.id === parentId)
+  if (!parent) {
+    toast('Parent decoder not found')
+    return null
+  }
+  const compatible = compatibleStackedDecoders(parent, [info])
+  if (compatible.length === 0) {
+    toast(`${info.name} cannot stack onto ${parent.name}`)
+    return null
+  }
+  const options: Record<string, string | number> = {}
+  for (const opt of info.options) options[opt.id] = opt.default
+  if (overrides?.options) Object.assign(options, overrides.options)
+
+  const config: SigrokDecoderConfig = {
+    kind: 'sigrok',
+    decoderId: info.id,
+    channels: {},
+    options,
+    parentId
+  }
+  try {
+    const id = await bridge.sigrokAddDecoder(config, info)
+    const n = get().decoders.length
+    const rows = info.rows.length > 0 ? [...info.rows] : ['Annotations']
+    const d: DecoderInst = {
+      id,
+      name: info.name || info.id,
+      color: DECODER_COLORS[n % DECODER_COLORS.length],
+      config,
+      rows,
+      visible: true,
+      error: null,
+      sigrokMeta: info
+    }
+    set({ decoders: [...get().decoders, d], table: { ...get().table, decoder: id, row: 0, focus: null } })
+    void runDecoderCascade([id])
     return id
   } catch (e) {
     toast(String((e as Error).message ?? e))
@@ -945,7 +1095,7 @@ export async function addDecoder(kindOrConfig: NativeDecoderKind | NativeDecoder
   }
 }
 
-/** Re-creates saved decoders; any the engine rejects is dropped without a toast. */
+/** Re-creates saved decoders in topological order; any the engine rejects is dropped without a toast. */
 async function restoreDecoders(saved: SavedDecoder[], savedTrackOrder: string[] = []) {
   const hasSigrok = saved.some((s) => isSigrokConfig(s.config))
   if (hasSigrok && bridge.sigrokListDecoders) {
@@ -956,35 +1106,73 @@ async function restoreDecoders(saved: SavedDecoder[], savedTrackOrder: string[] 
     const st = await refreshSigrokDecoders(false)
     sigrokCatalog = st?.decoders ?? []
   }
-  const made = await Promise.all(
-    saved.map(async ({ config, visible }, origIdx) => {
-      if (isSigrokConfig(config)) {
-        if (!bridge.sigrokAddDecoder) return null
-        const meta = sigrokCatalog.find((m) => m.id === config.decoderId)
-        if (!meta) return null
+
+  type Created = {
+    origIdx: number
+    id: number
+    config: DecoderConfig
+    rows: string[]
+    visible: boolean
+    name: string
+    sigrokMeta?: SigrokDecoderInfo
+  }
+  const origIdxToId = new Map<number, number>()
+  const kept: Created[] = []
+  const attempted = new Set<number>()
+
+  // Restore parents before stacked children so parentId remapping always resolves.
+  let progress = true
+  while (progress) {
+    progress = false
+    for (let origIdx = 0; origIdx < saved.length; origIdx++) {
+      if (attempted.has(origIdx)) continue
+      const entry = saved[origIdx]
+      let mappedParentId: number | undefined
+      if (entry.parentIndex !== undefined) {
+        const pid = origIdxToId.get(entry.parentIndex)
+        if (pid === undefined) continue
+        mappedParentId = pid
+      }
+      attempted.add(origIdx)
+      progress = true
+      const { visible } = entry
+      if (isSigrokConfig(entry.config)) {
+        if (!bridge.sigrokAddDecoder) continue
+        const meta = sigrokCatalog.find((m) => m.id === entry.config.decoderId)
+        if (!meta) continue
+        const cfg: SigrokDecoderConfig =
+          mappedParentId !== undefined ? { ...entry.config, parentId: mappedParentId } : entry.config
         let id: number | undefined
         try {
-          id = await bridge.sigrokAddDecoder(config, meta)
+          id = await bridge.sigrokAddDecoder(cfg, meta)
           const rows = meta.rows.length > 0 ? [...meta.rows] : ['Annotations']
-          return { origIdx, id, config, rows, visible, name: meta.name || meta.id, sigrokMeta: meta }
+          origIdxToId.set(origIdx, id)
+          kept.push({ origIdx, id, config: cfg, rows, visible, name: meta.name || meta.id, sigrokMeta: meta })
         } catch {
           if (id !== undefined) void bridge.sigrokRemoveDecoder?.(id)
-          return null
         }
+        continue
       }
       let id: number | undefined
       try {
-        id = await engine.addDecoder(config)
-        const rows = await engine.decoderRows(config)
-        return { origIdx, id, config, rows, visible, name: DECODER_NAMES[config.kind], sigrokMeta: undefined }
+        id = await engine.addDecoder(entry.config)
+        const rows = await engine.decoderRows(entry.config)
+        origIdxToId.set(origIdx, id)
+        kept.push({
+          origIdx,
+          id,
+          config: entry.config,
+          rows,
+          visible,
+          name: DECODER_NAMES[entry.config.kind],
+          sigrokMeta: undefined
+        })
       } catch {
         if (id !== undefined) engine.removeDecoder(id)
-        return null
       }
-    })
-  )
-  const kept = made.filter((d): d is NonNullable<typeof d> => d !== null)
-  const origIdxToId = new Map<number, number>(kept.map((d) => [d.origIdx, d.id]))
+    }
+  }
+
   const remappedOrder: string[] = []
   for (const key of savedTrackOrder) {
     if (key.startsWith('c:')) {
@@ -1013,10 +1201,7 @@ async function restoreDecoders(saved: SavedDecoder[], savedTrackOrder: string[] 
     trackOrder: remappedOrder,
     table: { ...get().table, decoder: decoders[0].id, row: 0, focus: null }
   })
-  for (const d of decoders) {
-    if (isSigrokConfig(d.config)) void runSigrokDecode(d.id)
-    else engine.decode(d.id)
-  }
+  void runDecoderCascade(decoders.map((d) => d.id))
 }
 
 export async function updateDecoder(id: number, patch: Partial<DecoderConfig>) {
@@ -1032,7 +1217,7 @@ export async function updateDecoder(id: number, patch: Partial<DecoderConfig>) {
     set({ decoders: get().decoders.map((x) => (x.id === id ? { ...x, config, error: null } : x)) })
     try {
       await bridge.sigrokUpdateDecoder?.(id, config)
-      void runSigrokDecode(id)
+      void runDecoderCascade([id])
     } catch (e) {
       toast(String((e as Error).message ?? e))
     }
@@ -1042,34 +1227,43 @@ export async function updateDecoder(id: number, patch: Partial<DecoderConfig>) {
   set({ decoders: get().decoders.map((x) => (x.id === id ? { ...x, config } : x)) })
   try {
     await engine.updateDecoder(id, config)
-    engine.decode(id)
+    void runDecoderCascade([id])
   } catch (e) {
     toast(String((e as Error).message ?? e))
   }
 }
 
 export function removeDecoder(id: number) {
-  const existing = get().decoders.find((d) => d.id === id)
-  if (existing && isSigrokConfig(existing.config) && !existing.config.decoderId.startsWith('custom:')) {
-    void bridge.sigrokRemoveDecoder?.(id)
-  } else {
-    engine.removeDecoder(id)
+  const curDecoders = get().decoders
+  const childIds = descendantDecoderIds(id, curDecoders)
+  const removeIds = new Set<number>([id, ...childIds])
+  for (const rid of removeIds) {
+    const existing = curDecoders.find((d) => d.id === rid)
+    if (existing && isSigrokConfig(existing.config) && !existing.config.decoderId.startsWith('custom:')) {
+      void bridge.sigrokRemoveDecoder?.(rid)
+    } else {
+      engine.removeDecoder(rid)
+    }
   }
-  const decoders = get().decoders.filter((d) => d.id !== id)
-  const segmentRules = get().segmentRules.filter((r) => r.decoderId !== id)
+  const decoders = curDecoders.filter((d) => !removeIds.has(d.id))
+  const segmentRules = get().segmentRules.filter((r) => !removeIds.has(r.decoderId))
   const curTable = get().table
   const table =
-    curTable.decoder === id
+    curTable.decoder !== null && removeIds.has(curTable.decoder)
       ? { ...curTable, decoder: decoders[0]?.id ?? null, row: 0, focus: null, segmentIndex: 1, segmentTotal: 0 }
       : curTable
   const curPipe = get().pipeline
   const spec = activePipelineSpec(get())
   const refsDeleted =
     spec?.stages.some(
-      (st) => (st.kind.kind === 'decoder' || st.kind.kind === 'pwmDutyShift') && st.kind.decoderId === id
+      (st) => (st.kind.kind === 'decoder' || st.kind.kind === 'pwmDutyShift') && removeIds.has(st.kind.decoderId)
     ) ?? false
-  const prefix = `dec:${id}:`
-  const nextTrackOrder = get().trackOrder.filter((k) => !k.startsWith(prefix))
+  const nextTrackOrder = get().trackOrder.filter((k) => {
+    for (const rid of removeIds) {
+      if (k.startsWith(`dec:${rid}:`)) return false
+    }
+    return true
+  })
   set({
     decoders,
     trackOrder: nextTrackOrder,
@@ -1077,6 +1271,9 @@ export function removeDecoder(id: number) {
     table,
     ...(refsDeleted ? { pipeline: resetPipelineReportState(curPipe) } : {})
   })
+  if (childIds.length > 0) {
+    toast(`Removed ${childIds.length} stacked child decoder${childIds.length > 1 ? 's' : ''}`)
+  }
 }
 
 export function setSegmentRule(decoderId: number, rule: SegmentRuleMode) {
@@ -1296,48 +1493,87 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
       const st = await refreshSigrokDecoders(false)
       sigrokCatalog = st?.decoders ?? []
     }
-    for (const [idx, rawDec] of (session.decoders ?? []).entries()) {
-      const parsed = parseSessionDecoder(rawDec, names.length, idx)
-      if (!parsed) continue
-      if (isSigrokConfig(parsed.config)) {
-        if (!bridge.sigrokAddDecoder) continue
-        const meta = sigrokCatalog.find((m) => m.id === parsed.config.decoderId)
-        if (!meta) continue
+    const parsedList = (session.decoders ?? [])
+      .map((rawDec, idx) => parseSessionDecoder(rawDec, names.length, idx))
+      .filter((d): d is NonNullable<typeof d> => d !== null)
+    const processedSessionIdx = new Set<number>()
+    let sessionProgress = true
+    while (sessionProgress) {
+      sessionProgress = false
+      for (let i = 0; i < parsedList.length; i++) {
+        if (processedSessionIdx.has(i)) continue
+        const parsed = parsedList[i]
+        if (isStackedConfig(parsed.config)) {
+          const mappedParent = decoderIdMap.get(parsed.config.parentId)
+          if (mappedParent === undefined) continue
+          processedSessionIdx.add(i)
+          sessionProgress = true
+          if (!bridge.sigrokAddDecoder) continue
+          const meta = sigrokCatalog.find((m) => m.id === parsed.config.decoderId)
+          if (!meta) continue
+          const remappedCfg: SigrokDecoderConfig = { ...parsed.config, parentId: mappedParent }
+          let id: number | undefined
+          try {
+            id = await bridge.sigrokAddDecoder(remappedCfg, meta)
+            const rows = meta.rows.length > 0 ? [...meta.rows] : ['Annotations']
+            decoderIdMap.set(parsed.id, id)
+            restoredDecoders.push({
+              id,
+              name: parsed.name || meta.name || meta.id,
+              color: parsed.color,
+              config: remappedCfg,
+              rows,
+              visible: parsed.visible,
+              error: null,
+              sigrokMeta: meta
+            })
+          } catch {
+            if (id !== undefined) await bridge.sigrokRemoveDecoder?.(id)
+          }
+          continue
+        }
+        processedSessionIdx.add(i)
+        sessionProgress = true
+        if (isSigrokConfig(parsed.config)) {
+          if (!bridge.sigrokAddDecoder) continue
+          const meta = sigrokCatalog.find((m) => m.id === parsed.config.decoderId)
+          if (!meta) continue
+          let id: number | undefined
+          try {
+            id = await bridge.sigrokAddDecoder(parsed.config, meta)
+            const rows = meta.rows.length > 0 ? [...meta.rows] : ['Annotations']
+            decoderIdMap.set(parsed.id, id)
+            restoredDecoders.push({
+              id,
+              name: parsed.name || meta.name || meta.id,
+              color: parsed.color,
+              config: parsed.config,
+              rows,
+              visible: parsed.visible,
+              error: null,
+              sigrokMeta: meta
+            })
+          } catch {
+            if (id !== undefined) await bridge.sigrokRemoveDecoder?.(id)
+          }
+          continue
+        }
         let id: number | undefined
         try {
-          id = await bridge.sigrokAddDecoder(parsed.config, meta)
-          const rows = meta.rows.length > 0 ? [...meta.rows] : ['Annotations']
+          id = await engine.addDecoder(parsed.config)
+          const rows = await engine.decoderRows(parsed.config)
           decoderIdMap.set(parsed.id, id)
           restoredDecoders.push({
             id,
-            name: parsed.name || meta.name || meta.id,
+            name: parsed.name || DECODER_NAMES[parsed.config.kind],
             color: parsed.color,
             config: parsed.config,
             rows,
-            visible: parsed.visible,
-            error: null,
-            sigrokMeta: meta
+            visible: parsed.visible
           })
         } catch {
-          if (id !== undefined) await bridge.sigrokRemoveDecoder?.(id)
+          if (id !== undefined) await engine.removeDecoder(id)
         }
-        continue
-      }
-      let id: number | undefined
-      try {
-        id = await engine.addDecoder(parsed.config)
-        const rows = await engine.decoderRows(parsed.config)
-        decoderIdMap.set(parsed.id, id)
-        restoredDecoders.push({
-          id,
-          name: parsed.name || DECODER_NAMES[parsed.config.kind],
-          color: parsed.color,
-          config: parsed.config,
-          rows,
-          visible: parsed.visible
-        })
-      } catch {
-        if (id !== undefined) await engine.removeDecoder(id)
       }
     }
 
@@ -1380,10 +1616,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
       }
     })
 
-    for (const d of restoredDecoders) {
-      if (isSigrokConfig(d.config)) void runSigrokDecode(d.id)
-      else engine.decode(d.id)
-    }
+    void runDecoderCascade(restoredDecoders.map((d) => d.id))
   } else {
     const buses = makeBusTracks(sim)
     set({

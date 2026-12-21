@@ -1,6 +1,7 @@
-use super::{class, fmt_value, Annotation, Format};
+use super::{class, fmt_value, Annotation, Format, ProtocolFrame};
 use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -18,6 +19,16 @@ impl Default for I2cConfig {
 }
 
 pub fn decode(c: &I2cConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn FnMut(Annotation)) {
+    decode_with_frames(c, s, cancel, out, &mut |_| {});
+}
+
+pub fn decode_with_frames(
+    c: &I2cConfig,
+    s: &Snapshot,
+    cancel: &AtomicBool,
+    out: &mut dyn FnMut(Annotation),
+    fout: &mut dyn FnMut(ProtocolFrame),
+) {
     let scl_m = channel_mask(c.scl);
     let sda_m = channel_mask(c.sda);
     let mask = scl_m | sda_m;
@@ -27,9 +38,11 @@ pub fn decode(c: &I2cConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn Fn
     let mut pos = 0u64;
     let mut in_frame = false;
     let mut first_byte = false;
+    let mut is_read = false;
     let mut bits = 0u32;
     let mut value = 0u32;
     let mut byte_start = 0u64;
+    let mut byte_bits: Vec<[u64; 3]> = Vec::with_capacity(8);
     let mut n = 0u32;
     let mut last_edge = 0u64;
 
@@ -47,14 +60,27 @@ pub fn decode(c: &I2cConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn Fn
         last_edge = e;
 
         if scl0 && scl1 && sda0 != sda1 {
-            let (text, start) = if !sda1 { (if in_frame { "Sr" } else { "S" }, true) } else { ("P", false) };
+            let (text, start, py_cmd) = if !sda1 {
+                if in_frame {
+                    ("Sr", true, "START REPEAT")
+                } else {
+                    ("S", true, "START")
+                }
+            } else {
+                ("P", false, "STOP")
+            };
             // A stop is followed by idle bus, so mirror the setup time instead of spanning the gap.
             let end = if start { next_edge(e) } else { e + since.max(1) };
             out(Annotation { start: e, end, row: 1, class: class::CONTROL, text: text.into() });
+            fout(ProtocolFrame { start: e, end: e, data: json!([py_cmd, null]) });
             in_frame = start;
             first_byte = start;
+            if !start {
+                is_read = false;
+            }
             bits = 0;
             value = 0;
+            byte_bits.clear();
             continue;
         }
         if !in_frame || scl0 || !scl1 {
@@ -63,31 +89,49 @@ pub fn decode(c: &I2cConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn Fn
         // SCL rising edge: sample SDA.
         if bits == 0 {
             byte_start = e;
+            byte_bits.clear();
         }
         if bits < 8 {
+            if let Some(prev_bit) = byte_bits.last_mut() {
+                prev_bit[2] = e;
+            }
+            byte_bits.push([sda1 as u64, e, e]);
             value = value << 1 | sda1 as u32;
             bits += 1;
             continue;
         }
-        // Ninth bit: ACK/NACK.
-        let (cls, text) = if first_byte {
-            let rw = if value & 1 == 1 { "Read" } else { "Write" };
-            (class::ADDRESS, format!("{} {}", rw, fmt_value(value >> 1, 7, c.format)))
+        // Ninth bit: ACK/NACK. Finalize last bit's end sample and emit LSB-first BITS packet.
+        if let Some(last_bit) = byte_bits.last_mut() {
+            last_bit[2] = e;
+        }
+        let lsb_bits: Vec<[u64; 3]> = byte_bits.iter().rev().copied().collect();
+        fout(ProtocolFrame { start: byte_start, end: e, data: json!(["BITS", lsb_bits]) });
+
+        let (cls, text, py_cmd, py_val) = if first_byte {
+            is_read = value & 1 == 1;
+            let rw = if is_read { "Read" } else { "Write" };
+            let cmd = if is_read { "ADDRESS READ" } else { "ADDRESS WRITE" };
+            (class::ADDRESS, format!("{} {}", rw, fmt_value(value >> 1, 7, c.format)), cmd, value >> 1)
         } else {
-            (class::DATA, fmt_value(value, 8, c.format))
+            let cmd = if is_read { "DATA READ" } else { "DATA WRITE" };
+            (class::DATA, fmt_value(value, 8, c.format), cmd, value)
         };
         out(Annotation { start: byte_start, end: e, row: 0, class: cls, text });
+        fout(ProtocolFrame { start: byte_start, end: e, data: json!([py_cmd, py_val]) });
         let ack = !sda1;
+        let ack_end = next_edge(e);
         out(Annotation {
             start: e,
-            end: next_edge(e),
+            end: ack_end,
             row: 1,
             class: if ack { class::ACK } else { class::WARN },
             text: if ack { "ACK" } else { "NACK" }.into(),
         });
+        fout(ProtocolFrame { start: e, end: ack_end, data: json!([if ack { "ACK" } else { "NACK" }, null]) });
         first_byte = false;
         bits = 0;
         value = 0;
+        byte_bits.clear();
     }
 }
 

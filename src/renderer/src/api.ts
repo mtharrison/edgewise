@@ -15,6 +15,7 @@ import type {
   Measurement,
   PipelineSpec,
   PipelineTraceReport,
+  ProtocolFrame,
   PulseTrigger,
   ReferenceSummary,
   ScalarStateSpan,
@@ -144,6 +145,11 @@ export const engine = {
   removeDecoder: (id: number): Promise<void> => call('removeDecoder', id),
   decode: (id: number): Promise<void> => call('decode', id),
   decoderRows: (cfg: DecoderConfig): Promise<string[]> => call('decoderRows', cfg),
+  decoderBusy: (id: number): Promise<boolean> => call('decoderBusy', id),
+  decoderFrames: (
+    id: number
+  ): Promise<{ captureId: number; samplerate: number; totalSamples: number; busy: boolean; frames: ProtocolFrame[] }> =>
+    call('decoderFrames', id),
   annotations: (id: number, row: number, start: number, end: number, minWidth: number, limit: number): Promise<Annotation[]> =>
     call('annotations', id, row, start, end, minWidth, limit),
   annotationPage: (id: number, row: number, offset: number, limit: number): Promise<{ total: number; items: Annotation[] }> =>

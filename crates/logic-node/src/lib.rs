@@ -2,7 +2,7 @@
 
 use logic_core::analyze::AutoDetectResult;
 use logic_core::contracts::{TimingContractResult, TimingContractRule};
-use logic_core::decoders::{Annotation, DecoderConfig};
+use logic_core::decoders::{Annotation, DecoderConfig, ProtocolFrame};
 use logic_core::diff::{CaptureDiffReport, DiffAnchor, ReferenceSummary};
 use logic_core::engine;
 use logic_core::pipeline::{PipelineSpec, PipelineTraceReport};
@@ -413,6 +413,23 @@ impl Engine {
         let parsed: Vec<Vec<Annotation>> = from_json(rows)?;
         self.inner.set_external_annotations(id, parsed);
         Ok(())
+    }
+
+    #[napi]
+    pub fn set_external_frames(&self, id: u32, frames: Value) -> Result<()> {
+        let parsed: Vec<ProtocolFrame> = from_json(frames)?;
+        self.inner.set_external_frames(id, parsed);
+        Ok(())
+    }
+
+    #[napi]
+    pub fn decoder_busy(&self, id: u32) -> bool {
+        self.inner.decoder_busy(id)
+    }
+
+    #[napi]
+    pub fn decoder_frames(&self, id: u32) -> Result<Value> {
+        to_json(self.inner.decoder_frames(id))
     }
 
     #[napi]

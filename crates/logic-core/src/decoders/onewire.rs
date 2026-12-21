@@ -1,6 +1,7 @@
-use super::{bit, class, fmt_value, Annotation, Format};
+use super::{bit, class, fmt_value, Annotation, Format, ProtocolFrame};
 use crate::capture::{channel_mask, Snapshot};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,6 +32,16 @@ fn rom_command(byte: u8) -> Option<&'static str> {
 }
 
 pub fn decode(c: &OneWireConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dyn FnMut(Annotation)) {
+    decode_with_frames(c, s, cancel, out, &mut |_| {});
+}
+
+pub fn decode_with_frames(
+    c: &OneWireConfig,
+    s: &Snapshot,
+    cancel: &AtomicBool,
+    out: &mut dyn FnMut(Annotation),
+    fout: &mut dyn FnMut(ProtocolFrame),
+) {
     let rate = s.meta.samplerate as f64;
     if rate < 50_000.0 {
         return;
@@ -78,6 +89,7 @@ pub fn decode(c: &OneWireConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dy
                         let plen = p_rise - p_fall;
                         if plen >= presence_min && plen <= presence_max {
                             out(Annotation { start: p_fall, end: p_rise, row: 1, class: class::ACK, text: "Presence".into() });
+                            fout(ProtocolFrame { start: fall, end: p_rise, data: json!(["RESET/PRESENCE", true]) });
                             expect_rom_cmd = true;
                             pos = p_rise;
                             continue;
@@ -85,7 +97,9 @@ pub fn decode(c: &OneWireConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dy
                     }
                 }
             }
-            out(Annotation { start: rise, end: (rise + presence_wait_max).min(s.len), row: 1, class: class::WARN, text: "No presence".into() });
+            let np_end = (rise + presence_wait_max).min(s.len);
+            out(Annotation { start: rise, end: np_end, row: 1, class: class::WARN, text: "No presence".into() });
+            fout(ProtocolFrame { start: fall, end: np_end, data: json!(["RESET/PRESENCE", false]) });
             expect_rom_cmd = false;
             pos = rise;
             continue;
@@ -103,6 +117,7 @@ pub fn decode(c: &OneWireConfig, s: &Snapshot, cancel: &AtomicBool, out: &mut dy
         }
         let sample_at = (fall + sample_delay).min(s.len - 1);
         let b = bit(s, c.channel, sample_at) as u32;
+        fout(ProtocolFrame { start: fall, end: rise.max(sample_at + 1), data: json!(["BIT", b]) });
         byte_val |= b << bit_idx;
         bit_idx += 1;
         pos = rise;

@@ -1,6 +1,6 @@
 import { decoderChannels } from './actions'
 import type { DecoderPlacement } from './store'
-import type { BusTrack, Channel, DecoderInst } from './types'
+import { isStackedConfig, type BusTrack, type Channel, type DecoderInst } from './types'
 
 export const RULER_H = 32
 export const CH_H = 44
@@ -10,7 +10,7 @@ export const DEC_H = 30
 export type Row =
   | { kind: 'channel'; ch: Channel; y: number; h: number }
   | { kind: 'bus'; bus: BusTrack; y: number; h: number }
-  | { kind: 'decoder'; dec: DecoderInst; row: number; label: string; y: number; h: number }
+  | { kind: 'decoder'; dec: DecoderInst; row: number; label: string; y: number; h: number; stackDepth: number }
 
 export interface LayoutOptions {
   decoderPlacement?: DecoderPlacement
@@ -40,7 +40,23 @@ export function rowTrackKey(r: Row): string {
 type LayoutItem =
   | { key: string; kind: 'channel'; ch: Channel; h: number }
   | { key: string; kind: 'bus'; bus: BusTrack; h: number }
-  | { key: string; kind: 'decoder'; dec: DecoderInst; row: number; label: string; h: number }
+  | { key: string; kind: 'decoder'; dec: DecoderInst; row: number; label: string; h: number; stackDepth: number }
+
+function computeStackDepth(d: DecoderInst, byId: Map<number, DecoderInst>): number {
+  let depth = 0
+  let cur: DecoderInst | undefined = d
+  const seen = new Set<number>([d.id])
+  while (cur && isStackedConfig(cur.config)) {
+    const pid = cur.config.parentId
+    if (seen.has(pid)) break
+    const parent = byId.get(pid)
+    if (!parent) break
+    seen.add(pid)
+    depth += 1
+    cur = parent
+  }
+  return depth
+}
 
 function autoLayoutItems(
   channels: Channel[],
@@ -56,11 +72,43 @@ function autoLayoutItems(
   const visPos = new Map<number, number>(visible.map((c, pos) => [c.index, pos]))
   const lastVisiblePos = visible.length - 1
 
-  const addDecoder = (d: DecoderInst) => {
-    placed.add(d.id)
+  const byId = new Map<number, DecoderInst>(decoders.map((d) => [d.id, d]))
+  const childrenByParent = new Map<number, DecoderInst[]>()
+  const rootDecoders: DecoderInst[] = []
+  for (const d of decoders) {
+    if (isStackedConfig(d.config) && byId.has(d.config.parentId) && d.config.parentId !== d.id) {
+      const list = childrenByParent.get(d.config.parentId) ?? []
+      list.push(d)
+      childrenByParent.set(d.config.parentId, list)
+    } else {
+      rootDecoders.push(d)
+    }
+  }
+
+  const pushOwnRows = (d: DecoderInst, depth: number) => {
+    if (!d.visible) return
     d.rows.forEach((label, row) => {
-      items.push({ key: decoderTrackKey(d.id, row), kind: 'decoder', dec: d, row, label, h: DEC_H })
+      items.push({ key: decoderTrackKey(d.id, row), kind: 'decoder', dec: d, row, label, h: DEC_H, stackDepth: depth })
     })
+  }
+
+  const addDecoderTree = (d: DecoderInst, depth: number) => {
+    if (placed.has(d.id)) return
+    placed.add(d.id)
+    const kids = childrenByParent.get(d.id) ?? []
+    if (decoderPlacement === 'above') {
+      // Stacked children sit directly above their parent so higher protocol layers sit on top.
+      for (let i = kids.length - 1; i >= 0; i--) {
+        addDecoderTree(kids[i], depth + 1)
+      }
+      pushOwnRows(d, depth)
+    } else {
+      // Stacked children sit directly beneath their parent.
+      pushOwnRows(d, depth)
+      for (const kid of kids) {
+        addDecoderTree(kid, depth + 1)
+      }
+    }
   }
 
   const anchorOf = (d: DecoderInst): number => {
@@ -75,22 +123,25 @@ function autoLayoutItems(
 
   visible.forEach((ch, pos) => {
     if (decoderPlacement === 'above') {
-      for (const d of decoders) {
-        if (!d.visible || placed.has(d.id)) continue
-        if (anchorOf(d) === pos) addDecoder(d)
+      for (const d of rootDecoders) {
+        if (placed.has(d.id)) continue
+        if (anchorOf(d) === pos) addDecoderTree(d, 0)
       }
     }
     items.push({ key: channelTrackKey(ch.index), kind: 'channel', ch, h: CH_H })
     if (decoderPlacement === 'below') {
-      for (const d of decoders) {
-        if (!d.visible || placed.has(d.id)) continue
-        if (anchorOf(d) === pos) addDecoder(d)
+      for (const d of rootDecoders) {
+        if (placed.has(d.id)) continue
+        if (anchorOf(d) === pos) addDecoderTree(d, 0)
       }
     }
   })
 
+  for (const d of rootDecoders) {
+    if (!placed.has(d.id)) addDecoderTree(d, 0)
+  }
   for (const d of decoders) {
-    if (d.visible && !placed.has(d.id)) addDecoder(d)
+    if (!placed.has(d.id)) addDecoderTree(d, computeStackDepth(d, byId))
   }
   for (const bus of buses) {
     if (bus.visible) items.push({ key: busTrackKey(bus.id), kind: 'bus', bus, h: BUS_H })
@@ -140,6 +191,16 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
         const prevSibling = item.row > 0 ? keys.indexOf(decoderTrackKey(item.dec.id, item.row - 1)) : -1
         if (prevSibling >= 0) {
           insertAt = prevSibling + 1
+        } else if (isStackedConfig(item.dec.config)) {
+          const parentPrefix = `dec:${item.dec.config.parentId}:`
+          const parentPositions = keys
+            .map((k, idx) => (k.startsWith(parentPrefix) ? idx : -1))
+            .filter((p) => p >= 0)
+          if (parentPositions.length > 0) {
+            insertAt = decoderPlacement === 'above' ? Math.min(...parentPositions) : Math.max(...parentPositions) + 1
+          } else {
+            insertAt = decoderPlacement === 'above' ? 0 : keys.length
+          }
         } else {
           const chPositions = decoderChannels(item.dec.config)
             .map((ch) => keys.indexOf(channelTrackKey(ch)))
@@ -178,7 +239,15 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
     } else if (item.kind === 'bus') {
       rows.push({ kind: 'bus', bus: item.bus, y, h: BUS_H })
     } else {
-      rows.push({ kind: 'decoder', dec: item.dec, row: item.row, label: item.label, y, h: DEC_H })
+      rows.push({
+        kind: 'decoder',
+        dec: item.dec,
+        row: item.row,
+        label: item.label,
+        y,
+        h: DEC_H,
+        stackDepth: item.stackDepth
+      })
     }
     y += item.h
   }
