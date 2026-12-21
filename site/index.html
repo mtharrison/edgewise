@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edgewise — Open-Source Logic Analyzer &amp; Modern PulseView Alternative</title>
+  <meta name="description" content="Edgewise is an MIT-licensed, open-source logic analyzer with a 60 fps Rust core: native FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic &amp; sigrok hardware, 64ch + analog, 130+ stacked decoders, FST/VCD/GHW simulation, and a standalone CLI.">
+  <link rel="canonical" href="https://mtharrison.github.io/edgewise/">
+  <link rel="icon" type="image/svg+xml" href="./assets/logo.svg">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Edgewise">
+  <meta property="og:title" content="Edgewise — Open-Source Logic Analyzer &amp; Modern PulseView Alternative">
+  <meta property="og:description" content="60 fps Rust logic analyzer for FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware. 64ch + analog, 130+ stacked decoders, FST/VCD/GHW, capture diff, timing contracts &amp; CLI.">
+  <meta property="og:url" content="https://mtharrison.github.io/edgewise/">
+  <meta property="og:image" content="https://mtharrison.github.io/edgewise/assets/screenshot.png">
+  <meta property="og:image:alt" content="Edgewise logic analyzer showing mixed-signal capture with auto-detected UART, I2C, SPI, and PWM decoders, synchronized analog tracks, and overview markers">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Edgewise — Open-Source Logic Analyzer &amp; Modern PulseView Alternative">
+  <meta name="twitter:description" content="60 fps Rust logic analyzer for FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware. 64ch + analog, 130+ stacked decoders, FST/VCD/GHW simulation &amp; CLI.">
+  <meta name="twitter:image" content="https://mtharrison.github.io/edgewise/assets/screenshot.png">
+
+  <link rel="stylesheet" href="./styles.css">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('edgewise-theme');
+        if (t === 'dark' || t === 'light') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Edgewise",
+    "description": "A modern, MIT-licensed open-source logic analyzer and PulseView alternative with a Rust core: native FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic and sigrok hardware, 64 digital channels + analog tracks, 130+ stacked decoders, FST/VCD/GHW simulation, capture diff, timing contracts, and a standalone CLI.",
+    "url": "https://mtharrison.github.io/edgewise/",
+    "downloadUrl": "https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1",
+    "screenshot": "https://mtharrison.github.io/edgewise/assets/screenshot.png",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Windows, Linux",
+    "softwareVersion": "1.0.0-beta.1",
+    "license": "https://opensource.org/licenses/MIT",
+    "codeRepository": "https://github.com/mtharrison/edgewise",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="./assets/logo.svg" alt="Edgewise logo" width="26" height="26">
+        <span>Edgewise</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#comparison">Comparison</a>
+        <a href="./pulseview-alternative.html">PulseView Guide</a>
+        <a href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Releases</a>
+        <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>v1.0.0-beta.1 · MIT License · macOS, Windows &amp; Linux</span>
+          </div>
+          <h1>A modern, open-source logic analyzer and PulseView alternative.</h1>
+          <p class="hero-lead">
+            Built on a 60&nbsp;fps Rust core with an Electron/React interface. Drive $5 FX2 boards, genuine Saleae Logic&nbsp;8, Raspberry Pi Pico, Sipeed SLogic (up to 800&nbsp;MS/s), and <code>sigrok-cli</code> hardware — or open <code>.fst</code>, <code>.vcd</code>, and <code>.ghw</code> RTL simulations and gate CI with the standalone <code>edgewise</code> CLI.
+          </p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Download v1.0.0-beta.1</a>
+            <a class="btn" href="https://github.com/mtharrison/edgewise">View on GitHub</a>
+            <a class="btn" href="./pulseview-alternative.html">Switching from PulseView</a>
+          </div>
+          <div class="downloads-strip" aria-label="Direct v1.0.0-beta.1 downloads">
+            <span>Direct:</span>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-arm64.dmg">macOS Apple Silicon (.dmg)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-x64.dmg">macOS Intel (.dmg)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-win-x64.exe">Windows (.exe)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-x86_64.AppImage">Linux (.AppImage)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-amd64.deb">Linux (.deb)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Standalone CLI</a>
+          </div>
+        </div>
+
+        <figure class="hero-shot">
+          <img src="./assets/screenshot.png" alt="Edgewise open-source logic analyzer showing a mixed-signal capture with auto-detected UART, I2C, SPI, and PWM decoders, synchronized analog voltage tracks, and overview markers" width="1440" height="940">
+          <figcaption>Mixed-signal capture with one-click Auto-Detect (UART, I²C, SPI, PWM), synchronized analog voltage tracks, unified markers, and overview strip.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">Architecture &amp; Capabilities</p>
+          <h2>Engineered for deep captures, mixed signals, and bench-to-CI verification.</h2>
+          <p class="section-lead">Restrained instrument chrome over a zero-copy Rust engine — built to feel instant on millions of samples without locking you into one vendor.</p>
+        </div>
+
+        <div class="card-grid">
+          <article class="card">
+            <span class="card-tag">60 fps Rust Core</span>
+            <h3>64 Digital Channels + Analog Tracks</h3>
+            <p>Per-chunk 32-ary Rust mipmap summary trees keep zooming and van Wijk &amp; Nuij camera glides at 60&nbsp;fps across millions of samples, with synchronized <code>f32</code> analog voltage tracks and instant hover pulse measurements.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">Hardware Agnostic</span>
+            <h3>Native FX2, Saleae, Pico &amp; SLogic — No Zadig</h3>
+            <p>Native <code>nusb</code> drivers for $5 FX2 boards (bundled <code>fx2lafw</code> + allow-listed <code>libwdi</code> WinUSB installer on Windows), genuine Saleae Logic&nbsp;8, Raspberry Pi Pico, Sipeed SLogic (up to 800&nbsp;MS/s), plus <code>sigrok-cli</code> analyzers.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">Protocol Decoders</span>
+            <h3>130+ MIT-Safe Stacked Sigrok + Live JS Decoders</h3>
+            <p>9 native Rust decoders (with one-click Auto-Detect), an out-of-process Python <code>sigrokdecode</code> v3 host for 130+ stacked decoders with zero GPL linked into <code>logic-core</code>, and live-reload custom JS decoders in isolated <code>node:vm</code>.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">RTL + Hardware</span>
+            <h3><code>.fst</code> / <code>.vcd</code> / <code>.ghw</code> via <code>wellen</code> &amp; Sim-vs-HW Diff</h3>
+            <p>Open Verilator, Icarus Verilog, GHDL, and cocotb simulations natively with lazy <code>$scope</code> Signal Picker, beveled bus diamonds, 4-state <code>X</code>/<code>Z</code> overlays, and Golden Reference diffing against live hardware.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">Verification</span>
+            <h3>Capture Diff, Timing Contracts &amp; Pipeline Tracer</h3>
+            <p>Overlay translucent Ghost Waveforms with Myers Protocol Diff (<code>ACK → NACK</code>), enforce setup/hold/handshake Timing Contracts with sample-rate quantization guardrails, and trace multi-bus causal latency arcs.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">CI &amp; HIL</span>
+            <h3>Standalone <code>edgewise</code> CLI &amp; Pico HIL Harness</h3>
+            <p><code>crates/edgewise-cli</code> runs with zero Electron or Node.js dependency: <code>devices</code>, <code>capture</code>, <code>decode</code>, <code>check</code>, <code>diff</code>, and <code>report</code> with JSON, CSV, JUnit XML, and Markdown outputs for PR gating and HIL benches.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="comparison">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">Objective Comparison</p>
+          <h2>Edgewise vs. PulseView, Saleae Logic 2 &amp; GTKWave</h2>
+          <p class="section-lead">How Edgewise compares across hardware coverage, decoder ecosystems, setup friction, simulation files, and automated verification.</p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Capability</th>
+                <th scope="col" class="col-edgewise">Edgewise</th>
+                <th scope="col">PulseView</th>
+                <th scope="col">Saleae Logic 2</th>
+                <th scope="col">GTKWave</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Hardware support</td>
+                <td class="col-edgewise">Native FX2 (<code>fx2lafw</code>), Saleae Logic&nbsp;8, Raspberry Pi Pico, Sipeed SLogic + <code>sigrok-cli</code> (DSLogic, Kingst, OLS, etc.)</td>
+                <td>Broad <code>libsigrok</code> hardware support</td>
+                <td>Saleae hardware only</td>
+                <td>Offline simulation files only</td>
+              </tr>
+              <tr>
+                <td>Protocol decoders</td>
+                <td class="col-edgewise">9 native Rust + 130+ sigrok Python stacked decoders (out-of-process) + live-reload custom JS</td>
+                <td>130+ sigrok Python decoders (stacked)</td>
+                <td>Built-in C++ + Python High-Level Analyzers</td>
+                <td>External transaction filters</td>
+              </tr>
+              <tr>
+                <td>Windows / macOS / Linux setup</td>
+                <td class="col-edgewise">Prebuilt installers (Apple Silicon + Intel macOS, Windows, Linux); bundled <code>fx2lafw</code> + automated <code>libwdi</code> WinUSB (no Zadig)</td>
+                <td>Manual Zadig driver setup on Windows; older macOS builds</td>
+                <td>Polished installers with bundled drivers</td>
+                <td>Package managers / manual macOS builds</td>
+              </tr>
+              <tr>
+                <td>Large-capture performance</td>
+                <td class="col-edgewise">60&nbsp;fps Rust 32-ary mipmap summary trees + smooth camera glide</td>
+                <td>Qt software canvas; can slow down on deep captures</td>
+                <td>Fast GPU-accelerated canvas</td>
+                <td>Fast native C/GTK for large RTL dumps</td>
+              </tr>
+              <tr>
+                <td>Channels</td>
+                <td class="col-edgewise">Up to 64 digital channels + synchronized analog tracks</td>
+                <td>Digital + analog via <code>libsigrok</code></td>
+                <td>Digital + analog on Saleae devices</td>
+                <td>Arbitrary RTL signals &amp; multi-bit buses</td>
+              </tr>
+              <tr>
+                <td>Simulation &amp; files</td>
+                <td class="col-edgewise"><code>.sr</code> (PulseView/sigrok), <code>.fst</code>, <code>.vcd</code>, <code>.ghw</code> (4-state <code>X</code>/<code>Z</code>, bus diamonds, <code>$scope</code> picker)</td>
+                <td><code>.sr</code>, <code>.vcd</code>, CSV/raw</td>
+                <td><code>.sal</code>, CSV/VCD export</td>
+                <td><code>.fst</code>, <code>.vcd</code>, <code>.ghw</code>, <code>.lxt2</code></td>
+              </tr>
+              <tr>
+                <td>Engineering verification</td>
+                <td class="col-edgewise">Capture Diff (incl. Sim-vs-Hardware), Timing Contracts, Pipeline Tracer, standalone Rust CLI for CI/HIL</td>
+                <td>Manual inspection + separate <code>sigrok-cli</code></td>
+                <td>Python gRPC automation API</td>
+                <td>Visual inspection / Tcl scripts</td>
+              </tr>
+              <tr>
+                <td>Themes</td>
+                <td class="col-edgewise">Dark, Light &amp; System (WCAG-AA canvas)</td>
+                <td>OS / Qt theme</td>
+                <td>Dark / Light</td>
+                <td>Configurable classic palette</td>
+              </tr>
+              <tr>
+                <td>License</td>
+                <td class="col-edgewise">MIT</td>
+                <td>GPL-3.0+</td>
+                <td>Proprietary</td>
+                <td>GPL-2.0+</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="switching-from-pulseview">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">Zero-Friction Migration</p>
+          <h2>Switching from PulseView</h2>
+          <p class="section-lead">Keep your existing hardware, your <code>.sr</code> captures, and sigrok's 130+ Python decoders — without fighting Zadig or legacy macOS builds.</p>
+        </div>
+
+        <div class="step-grid">
+          <article class="step-card">
+            <h3>Open <code>.sr</code> captures directly</h3>
+            <p>Press <code>⌘O</code> / <code>Ctrl+O</code> to load existing PulseView and <code>sigrok-cli</code> session archives natively with full channel names, sample rates, and digital/analog streams.</p>
+          </article>
+          <article class="step-card">
+            <h3>Reuse sigrok's 130+ Python decoders</h3>
+            <p>Run existing <code>sigrokdecode</code> API v3 decoders — including stacked <code>OUTPUT_PYTHON</code> chains — out-of-process alongside Edgewise's 9 native Rust decoders.</p>
+          </article>
+          <article class="step-card">
+            <h3>Plug in existing hardware with zero Zadig</h3>
+            <p>Bare $5 FX2 boards work out of the box with bundled <code>fx2lafw</code> firmware and an automated, allow-listed Windows WinUSB installer (<code>libwdi</code>); Pico, SLogic, Saleae Logic&nbsp;8, and <code>sigrok-cli</code> analyzers are ready too.</p>
+          </article>
+          <article class="step-card">
+            <h3>Save backward-compatible <code>.sr</code> sessions</h3>
+            <p>Edgewise embeds workspace state (markers, colors, decoders, layout) in an optional <code>edgewise.json</code> archive entry so saved captures still open cleanly in PulseView and <code>sigrok-cli</code>.</p>
+          </article>
+        </div>
+
+        <a class="btn btn-primary" href="./pulseview-alternative.html">Read the PulseView Alternative &amp; Migration Guide</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-row">
+        <div>Edgewise <code>v1.0.0-beta.1</code> · MIT License</div>
+        <div class="footer-links">
+          <a href="https://github.com/mtharrison/edgewise/releases">Releases</a>
+          <a href="./pulseview-alternative.html">PulseView Guide</a>
+          <a href="https://github.com/mtharrison/edgewise/blob/main/docs/cli.md">CLI Docs</a>
+          <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md">Scripts Docs</a>
+          <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+        </div>
+      </div>
+      <p class="footer-note">
+        Edgewise is an independent open-source project. It is not affiliated with, sponsored by, or endorsed by Saleae, Inc. "Saleae" and "Logic" are trademarks of Saleae, Inc., used here only to identify compatible hardware and software.
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('theme-toggle');
+      if (!btn) return;
+      function effectiveTheme() {
+        var attr = document.documentElement.getAttribute('data-theme');
+        if (attr === 'dark' || attr === 'light') return attr;
+        return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      }
+      function syncLabel() {
+        var current = effectiveTheme();
+        btn.textContent = current === 'dark' ? 'Light theme' : 'Dark theme';
+        btn.setAttribute('aria-pressed', current === 'light' ? 'true' : 'false');
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var next = effectiveTheme() === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('edgewise-theme', next); } catch (e) {}
+        syncLabel();
+      });
+    })();
+  </script>
+</body>
+</html>

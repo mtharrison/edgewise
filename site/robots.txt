@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mtharrison.github.io/edgewise/sitemap.xml
