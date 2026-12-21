@@ -43,6 +43,10 @@ pub struct DeviceInfo {
 
 pub trait Driver: Send {
     fn channels(&self) -> usize;
+    /// Optional analog channel names streamed alongside digital channels.
+    fn analog_channels(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Optional input voltage threshold in volts (no-op for fixed-threshold hardware).
     fn set_voltage_threshold(&mut self, _volts: f64) {}
     /// Stream samples into `sink` until it returns false or `stop` is set.
@@ -53,6 +57,17 @@ pub trait Driver: Send {
         stop: &AtomicBool,
         progress: &dyn Fn(&str),
     ) -> Result<(), String>;
+    /// Stream synchronized digital + analog samples. Defaults to digital-only `acquire`.
+    fn acquire_mixed(
+        &mut self,
+        samplerate: u64,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
+        _analog_sink: &mut dyn FnMut(usize, &[f32]),
+        stop: &AtomicBool,
+        progress: &dyn Fn(&str),
+    ) -> Result<(), String> {
+        self.acquire(samplerate, sink, stop, progress)
+    }
 }
 
 /// A device that went quiet mid-capture; `why` is an optional " (reason)".

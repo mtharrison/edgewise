@@ -96,3 +96,14 @@ Clearing SHALL discard the current capture's samples, replace it with an empty c
 #### Scenario: Clear during a capture
 - **WHEN** clearing is requested while a capture is running
 - **THEN** nothing changes and the capture keeps running
+
+### Requirement: Mixed-signal analog channel storage and persistence
+The system SHALL support synchronized chunked `f32` analog channels with per-chunk 4-level min/max mipmap summary trees alongside digital captures. Analog channel metadata and raw little-endian `f32` chunks (`total analog`, `analog<n>`, `analog-1-<ch>-<chunk>`) SHALL round-trip cleanly in sigrok v2 `.sr` archives, and the Demo device SHALL stream synchronized analog waveforms alongside its digital channels.
+
+#### Scenario: Mixed-signal demo capture
+- **WHEN** the user captures from the Demo device
+- **THEN** synchronized analog channels (`A0 (RC)` and `A1 (Sine)`) are acquired alongside the 8 digital channels and exposed in `status.analogChannels`
+
+#### Scenario: Sigrok session analog round trip
+- **WHEN** a mixed-signal capture with analog channels is saved as `.sr` and reopened
+- **THEN** all analog channel names, sample counts, and `f32` sample values are preserved identically

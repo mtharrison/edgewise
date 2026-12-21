@@ -2,6 +2,7 @@
 //! and decoder instances. All methods are cheap except where noted; heavy
 //! work runs on background threads.
 
+use crate::analog::AnalogChannelMeta;
 use crate::analyze::{self, Anomaly, AutoDetectResult, ChannelStats};
 use crate::bursts::{self, SegmentDetail, SegmentPage};
 use crate::capture::{channel_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
@@ -77,6 +78,8 @@ pub struct Status {
     pub pretrigger_kept: Option<f64>,
     /// Active non-destructive glitch filter minimum pulse width in samples (0 = off).
     pub glitch_filter: u64,
+    /// Synchronized analog channels attached to the active capture.
+    pub analog_channels: Vec<AnalogChannelMeta>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -301,7 +304,11 @@ impl Engine {
             driver.set_voltage_threshold(v);
         }
         let channels = driver.channels();
+        let analog_names = driver.analog_channels();
         let cap = Arc::new(Capture::new(opts.samplerate, channels));
+        if !analog_names.is_empty() {
+            cap.set_analog_channels(analog_names, "V");
+        }
         self.replace_capture(cap.clone());
         {
             let mut st = self.status.lock();
@@ -318,7 +325,7 @@ impl Engine {
                 let unit = unitsize_for_channels(channels);
                 let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit);
                 let capped = capped && opts.sample_limit == 0;
-                let mut feeder = Feeder::with_pulse(
+                let feeder = std::cell::RefCell::new(Feeder::with_pulse(
                     cap,
                     unit,
                     opts.sample_limit,
@@ -326,27 +333,31 @@ impl Engine {
                     opts.pulse_trigger.as_ref(),
                     opts.pretrigger,
                     pre_samples,
-                );
+                ));
                 let mut announced = false;
+                let mut analog_sink = |ch: usize, samples: &[f32]| {
+                    feeder.borrow_mut().stage_analog(ch, samples);
+                };
                 let mut sink = |d: &[u8]| {
+                    let mut f = feeder.borrow_mut();
                     if !announced {
-                        status.lock().state = if feeder.armed() { AcqState::Waiting } else { AcqState::Running };
+                        status.lock().state = if f.armed() { AcqState::Waiting } else { AcqState::Running };
                         announced = true;
                     }
-                    let was_armed = feeder.armed();
-                    let more = feeder.push(d);
-                    if was_armed && !feeder.armed() {
+                    let was_armed = f.armed();
+                    let more = f.push(d);
+                    if was_armed && !f.armed() {
                         let mut st = status.lock();
                         st.state = AcqState::Running;
                         // Only a full ring was cut by the cap; a shorter one holds all there was.
-                        if capped && feeder.trigger_at() == Some(pre_samples) {
+                        if capped && f.trigger_at() == Some(pre_samples) {
                             st.pretrigger_kept = Some(pre_samples as f64 / opts.samplerate as f64);
                         }
                     }
                     more
                 };
                 let progress = |m: &str| status.lock().message = m.to_string();
-                let res = driver.acquire(opts.samplerate, &mut sink, &stop2, &progress);
+                let res = driver.acquire_mixed(opts.samplerate, &mut sink, &mut analog_sink, &stop2, &progress);
                 let mut st = status.lock();
                 match res {
                     Ok(()) => {
@@ -385,22 +396,23 @@ impl Engine {
     }
 
     pub fn status(&self) -> Status {
-        let snap_meta;
+        let snap;
         let len;
         {
             let cap = self.capture.lock();
             len = cap.len();
-            snap_meta = cap.snapshot().meta;
+            snap = cap.snapshot();
         }
         let mut st = self.status.lock().clone();
         st.samples = len;
-        st.samplerate = snap_meta.samplerate;
-        st.channels = snap_meta.channels;
-        st.trigger = snap_meta.trigger;
+        st.samplerate = snap.meta.samplerate;
+        st.channels = snap.meta.channels;
+        st.trigger = snap.meta.trigger;
         st.capture_id = self.capture_id.load(Ordering::Relaxed);
         st.decoding = self.decoders.lock().values().any(|d| d.busy.load(Ordering::Relaxed));
         st.decode_gen = self.decode_gen.load(Ordering::Relaxed);
         st.glitch_filter = self.glitch_filter_samples.load(Ordering::Relaxed);
+        st.analog_channels = snap.analog.meta();
         st
     }
 

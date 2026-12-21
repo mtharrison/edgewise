@@ -4197,3 +4197,80 @@ input[type='checkbox'] {
   line-height: 1;
   flex: none;
 }
+
+/* ---- Analog Channel Tracks ---- */
+
+.analog-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  cursor: grab;
+  user-select: none;
+}
+
+.analog-label:hover {
+  background: var(--surface-hover);
+}
+
+.analog-label.dragging {
+  opacity: 0.45;
+}
+
+.analog-label.drop-target {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.analog-label.drop-target-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.analog-tag {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+.analog-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.analog-name {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.analog-range {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.analog-hide-btn {
+  opacity: 0;
+  transition: opacity 0.1s ease;
+  flex-shrink: 0;
+}
+
+.analog-label:hover .analog-hide-btn {
+  opacity: 1;
+}

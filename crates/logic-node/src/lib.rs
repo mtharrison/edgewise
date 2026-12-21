@@ -303,6 +303,51 @@ impl Engine {
         BigUint64Array::new(self.inner.snapshot().samples(start.max(0.0) as u64, count as u64))
     }
 
+    /// Interleaved (min, max) voltage pairs per pixel for an analog channel.
+    #[napi]
+    pub fn analog_render(&self, channel: u32, start: f64, spp: f64, width: u32) -> Float32Array {
+        Float32Array::new(
+            self.inner
+                .snapshot()
+                .analog
+                .render(channel as usize, start, spp, width as usize),
+        )
+    }
+
+    /// Raw f32 voltage samples for a zoomed-in analog channel view.
+    #[napi]
+    pub fn analog_samples(&self, channel: u32, start: f64, count: u32) -> Float32Array {
+        Float32Array::new(
+            self.inner
+                .snapshot()
+                .analog
+                .samples(channel as usize, start.max(0.0) as u64, count as u64),
+        )
+    }
+
+    /// Exact analog voltage at `sample`, or null if out of range / non-finite.
+    #[napi]
+    pub fn analog_value_at(&self, channel: u32, sample: f64) -> Option<f64> {
+        if sample < 0.0 {
+            return None;
+        }
+        self.inner
+            .snapshot()
+            .analog
+            .value_at(channel as usize, sample as u64)
+            .map(|v| v as f64)
+    }
+
+    /// Min/max voltage range of an analog channel over `[start, end)`.
+    #[napi]
+    pub fn analog_range(&self, channel: u32, start: f64, end: f64) -> Result<Value> {
+        let s = self.inner.snapshot();
+        let r = s
+            .analog
+            .range(channel as usize, start.max(0.0) as u64, end.max(0.0) as u64);
+        Ok(r.map_or(Value::Null, |(min, max)| json!({ "min": min, "max": max })))
+    }
+
     #[napi]
     pub fn measure(&self, channel: u32, sample: f64) -> Result<Value> {
         if sample < 0.0 || channel >= logic_core::capture::MAX_CHANNELS as u32 {

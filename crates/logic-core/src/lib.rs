@@ -1,3 +1,4 @@
+pub mod analog;
 pub mod analyze;
 pub mod bursts;
 pub mod capture;

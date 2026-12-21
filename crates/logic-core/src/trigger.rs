@@ -152,6 +152,9 @@ pub struct Feeder {
     pulse: Option<PulseState>,
     pre_bytes: usize,
     ring: VecDeque<u8>,
+    analog_rings: Vec<VecDeque<f32>>,
+    analog_pending: Vec<Vec<f32>>,
+    analog_written: Vec<u64>,
     prev: Option<u64>,
     trigger_at: Option<u64>,
 }
@@ -185,8 +188,72 @@ impl Feeder {
             pulse,
             pre_bytes: pre_samples as usize * unit,
             ring: VecDeque::new(),
+            analog_rings: Vec::new(),
+            analog_pending: Vec::new(),
+            analog_written: Vec::new(),
             prev: None,
             trigger_at: None,
+        }
+    }
+
+    /// Stage synchronized analog samples for the upcoming `push()` call so analog
+    /// shares the exact same pre-trigger ring and `sample_limit` as digital samples.
+    pub fn stage_analog(&mut self, channel: usize, samples: &[f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        if self.analog_pending.len() <= channel {
+            self.analog_rings.resize_with(channel + 1, VecDeque::new);
+            self.analog_pending.resize_with(channel + 1, Vec::new);
+            self.analog_written.resize(channel + 1, 0);
+        }
+        self.analog_pending[channel].extend_from_slice(samples);
+    }
+
+    fn flush_analog_direct(&mut self, digital_written_after: u64) {
+        for ch in 0..self.analog_pending.len() {
+            let pending = &mut self.analog_pending[ch];
+            if pending.is_empty() {
+                continue;
+            }
+            let room = digital_written_after.saturating_sub(self.analog_written[ch]) as usize;
+            let take = pending.len().min(room);
+            if take > 0 {
+                self.capture.append_analog(ch, &pending[..take]);
+                self.analog_written[ch] += take as u64;
+            }
+            pending.clear();
+        }
+    }
+
+    fn flush_analog_triggered(&mut self, skip_samples: usize, digital_written_after: u64) {
+        for ch in 0..self.analog_pending.len() {
+            let mut combined: Vec<f32> = self.analog_rings[ch].drain(..).collect();
+            combined.extend(self.analog_pending[ch].drain(..));
+            let skip = skip_samples.min(combined.len());
+            let slice = &combined[skip..];
+            let room = digital_written_after.saturating_sub(self.analog_written[ch]) as usize;
+            let take = slice.len().min(room);
+            if take > 0 {
+                self.capture.append_analog(ch, &slice[..take]);
+                self.analog_written[ch] += take as u64;
+            }
+        }
+    }
+
+    fn push_analog_ring(&mut self, max_digital_n: usize) {
+        let pre_samples = self.pre_bytes / self.unit;
+        for ch in 0..self.analog_pending.len() {
+            let pending = &mut self.analog_pending[ch];
+            if pending.is_empty() {
+                continue;
+            }
+            let take = pending.len().min(max_digital_n);
+            let ring = &mut self.analog_rings[ch];
+            ring.extend(pending.drain(..take));
+            pending.clear();
+            let excess = ring.len().saturating_sub(pre_samples);
+            ring.drain(..excess);
         }
     }
 
@@ -215,7 +282,9 @@ impl Feeder {
     /// Returns false once the capture is complete.
     pub fn push(&mut self, data: &[u8]) -> bool {
         if !self.armed() {
-            return self.write(data);
+            let more = self.write(data);
+            self.flush_analog_direct(self.written);
+            return more;
         }
         let n = data.len() / self.unit;
         for i in 0..n {
@@ -240,16 +309,20 @@ impl Feeder {
                 let mut head = pre;
                 head.extend_from_slice(&data[..cut]);
                 let skip = head.len().saturating_sub(self.pre_bytes);
+                let skip_samples = skip / self.unit;
                 let head = &head[skip..];
                 let at = (head.len() / self.unit) as u64;
                 self.trigger_at = Some(at);
                 self.capture.set_trigger(Some(at));
-                return self.write(head) && self.write(&data[cut..]);
+                let more = self.write(head) && self.write(&data[cut..]);
+                self.flush_analog_triggered(skip_samples, self.written);
+                return more;
             }
         }
         self.ring.extend(&data[..n * self.unit]);
         let excess = self.ring.len().saturating_sub(self.pre_bytes);
         self.ring.drain(..excess);
+        self.push_analog_ring(n);
         true
     }
 }
@@ -257,6 +330,52 @@ impl Feeder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_signal_analog_stays_synced_on_triggered_and_fixed_captures() {
+        // 1. Fixed-duration unarmed capture: chunk exceeds sample_limit.
+        let cap = Arc::new(Capture::new(1000, 8));
+        cap.set_analog_channels(vec!["A0".into()], "V");
+        let mut f = Feeder::new(cap.clone(), 1, 50, &[], 0.1, 0);
+        let dig: Vec<u8> = (0..120u8).collect();
+        let ana: Vec<f32> = (0..120).map(|i| i as f32 * 0.1).collect();
+        f.stage_analog(0, &ana);
+        assert!(!f.push(&dig));
+        let snap = cap.snapshot();
+        assert_eq!(snap.len, 50);
+        assert_eq!(snap.analog.channel_len(0), 50);
+        assert!((snap.analog.value_at(0, 0).unwrap() - 0.0).abs() < 1e-6);
+        assert!((snap.analog.value_at(0, 49).unwrap() - 4.9).abs() < 1e-6);
+
+        // 2. Triggered capture with pre-trigger ring truncation:
+        //    80 samples streamed in chunks of 30; rising edge on D0 at sample 65,
+        //    limit = 20, pre = 0.25 (5 pre-trigger samples kept -> samples 60..80).
+        let cap2 = Arc::new(Capture::new(1000, 8));
+        cap2.set_analog_channels(vec!["A0".into()], "V");
+        let terms = [TriggerTerm { channel: 0, condition: Condition::Rising }];
+        let mut f2 = Feeder::new(cap2.clone(), 1, 20, &terms, 0.25, 0);
+        let mut dig2 = vec![0u8; 80];
+        dig2[65..].fill(1);
+        let ana2: Vec<f32> = (0..80).map(|i| i as f32).collect();
+        for chunk_start in (0..80).step_by(30) {
+            let chunk_end = (chunk_start + 30).min(80);
+            f2.stage_analog(0, &ana2[chunk_start..chunk_end]);
+            let more = f2.push(&dig2[chunk_start..chunk_end]);
+            if !more {
+                break;
+            }
+        }
+        let s2 = cap2.snapshot();
+        assert_eq!(s2.len, 20);
+        assert_eq!(s2.analog.channel_len(0), 20);
+        assert_eq!(s2.meta.trigger, Some(5));
+        // Sample 0 corresponds to original index 60; trigger sample 5 corresponds to index 65.
+        assert!((s2.analog.value_at(0, 0).unwrap() - 60.0).abs() < 1e-6);
+        assert!((s2.analog.value_at(0, 5).unwrap() - 65.0).abs() < 1e-6);
+        assert!((s2.analog.value_at(0, 19).unwrap() - 79.0).abs() < 1e-6);
+        assert_eq!(s2.get(4) & 1, 0);
+        assert_eq!(s2.get(5) & 1, 1);
+    }
 
     #[test]
     fn rising_trigger_keeps_pretrigger() {

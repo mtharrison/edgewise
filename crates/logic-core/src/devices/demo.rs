@@ -136,9 +136,36 @@ fn pattern(rate: u64) -> Vec<u8> {
     w.render(rate)
 }
 
+fn analog_pattern(rate: u64) -> [Vec<f32>; 2] {
+    let n = (LOOP_SECS * rate as f64) as usize;
+    let mut rc = Vec::with_capacity(n);
+    let mut sine = Vec::with_capacity(n);
+    let mut v = 0.0f64;
+    let period = 1e-4;
+    let tau = 0.00018;
+    let dt = 1.0 / rate as f64;
+    let alpha = dt / (tau + dt);
+    for i in 0..n {
+        let t = i as f64 * dt;
+        // A0: 3.3V RC-filtered envelope driven by a slow 250 Hz square wave + tiny ripple.
+        let target = if (t % 0.004) < 0.002 { 3.3 } else { 0.0 };
+        v += alpha * (target - v);
+        let ripple = 0.06 * (2.0 * std::f64::consts::PI * (1.0 / period) * t).sin();
+        rc.push((v + ripple) as f32);
+        // A1: smooth 500 Hz sine wave centered at 1.65V (0.15V .. 3.15V).
+        let s = 1.65 + 1.5 * (2.0 * std::f64::consts::PI * 500.0 * t).sin();
+        sine.push(s as f32);
+    }
+    [rc, sine]
+}
+
 impl Driver for Demo {
     fn channels(&self) -> usize {
         8
+    }
+
+    fn analog_channels(&self) -> Vec<String> {
+        vec!["A0 (RC)".into(), "A1 (Sine)".into()]
     }
 
     fn acquire(
@@ -146,21 +173,42 @@ impl Driver for Demo {
         rate: u64,
         sink: &mut dyn FnMut(&[u8]) -> bool,
         stop: &AtomicBool,
+        progress: &dyn Fn(&str),
+    ) -> Result<(), String> {
+        let mut noop = |_ch: usize, _s: &[f32]| {};
+        self.acquire_mixed(rate, sink, &mut noop, stop, progress)
+    }
+
+    fn acquire_mixed(
+        &mut self,
+        rate: u64,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
+        analog_sink: &mut dyn FnMut(usize, &[f32]),
+        stop: &AtomicBool,
         _progress: &dyn Fn(&str),
     ) -> Result<(), String> {
         let buf = pattern(rate);
+        let analog = analog_pattern(rate);
         let chunk = ((rate / 100) as usize).max(1); // 10 ms
         let t0 = Instant::now();
         let mut sent = 0u64;
         let mut pos = 0usize;
         let mut tmp = Vec::with_capacity(chunk);
+        let mut atmp0 = Vec::with_capacity(chunk);
+        let mut atmp1 = Vec::with_capacity(chunk);
         while !stop.load(Ordering::Relaxed) {
             tmp.clear();
+            atmp0.clear();
+            atmp1.clear();
             while tmp.len() < chunk {
                 let take = (chunk - tmp.len()).min(buf.len() - pos);
                 tmp.extend_from_slice(&buf[pos..pos + take]);
+                atmp0.extend_from_slice(&analog[0][pos..pos + take]);
+                atmp1.extend_from_slice(&analog[1][pos..pos + take]);
                 pos = (pos + take) % buf.len();
             }
+            analog_sink(0, &atmp0);
+            analog_sink(1, &atmp1);
             if !sink(&tmp) {
                 break;
             }
