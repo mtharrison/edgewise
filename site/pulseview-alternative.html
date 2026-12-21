@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edgewise vs. PulseView — Modern Open-Source Logic Analyzer Alternative</title>
+  <meta name="description" content="Migrating from PulseView to Edgewise: native Apple Silicon macOS builds, Windows without Zadig, Linux udev setup, FX2/Saleae clone compatibility, 130+ MIT-safe sigrok decoders, .sr round-tripping, and replacing PulseView + GTKWave in one tool.">
+  <link rel="canonical" href="https://mtharrison.github.io/edgewise/pulseview-alternative.html">
+  <link rel="icon" type="image/svg+xml" href="./assets/logo.svg">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Edgewise">
+  <meta property="og:title" content="Edgewise vs. PulseView — Modern Open-Source Logic Analyzer Alternative">
+  <meta property="og:description" content="Drop-in PulseView alternative with native Apple Silicon macOS installers, zero-Zadig Windows WinUSB, FX2/Saleae clone support, 130+ stacked sigrok decoders, .sr round-trip, and FST/VCD/GHW simulation.">
+  <meta property="og:url" content="https://mtharrison.github.io/edgewise/pulseview-alternative.html">
+  <meta property="og:image" content="https://mtharrison.github.io/edgewise/assets/screenshot.png">
+  <meta property="og:image:alt" content="Edgewise open-source logic analyzer interface showing decoded UART, I2C, SPI, and PWM signals">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Edgewise vs. PulseView — Modern Open-Source Logic Analyzer Alternative">
+  <meta name="twitter:description" content="Modern MIT-licensed PulseView alternative for macOS Apple Silicon, Windows without Zadig, and Linux. Reuses .sr captures and 130+ sigrok Python decoders.">
+  <meta name="twitter:image" content="https://mtharrison.github.io/edgewise/assets/screenshot.png">
+
+  <link rel="stylesheet" href="./styles.css">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('edgewise-theme');
+        if (t === 'dark' || t === 'light') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Edgewise",
+    "description": "MIT-licensed open-source logic analyzer and modern PulseView alternative built in Rust and Electron/React.",
+    "url": "https://mtharrison.github.io/edgewise/",
+    "downloadUrl": "https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1",
+    "screenshot": "https://mtharrison.github.io/edgewise/assets/screenshot.png",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Windows, Linux",
+    "softwareVersion": "1.0.0-beta.1",
+    "license": "https://opensource.org/licenses/MIT",
+    "codeRepository": "https://github.com/mtharrison/edgewise",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Does Edgewise work with $5 FX2 / Saleae clone logic analyzers?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Edgewise drives CY7C68013A FX2 boards natively over nusb using sigrok's open fx2lafw firmware bundled in the installers (with its GPL-2.0-or-later license and source tarball), uploading firmware automatically on first capture."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Do I need Zadig to use an FX2 logic analyzer on Windows?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. Edgewise ships an optional, allow-listed WinUSB driver installer helper (crates/edgewise-winusb, built on libwdi) that binds WinUSB only to known FX2 and Saleae VID:PIDs from the NSIS installer or an in-app banner."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does Edgewise have native macOS Apple Silicon builds?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Prebuilt arm64 (Apple Silicon) and x64 (Intel) .dmg installers are published on GitHub Releases with direct nusb USB support and no Rosetta, Homebrew Qt builds, or manual libsigrok compilation."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can Edgewise open and save PulseView .sr capture files?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Edgewise opens existing .sr archives natively with channel names, sample rates, and digital/analog streams. Saved .sr files store optional workspace metadata in an edgewise.json entry that PulseView and sigrok-cli safely ignore."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How does Edgewise run sigrok's 130+ Python decoders while staying MIT-licensed?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Edgewise runs sigrokdecode API v3 decoders (including stacked OUTPUT_PYTHON chains) in an out-of-process Python worker over NDJSON IPC, keeping zero GPL code linked into MIT-licensed crates/logic-core."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can Edgewise replace both PulseView and GTKWave?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Alongside live hardware capture, Edgewise opens .fst, .vcd, and .ghw RTL simulations via wellen with lazy $scope browsing, bus diamonds, 4-state X/Z overlays, and Sim-vs-Hardware Diff."
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="./assets/logo.svg" alt="Edgewise logo" width="26" height="26">
+        <span>Edgewise</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="./#features">Features</a>
+        <a href="./#comparison">Comparison</a>
+        <a href="./pulseview-alternative.html" aria-current="page">PulseView Guide</a>
+        <a href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Releases</a>
+        <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container container-narrow">
+        <div class="eyebrow">
+          <span class="eyebrow-dot" aria-hidden="true"></span>
+          <span>PulseView Alternative &amp; Migration Guide · v1.0.0-beta.1</span>
+        </div>
+        <h1>Edgewise vs. PulseView</h1>
+        <p class="hero-lead">
+          Edgewise is an MIT-licensed, open-source logic analyzer built in Rust and Electron/React. It is designed as a drop-in, modern alternative to <strong>PulseView</strong> for everyday hardware debugging — while also opening <strong>GTKWave</strong> simulation waveforms (<code>.fst</code>, <code>.vcd</code>, <code>.ghw</code>) and running headless CI checks via the standalone <code>edgewise</code> CLI.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Download v1.0.0-beta.1</a>
+          <a class="btn" href="./#comparison">Full Feature Comparison</a>
+          <a class="btn" href="./">Back to Overview</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container container-narrow prose">
+        <h2 id="platform-setup">Platform setup (macOS, Windows, Linux)</h2>
+        <p>Prebuilt desktop installers and standalone CLI archives are published on <a href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">GitHub Releases</a>.</p>
+
+        <h3>macOS (Apple Silicon &amp; Intel)</h3>
+        <ul>
+          <li>Download the native <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-arm64.dmg"><code>arm64</code> (Apple Silicon)</a> or <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-x64.dmg"><code>x64</code> (Intel)</a> <code>.dmg</code> — no Rosetta, Homebrew Qt builds, or manual <code>libsigrok</code> compilation required.</li>
+          <li>Native USB devices (FX2, Saleae Logic&nbsp;8, Sipeed SLogic) talk directly through <code>nusb</code> with no kernel extensions.</li>
+          <li>Raspberry Pi Pico (<code>sigrok-pico</code> / <code>gusmanb</code>) connects over standard macOS USB CDC serial.</li>
+        </ul>
+
+        <h3>Windows (no Zadig required)</h3>
+        <ul>
+          <li>Download the <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-win-x64.exe"><code>.exe</code> NSIS installer</a>.</li>
+          <li>Edgewise includes an optional, allow-listed WinUSB driver installer helper (<code>crates/edgewise-winusb</code>, built on <code>libwdi</code>) that binds WinUSB only to known FX2 and Saleae VID:PIDs.</li>
+          <li>Run it during installation or from the in-app banner when a board needs WinUSB — no manual Zadig download or guessing which USB interface to replace.</li>
+          <li>Edgewise's native FX2 driver enables WinUSB <code>RAW_IO</code> on bulk IN endpoints with a dedicated reader thread for drop-free captures.</li>
+        </ul>
+
+        <h3>Linux (<code>AppImage</code> &amp; <code>.deb</code>)</h3>
+        <ul>
+          <li>Download the <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-x86_64.AppImage"><code>.AppImage</code></a> or <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-amd64.deb"><code>.deb</code></a> package.</li>
+          <li>If your user account cannot open raw USB devices, add a standard <code>udev</code> rule granting <code>MODE="0666"</code> (or <code>GROUP="plugdev"</code>) for your board's VID:PID (for example <code>0925:3881</code> or <code>1d50:608c</code> for common FX2 boards) and reload rules:</li>
+        </ul>
+        <pre><code>sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
+
+        <h2 id="hardware-compatibility">Hardware compatibility: FX2, Saleae clones &amp; sigrok devices</h2>
+        <p>Edgewise supports the hardware most PulseView users already have on their bench:</p>
+        <ul>
+          <li><strong>$5 FX2 / "Saleae clone" boards (<code>CY7C68013A</code>, 8ch @ 24&nbsp;MHz)</strong>: Driven natively via <code>nusb</code> using sigrok's open <code>fx2lafw</code> firmware. The installers bundle <code>fx2lafw</code> (with its GPL-2.0-or-later license and source tarball), so bare boards upload firmware automatically on first capture. Edgewise checks its own firmware folder (<code>File → Open Firmware Folder</code>), then the bundled copy, then existing PulseView / <code>sigrok-firmware</code> locations.</li>
+          <li><strong>Genuine Saleae Logic&nbsp;8 (2nd gen, <code>21a9:1004</code>)</strong>: Driven natively up to 25&nbsp;MS/s on all 8 digital channels. Edgewise does not ship Saleae's firmware or FPGA bitstreams; on first capture it asks permission before copying them from your local Saleae Logic&nbsp;2 installation. Close Saleae Logic&nbsp;2 while capturing.</li>
+          <li><strong>Raspberry Pi Pico</strong>: Native USB CDC serial support for both <code>sigrok-pico</code> and <code>gusmanb/logicanalyzer</code> V6.0+ firmware.</li>
+          <li><strong>Sipeed SLogic</strong>: Native USB driver for <strong>SLogic Combo&nbsp;8</strong> (up to 160&nbsp;MS/s) and <strong>SLogic16U3</strong> (up to 800&nbsp;MS/s over USB&nbsp;3.0), including configurable <code>0.0–6.0&nbsp;V</code> voltage threshold control in both the UI and CLI.</li>
+          <li><strong>DSLogic, Kingst, OLS &amp; other <code>sigrok-cli</code> analyzers</strong>: Install <a href="https://sigrok.org/wiki/Downloads"><code>sigrok-cli</code></a> and Edgewise automatically discovers and captures from sigrok-supported hardware. FX2 boards appear both natively and via <code>sigrok-cli</code> so you can compare both paths.</li>
+        </ul>
+
+        <h2 id="sigrok-decoders">Reusing sigrok's 130+ Python decoders (without GPL contamination)</h2>
+        <p>Edgewise gives you three decoder tiers:</p>
+        <ol>
+          <li><strong>9 native Rust decoders</strong> (UART, I²C, SPI, CAN&nbsp;2.0A/B, 1-Wire, I²S, Parallel, WS2812, PWM) — instant search, live RGB swatches, CRC-15 checks, and one-click auto-detect (<code>⌘⇧A</code>).</li>
+          <li><strong>130+ sigrok Python decoders (including stacked decoders)</strong> — executed via an out-of-process Python <code>sigrokdecode</code> API&nbsp;v3 host (<code>resources/sigrok-host</code>) communicating over NDJSON IPC with 64-channel transitions and preemptive cancellation. Both native Rust decoders (<code>i2c</code>, <code>spi</code>, <code>uart</code>, <code>onewire_link</code>, <code>can</code>) and Python decoders support <code>OUTPUT_PYTHON</code> stacked frame chaining.</li>
+          <li><strong>Custom JavaScript decoders &amp; scripts</strong> — live-reloading raw or stacked decoders executed in an isolated <code>node:vm</code> realm (see <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md"><code>examples/scripts/README.md</code></a>).</li>
+        </ol>
+        <div class="callout">
+          <p><strong>MIT-safe boundary:</strong> Because the Python <code>sigrokdecode</code> worker runs in a separate process over NDJSON IPC, zero GPL code is linked into Edgewise's MIT-licensed <code>crates/logic-core</code>.</p>
+        </div>
+
+        <h2 id="sr-sessions">Opening and saving <code>.sr</code> sessions</h2>
+        <p>Edgewise reads and writes standard sigrok <code>.sr</code> archives natively (<code>⌘O</code> / <code>⌘S</code>):</p>
+        <ul>
+          <li><strong>Opening PulseView captures</strong>: Load any <code>.sr</code> file directly. Channel names, sample rate, and digital/analog sample streams import immediately.</li>
+          <li><strong>Saving backward-compatible sessions</strong>: When you save a <code>.sr</code> file in Edgewise, workspace state (markers, bookmarks, channel colors, ordering, decoder configs) is stored in an optional <code>edgewise.json</code> entry inside the <code>.sr</code> zip archive (scrubbed of local file paths and secrets). PulseView and <code>sigrok-cli</code> ignore unknown archive entries and open the capture cleanly.</li>
+        </ul>
+
+        <h2 id="pulseview-and-gtkwave">Replacing PulseView + GTKWave in one workflow</h2>
+        <p>Many embedded and FPGA teams bounce between PulseView (for bench captures) and GTKWave (for Verilator, Icarus Verilog, GHDL, or cocotb simulations). Edgewise handles both in one interface:</p>
+        <ul>
+          <li><strong>Native RTL waveform loading</strong>: Open <code>.fst</code>, <code>.vcd</code>, and <code>.ghw</code> files directly via <code>wellen</code>, browse <code>$scope</code> hierarchies lazily in the searchable <strong>Signal Picker</strong>, and inspect multi-bit vectors as beveled <strong>bus diamonds</strong> with <strong>4-state <code>X</code> / <code>Z</code></strong> overlays.</li>
+          <li><strong>Sim-vs-Hardware Diff</strong>: Pin a <code>.fst</code>, <code>.vcd</code>, or <code>.ghw</code> simulation trace as a <strong>Golden Reference</strong> in the <strong>Diff</strong> tab, then compare a live hardware capture against it with translucent <strong>Ghost Overlays</strong>, edge-skew tolerances, and a <strong>Myers Protocol Diff</strong> that flags regressions like <code>ACK → NACK</code>.</li>
+          <li><strong>Timing Contracts &amp; CI gating</strong>: Define setup, hold, handshake, and pulse-width bounds in <code>.edgewise/contracts.json</code>, verify them interactively on the waveform, and enforce the same contracts and diffs in GitHub Actions with the standalone <a href="https://github.com/mtharrison/edgewise/blob/main/docs/cli.md"><code>edgewise</code> CLI</a>.</li>
+        </ul>
+
+        <h2 id="faq">Frequently asked questions</h2>
+        <div class="faq-list">
+          <div class="faq-item">
+            <h3>Does Edgewise work with $5 FX2 / Saleae clone logic analyzers?</h3>
+            <p>Yes. CY7C68013A FX2 boards are driven natively via <code>nusb</code> using bundled <code>fx2lafw</code> firmware, uploaded automatically on first capture.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Do I need Zadig on Windows?</h3>
+            <p>No. Edgewise includes an optional, allow-listed <code>libwdi</code> WinUSB helper that binds WinUSB only to known FX2 and Saleae VID:PIDs from the installer or an in-app banner.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Are native macOS Apple Silicon builds available?</h3>
+            <p>Yes. Both <code>arm64</code> (Apple Silicon) and <code>x64</code> (Intel) <code>.dmg</code> installers are published on GitHub Releases with direct <code>nusb</code> USB support.</p>
+          </div>
+          <div class="faq-item">
+            <h3>Can PulseView still open <code>.sr</code> files saved by Edgewise?</h3>
+            <p>Yes. Edgewise writes standard sigrok <code>.sr</code> archives and stores optional workspace state in an <code>edgewise.json</code> entry that PulseView and <code>sigrok-cli</code> safely ignore.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-row">
+        <div>Edgewise <code>v1.0.0-beta.1</code> · MIT License</div>
+        <div class="footer-links">
+          <a href="./">Overview</a>
+          <a href="https://github.com/mtharrison/edgewise/releases">Releases</a>
+          <a href="https://github.com/mtharrison/edgewise/blob/main/docs/cli.md">CLI Docs</a>
+          <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md">Scripts Docs</a>
+          <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+        </div>
+      </div>
+      <p class="footer-note">
+        Edgewise is an independent open-source project. It is not affiliated with, sponsored by, or endorsed by Saleae, Inc. "Saleae" and "Logic" are trademarks of Saleae, Inc., used here only to identify compatible hardware and software.
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('theme-toggle');
+      if (!btn) return;
+      function effectiveTheme() {
+        var attr = document.documentElement.getAttribute('data-theme');
+        if (attr === 'dark' || attr === 'light') return attr;
+        return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      }
+      function syncLabel() {
+        var current = effectiveTheme();
+        btn.textContent = current === 'dark' ? 'Light theme' : 'Dark theme';
+        btn.setAttribute('aria-pressed', current === 'light' ? 'true' : 'false');
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var next = effectiveTheme() === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('edgewise-theme', next); } catch (e) {}
+        syncLabel();
+      });
+    })();
+  </script>
+</body>
+</html>
