@@ -5,11 +5,12 @@
 <h1 align="center">Edgewise</h1>
 
 <p align="center">
-  A modern mixed-signal logic analyzer and waveform debugger. Electron + React UI, pure-Rust core, standalone CI CLI.<br>
-  <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Decoders</a> · <a href="#simulation--sim-vs-hardware-diff">Simulation</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
+  <strong>A modern, open-source logic analyzer and PulseView alternative.</strong><br>
+  Rust core + Electron/React UI · Native FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware · 64ch + analog · 130+ sigrok stacked decoders · FST/VCD/GHW simulation · Standalone CLI.<br>
+  <a href="#edgewise-vs-pulseview-saleae-logic-2--gtkwave">Comparison</a> · <a href="#switching-from-pulseview">Switching from PulseView</a> · <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Decoders</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
 </p>
 
-![Edgewise v1.0.0-beta.1 showing a mixed-signal Demo capture with Auto-Detect decoded UART, I²C, SPI and PWM, synchronized analog voltage tracks, and Overview markers](docs/screenshot.png)
+![Edgewise open-source logic analyzer and PulseView alternative showing a mixed-signal capture with auto-detected UART, I²C, SPI, and PWM decoders, synchronized analog voltage tracks, and overview markers](docs/screenshot.png)
 
 ## Why
 
@@ -18,6 +19,29 @@ Saleae's Logic 2 sets the bar for logic analyzer software: fast, polished, a ple
 PulseView is the open alternative, and the sigrok project behind it is a huge achievement. It supports a vast range of hardware, and Edgewise builds on its work, including the open `fx2lafw` firmware and out-of-process Python decoders. But the interface shows its age, and it can struggle with large captures.
 
 Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scales to **64 digital channels + mixed-signal analog tracks**, speaks natively to **$5 FX2 boards, genuine Saleae Logic 8, Raspberry Pi Pico (`sigrok-pico` / `gusmanb`), Sipeed SLogic (up to 800 MS/s), and `sigrok-cli` analyzers**, opens **RTL simulations (`.fst`, `.vcd`, `.ghw`)**, and ships a **standalone Rust CLI** for CI gating and Hardware-in-the-Loop (HIL) bench testing.
+
+## Edgewise vs. PulseView, Saleae Logic 2 & GTKWave
+
+| Capability | Edgewise | PulseView | Saleae Logic 2 | GTKWave |
+|---|---|---|---|---|
+| **Hardware support** | Native FX2 (`fx2lafw`), Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic + `sigrok-cli` (DSLogic, Kingst, OLS, etc.) | Broad `libsigrok` hardware support | Saleae hardware only | Offline simulation files only |
+| **Protocol decoders** | 9 native Rust + 130+ sigrok Python stacked decoders (out-of-process) + live-reload custom JS | 130+ sigrok Python decoders (stacked) | Built-in C++ + Python High-Level Analyzers | External transaction filters |
+| **Windows / macOS / Linux setup** | Prebuilt installers (Apple Silicon + Intel macOS, Windows, Linux); bundled `fx2lafw` + automated `libwdi` WinUSB (no Zadig) | Manual Zadig driver setup on Windows; older macOS builds | Polished installers with bundled drivers | Package managers / manual macOS builds |
+| **Large-capture performance** | 60 fps Rust 32-ary mipmap summary trees + smooth camera glide | Qt software canvas; can slow down on deep captures | Fast GPU-accelerated canvas | Fast native C/GTK for large RTL dumps |
+| **Channels** | Up to 64 digital channels + synchronized analog tracks | Digital + analog via `libsigrok` | Digital + analog on Saleae devices | Arbitrary RTL signals & multi-bit buses |
+| **Simulation & files** | `.sr` (PulseView/sigrok), `.fst`, `.vcd`, `.ghw` (4-state `X`/`Z`, bus diamonds, `$scope` picker) | `.sr`, `.vcd`, CSV/raw | `.sal`, CSV/VCD export | `.fst`, `.vcd`, `.ghw`, `.lxt2` |
+| **Engineering verification** | Capture Diff (incl. Sim-vs-Hardware), Timing Contracts, Pipeline Tracer, standalone Rust CLI for CI/HIL | Manual inspection + separate `sigrok-cli` | Python gRPC automation API | Visual inspection / Tcl scripts |
+| **Themes** | Dark, Light & System (WCAG-AA canvas) | OS / Qt theme | Dark / Light | Configurable classic palette |
+| **License** | MIT | GPL-3.0+ | Proprietary | GPL-2.0+ |
+
+## Switching from PulseView
+
+- **Open `.sr` captures directly**: Press `⌘O` / `Ctrl+O` to load existing PulseView and `sigrok-cli` session files natively with full channel names and sample rates.
+- **Reuse sigrok's 130+ Python decoders**: Run existing `sigrokdecode` API v3 decoders — including stacked protocol chains — out-of-process alongside Edgewise's 9 native Rust decoders.
+- **Plug in your existing hardware with zero Zadig**: Bare `$5` FX2 boards work out of the box with bundled `fx2lafw` firmware and an automated, allow-listed Windows WinUSB installer (`libwdi`); Raspberry Pi Pico, Sipeed SLogic, Saleae Logic 8, and `sigrok-cli` analyzers (DSLogic, Kingst, OLS) are supported too.
+- **Save backward-compatible `.sr` sessions**: Edgewise embeds its workspace state (markers, colors, decoders, layout) in an optional `edgewise.json` entry inside the `.sr` archive, so files still open cleanly in PulseView and `sigrok-cli`.
+
+See the [PulseView Alternative & Migration Guide](docs/pulseview-alternative.md) for platform setup (macOS Apple Silicon, Windows without Zadig, Linux), FX2/Saleae clone notes, and replacing PulseView + GTKWave in one workflow.
 
 ## The basics
 
