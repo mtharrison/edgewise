@@ -6,7 +6,7 @@ use logic_core::decoders::{Annotation, DecoderConfig};
 use logic_core::diff::{CaptureDiffReport, DiffAnchor, ReferenceSummary};
 use logic_core::engine;
 use logic_core::pipeline::{PipelineSpec, PipelineTraceReport};
-use logic_core::session::EdgewiseSession;
+use logic_core::session::{EdgewiseSession, SegmentRuleMode};
 use logic_core::sim::{BusFormat, SimInspectResult};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -485,6 +485,31 @@ impl Engine {
     #[napi]
     pub fn annotation_index(&self, id: u32, row: u32, sample: f64) -> u32 {
         self.inner.annotation_index(id, row as usize, sample.max(0.0) as u64) as u32
+    }
+
+    #[napi]
+    pub fn segment_page(
+        &self,
+        id: u32,
+        rule: Option<Value>,
+        offset: u32,
+        limit: u32,
+        query: String,
+    ) -> Result<Value> {
+        let parsed: SegmentRuleMode = match rule {
+            Some(v) if !v.is_null() => from_json(v)?,
+            _ => SegmentRuleMode::Auto,
+        };
+        to_json(self.inner.segment_page(id, &parsed, offset as usize, limit as usize, &query))
+    }
+
+    #[napi]
+    pub fn segment_detail(&self, id: u32, rule: Option<Value>, index: u32) -> Result<Value> {
+        let parsed: SegmentRuleMode = match rule {
+            Some(v) if !v.is_null() => from_json(v)?,
+            _ => SegmentRuleMode::Auto,
+        };
+        to_json(self.inner.segment_detail(id, &parsed, index as usize))
     }
 
     #[napi]

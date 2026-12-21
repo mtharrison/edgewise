@@ -2,6 +2,7 @@ import { bridge, engine } from './api'
 import { fmtTime } from './format'
 import { layoutRows, rowTrackKey } from './layout'
 import { colorForBadge, getPrimaryMarkerSample, nextMarkerBadge, resolveMarkerRange } from './markers'
+import { getDecoderSegmentRule } from './packets'
 import {
   buildSessionFromState,
   filterTimingContracts,
@@ -1055,7 +1056,10 @@ export function removeDecoder(id: number) {
   const decoders = get().decoders.filter((d) => d.id !== id)
   const segmentRules = get().segmentRules.filter((r) => r.decoderId !== id)
   const curTable = get().table
-  const table = curTable.decoder === id ? { ...curTable, decoder: decoders[0]?.id ?? null, row: 0, focus: null } : curTable
+  const table =
+    curTable.decoder === id
+      ? { ...curTable, decoder: decoders[0]?.id ?? null, row: 0, focus: null, segmentIndex: 1, segmentTotal: 0 }
+      : curTable
   const curPipe = get().pipeline
   const spec = activePipelineSpec(get())
   const refsDeleted =
@@ -1075,11 +1079,67 @@ export function removeDecoder(id: number) {
 
 export function setSegmentRule(decoderId: number, rule: SegmentRuleMode) {
   const rest = get().segmentRules.filter((r) => r.decoderId !== decoderId)
-  set({ segmentRules: [...rest, { decoderId, rule }] })
+  const curTable = get().table
+  const activeDecId = curTable.decoder ?? get().decoders[0]?.id ?? null
+  set({
+    segmentRules: [...rest, { decoderId, rule }],
+    ...(activeDecId === decoderId ? { table: { ...curTable, segmentIndex: 1 } } : {})
+  })
 }
 
 export function clearSegmentRule(decoderId: number) {
-  set({ segmentRules: get().segmentRules.filter((r) => r.decoderId !== decoderId) })
+  const curTable = get().table
+  const activeDecId = curTable.decoder ?? get().decoders[0]?.id ?? null
+  set({
+    segmentRules: get().segmentRules.filter((r) => r.decoderId !== decoderId),
+    ...(activeDecId === decoderId ? { table: { ...curTable, segmentIndex: 1 } } : {})
+  })
+}
+
+/** Select a 1-based segment for the active decoder and glide the waveform to its span. */
+export async function jumpToSegment(index: number, opts?: { switchMode?: boolean }): Promise<boolean> {
+  const { decoders, table, segmentRules } = get()
+  const dec = decoders.find((d) => d.id === table.decoder) ?? decoders[0]
+  if (!dec) return false
+  const rule = getDecoderSegmentRule(segmentRules, dec.id)
+  const page = await engine.segmentPage(dec.id, rule, 0, 0, '')
+  if (page.totalAll === 0) {
+    set({
+      table: {
+        ...get().table,
+        decoder: dec.id,
+        ...(opts?.switchMode ? { mode: 'packets' as const } : {}),
+        segmentIndex: 1,
+        segmentTotal: 0
+      }
+    })
+    return false
+  }
+  const target = Math.max(1, Math.min(page.totalAll, Math.round(index)))
+  const detail = await engine.segmentDetail(dec.id, rule, target)
+  set({
+    table: {
+      ...get().table,
+      decoder: dec.id,
+      ...(opts?.switchMode ? { mode: 'packets' as const } : {}),
+      segmentIndex: target,
+      segmentTotal: page.totalAll
+    }
+  })
+  if (detail) {
+    frameSpan(detail.segment.start, detail.segment.end)
+    return true
+  }
+  return false
+}
+
+/** Step to the previous (-1) or next (+1) decoded segment and glide the waveform to it. */
+export async function stepSegment(delta: -1 | 1): Promise<boolean> {
+  const { decoders, table } = get()
+  const dec = decoders.find((d) => d.id === table.decoder) ?? decoders[0]
+  if (!dec) return false
+  const next = table.mode === 'packets' ? table.segmentIndex + delta : 1
+  return jumpToSegment(next, { switchMode: true })
 }
 
 export function toggleDecoderVisible(id: number) {

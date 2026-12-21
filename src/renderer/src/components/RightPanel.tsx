@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FolderOpen,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
@@ -54,6 +55,7 @@ import {
 } from '../actions'
 import { ContractsPanel } from './ContractsPanel'
 import { DiffPanel } from './DiffPanel'
+import { PacketInspector } from './PacketInspector'
 import { PipelinePanel } from './PipelinePanel'
 import { fmtCount, fmtFreq, fmtTime } from '../format'
 import { computeConsecutiveDeltas, computePairDelta, resolveMarkerRange, sortMarkersBySample } from '../markers'
@@ -1296,9 +1298,11 @@ function DataTable() {
   const count = Math.ceil(range.height / ROW_H) + 20
 
   useEffect(() => {
-    if (!dec) {
-      setPage({ total: 0, totalAll: 0, offset: 0, items: [] })
-      setTermLines([])
+    if (!dec || table.mode === 'packets') {
+      if (!dec) {
+        setPage({ total: 0, totalAll: 0, offset: 0, items: [] })
+        setTermLines([])
+      }
       return
     }
     let live = true
@@ -1358,8 +1362,13 @@ function DataTable() {
           <div className="tabs">
             {decoders.length > 1 && (
               <select
+                data-testid="decoded-data-decoder"
                 value={dec.id}
-                onChange={(e) => set({ table: { ...table, decoder: Number(e.target.value), row: 0, focus: null } })}
+                onChange={(e) =>
+                  set({
+                    table: { ...table, decoder: Number(e.target.value), row: 0, focus: null, segmentIndex: 1 }
+                  })
+                }
               >
                 {decoders.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -1368,24 +1377,35 @@ function DataTable() {
                 ))}
               </select>
             )}
-            {dec.rows.map((r, i) => (
-              <button
-                key={r}
-                className={`tab ${i === table.row ? 'on' : ''}`}
-                onClick={() => set({ table: { ...table, decoder: dec.id, row: i, focus: null } })}
-              >
-                {r}
-              </button>
-            ))}
+            {table.mode !== 'packets' &&
+              dec.rows.map((r, i) => (
+                <button
+                  key={r}
+                  className={`tab ${i === table.row ? 'on' : ''}`}
+                  onClick={() => set({ table: { ...table, decoder: dec.id, row: i, focus: null } })}
+                >
+                  {r}
+                </button>
+              ))}
             <button
               className={`icon-btn ${table.mode === 'table' ? 'active' : ''}`}
+              data-testid="mode-table"
               title="Table view"
               onClick={() => set({ table: { ...table, mode: 'table' } })}
             >
               <Table2 size={13} />
             </button>
             <button
+              className={`icon-btn ${table.mode === 'packets' ? 'active' : ''}`}
+              data-testid="mode-packets"
+              title="Packets / Segments view"
+              onClick={() => set({ table: { ...table, decoder: dec.id, mode: 'packets' } })}
+            >
+              <Layers size={13} />
+            </button>
+            <button
               className={`icon-btn ${table.mode === 'terminal' ? 'active' : ''}`}
+              data-testid="mode-terminal"
               title="Console / Terminal view"
               onClick={() => set({ table: { ...table, mode: 'terminal' } })}
             >
@@ -1403,7 +1423,9 @@ function DataTable() {
       }
     >
       {!dec ? (
-        <div className="hint">Decoded frames and serial terminal output appear here.</div>
+        <div className="hint">Decoded frames, packet segments and serial terminal output appear here.</div>
+      ) : table.mode === 'packets' ? (
+        <PacketInspector dec={dec} />
       ) : table.mode === 'terminal' ? (
         <>
           <div className="term-bar">
