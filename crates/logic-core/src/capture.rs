@@ -790,8 +790,8 @@ mod tests {
             c.adopt(chunks, origin);
             let s = c.snapshot();
             assert_eq!(s.len as usize, data.len() - origin, "origin {origin}");
-            assert_eq!(s.samples(0, 5), data[origin..origin + 5].iter().map(|&v| v as u16).collect::<Vec<_>>());
-            assert_eq!(s.get(s.len - 1), *data.last().unwrap() as u16);
+            assert_eq!(s.samples(0, 5), data[origin..origin + 5].iter().map(|&v| v as u64).collect::<Vec<_>>());
+            assert_eq!(s.get(s.len - 1), *data.last().unwrap() as u64);
             let raw: Vec<u8> = s.raw_chunks().flatten().copied().collect();
             assert_eq!(raw, data[origin..], "origin {origin}");
             // Appending carries on from the adopted tail chunk.
@@ -799,7 +799,7 @@ mod tests {
             let s = c.snapshot();
             assert_eq!(s.len as usize, data.len() - origin + 2);
             assert_eq!(s.get(s.len - 1), 9);
-            assert_eq!(s.summary(s.len - 3, s.len).unwrap().first, *data.last().unwrap() as u16);
+            assert_eq!(s.summary(s.len - 3, s.len).unwrap().first, *data.last().unwrap() as u64);
         }
         // Everything before the origin: the capture ends up empty.
         let mut chunks = Vec::new();

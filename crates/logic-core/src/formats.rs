@@ -874,6 +874,6 @@ mod tests {
         let (back, _) = load_sr(&dir).unwrap();
         let s = back.snapshot();
         assert_eq!(s.len as usize, data.len() - origin);
-        assert_eq!(s.samples(0, s.len), data[origin..].iter().map(|&v| v as u16).collect::<Vec<_>>());
+        assert_eq!(s.samples(0, s.len), data[origin..].iter().map(|&v| v as u64).collect::<Vec<_>>());
     }
 }
