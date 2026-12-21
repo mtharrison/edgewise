@@ -50,6 +50,47 @@ interface Bridge {
   sigrokRemoveDecoder?: (id: number) => Promise<void>
   sigrokDecode?: (id: number) => Promise<{ ok: boolean; cancelled?: boolean; annotationCount: number; error?: string }>
   sigrokCancel?: (id: number) => Promise<void>
+  pluginsChooseDecoderFile?: () => Promise<{ path: string; source: string } | null>
+  pluginsReadFile?: (filePath: string) => Promise<string>
+  pluginsRunDecoder?: (req: {
+    source: string
+    filename?: string
+    decoderId?: number | null
+    channels?: number[]
+    parentDecoderId?: number | null
+    parentRow?: number
+    options?: Record<string, string | number | boolean>
+    timeoutMs?: number
+  }) => Promise<{
+    ok: boolean
+    decoderId: number | null
+    meta: { apiVersion: number; id: string; name: string; description?: string; rows: string[]; input: 'raw' | 'stacked' } | null
+    annotationCount: number
+    durationMs: number
+    logs: string[]
+    error: { message: string; line: number | null; column: number | null; stack?: string } | null
+  }>
+  pluginsRunScript?: (req: {
+    source: string
+    filename?: string
+    decoders?: Array<{ id: number; name: string; rows: string[] }>
+    timeoutMs?: number
+  }) => Promise<{
+    ok: boolean
+    durationMs: number
+    logs: string[]
+    exports: Array<{ filename: string; encoding: 'utf8' | 'base64'; content: string; bytes: number }>
+    vcdCapture: string | null
+    returnValue: string | null
+    error: { message: string; line: number | null; column: number | null; stack?: string } | null
+  }>
+  pluginsSaveExport?: (artifact: {
+    filename: string
+    encoding: 'utf8' | 'base64'
+    content: string
+    bytes: number
+  }) => Promise<string | null>
+  pluginsLoadSynthesizedVcd?: (vcdText: string) => Promise<LoadedCapture>
   confirmClear: () => Promise<boolean>
   onMenu: (cb: (cmd: string) => void) => () => void
   platform: string

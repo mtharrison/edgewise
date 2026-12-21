@@ -18,6 +18,13 @@ const bridge = {
   sigrokDecode: (id: number): Promise<{ ok: boolean; cancelled?: boolean; annotationCount: number; error?: string }> =>
     ipcRenderer.invoke('sigrok:decode', id),
   sigrokCancel: (id: number): Promise<void> => ipcRenderer.invoke('sigrok:cancel', id),
+  pluginsChooseDecoderFile: (): Promise<{ path: string; source: string } | null> =>
+    ipcRenderer.invoke('plugins:chooseDecoderFile'),
+  pluginsReadFile: (filePath: string): Promise<string> => ipcRenderer.invoke('plugins:readFile', filePath),
+  pluginsRunDecoder: (req: unknown) => ipcRenderer.invoke('plugins:runDecoder', req),
+  pluginsRunScript: (req: unknown) => ipcRenderer.invoke('plugins:runScript', req),
+  pluginsSaveExport: (artifact: unknown): Promise<string | null> => ipcRenderer.invoke('plugins:saveExport', artifact),
+  pluginsLoadSynthesizedVcd: (vcdText: string) => ipcRenderer.invoke('plugins:loadSynthesizedVcd', vcdText),
   confirmClear: (): Promise<boolean> => ipcRenderer.invoke('clear:confirm'),
   onMenu: (cb: (cmd: string) => void) => {
     const h = (_: unknown, cmd: string) => cb(cmd)
