@@ -2,6 +2,7 @@
 
 pub mod demo;
 pub mod fx2lafw;
+pub mod pico;
 pub mod saleae;
 pub mod sigrok;
 pub mod slogic;
@@ -141,11 +142,12 @@ pub(crate) fn missing_winusb_message(name: &str) -> String {
     )
 }
 
-/// Native USB boards (FX2, Saleae, Sipeed SLogic), then devices from the last sigrok scan, then Demo.
+/// Native USB/serial boards (FX2, Saleae, Sipeed SLogic, Pico), then devices from the last sigrok scan, then Demo.
 pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceInfo> {
     let mut v = fx2lafw::scan(fw_dirs);
     v.extend(saleae::scan(fw_dirs));
     v.extend(slogic::scan());
+    v.extend(pico::scan());
     v.extend(sigrok.iter().map(|d| d.info.clone()));
     v.push(demo::info());
     v
@@ -163,6 +165,9 @@ pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> R
     }
     if id.starts_with("slogic:") {
         return Ok(Box::new(slogic::SLogic::new(id)?));
+    }
+    if id.starts_with("pico:") {
+        return pico::open(id);
     }
     if id.starts_with("sigrok:") {
         let dev = sigrok.iter().find(|d| d.info.id == id).ok_or_else(|| format!("Device {id} not found; rescan devices"))?;
