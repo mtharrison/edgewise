@@ -88,16 +88,16 @@
             Built on a 60&nbsp;fps Rust core with an Electron/React interface. Drive $5 FX2 boards, genuine Saleae Logic&nbsp;8, Raspberry Pi Pico, Sipeed SLogic (up to 800&nbsp;MS/s), and <code>sigrok-cli</code> hardware — or open <code>.fst</code>, <code>.vcd</code>, and <code>.ghw</code> RTL simulations and gate CI with the standalone <code>edgewise</code> CLI.
           </p>
           <div class="actions">
-            <a class="btn btn-primary" href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Download v1.0.0-beta.1</a>
+            <a class="btn btn-primary" data-os-download href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Download v1.0.0-beta.1</a>
             <a class="btn" href="https://github.com/mtharrison/edgewise">View on GitHub</a>
             <a class="btn" href="./pulseview-alternative.html">Switching from PulseView</a>
           </div>
           <div class="downloads-strip" aria-label="Direct v1.0.0-beta.1 downloads">
-            <span>Direct:</span>
-            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-arm64.dmg">macOS Apple Silicon (.dmg)</a>
-            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-x64.dmg">macOS Intel (.dmg)</a>
-            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-win-x64.exe">Windows (.exe)</a>
-            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-x86_64.AppImage">Linux (.AppImage)</a>
+            <span data-downloads-label>Direct:</span>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-arm64.dmg" data-os-key="mac-arm64">macOS Apple Silicon (.dmg)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-x64.dmg" data-os-key="mac-x64">macOS Intel (.dmg)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-win-x64.exe" data-os-key="win-x64">Windows (.exe)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-x86_64.AppImage" data-os-key="linux-appimage">Linux (.AppImage)</a>
             <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-amd64.deb">Linux (.deb)</a>
             <a href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Standalone CLI</a>
           </div>
@@ -320,5 +320,6 @@
       });
     })();
   </script>
+  <script src="./download.js" defer></script>
 </body>
 </html>

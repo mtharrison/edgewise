@@ -716,3 +716,5 @@ thead th.col-edgewise {
     white-space: normal;
   }
 }
+
+.downloads-strip a.is-current-os { font-weight: 600; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
