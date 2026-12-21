@@ -1,5 +1,37 @@
 # Changelog
 
+## v1.0.0-beta.1 — Past Alpha (Beta) Release
+
+Major beta release completing all 20 Past Alpha milestone issues (#115–#134):
+
+### Hardware Reliability & Native Drivers
+- **FX2 High-Speed Capture Reliability (#115)**: Upgraded `nusb` to 0.2.9 for WinUSB `RAW_IO` on Windows bulk IN endpoints, decoupled USB polling onto a dedicated `fx2-usb-reader` thread with recycled-buffer resubmission over a bounded `sync_channel(64)`, and tuned 512-byte-aligned transfer sizing.
+- **Automated Windows WinUSB Setup (#116)**: Added standalone `crates/edgewise-winusb` (`libwdi`) helper strictly allow-listed to Edgewise's 9 supported FX2 + Saleae VID:PIDs, opt-in NSIS installer checkbox, UAC elevation flow, and in-app prompt banner with automatic rescan.
+- **Native Raspberry Pi Pico Drivers (#117)**: Added USB CDC serial drivers for `sigrok-pico` and `gusmanb/logicanalyzer` V6.0+ via MPL-2.0 `serialport` v4 with probe caching, `ActivePortGuard`, RLE/binary unpacking, and clean disconnect handling.
+- **Native Sipeed SLogic Support (#118)**: Added native `nusb` driver for SLogic Combo 8 (up to 160 MHz) and SLogic16U3 (up to 800 MHz USB 3.0 / capped USB 2.0) with configurable 0.0–6.0 V threshold DAC across engine, CLI, and UI.
+
+### UI Shell, Ergonomics & Packet Inspection
+- **Restrained Chrome & Light/Dark/System Themes (#119)**: Refined matte UI chrome, deduplicated StatusBar with subtle `Done` checkmark, and added tokenized Dark, Light, and System appearance themes with WCAG-AA canvas adaptation.
+- **Decoded Legibility & Auto-Scaled Ruler (#120)**: Rendered unquoted ASCII decoded values (`H`, `i`, `SP`), enlarged `12.5px` monospace pill typography, and auto-scaled engineering ruler ticks (`ms` / `s`).
+- **Overview Strip Indicators (#121)**: Displayed color-coded Trigger (`T`), measurement markers (`A`/`B`), and Bookmark diamonds on the overview strip with centered hover tooltips and resize sync.
+- **Unified Multi-Marker System (#122)**: Unified Markers & Bookmarks into a single scalable 6-tab Inspector view supporting 2+ markers, inline rename, custom Scope pair selection (`B → D`), and consecutive pairwise deltas.
+- **Decoder Row Ordering & Placement (#123)**: Added `Above signals` / `Below signals` placement, `Bottom-up` channel order, free gutter drag-reordering, and reload persistence.
+- **Box/Marquee Zoom & Keyboard Paging (#124)**: Added `Shift`/right-drag cyan marquee zoom with live `Δt` / frequency HUD, `PageUp`/`PageDown` and `Shift+Arrow` paging, `T` trigger glide, and Command Palette entries.
+- **Configurable Burst Segmentation & Packet Inspector (#125)**: Added deterministic Rust packet segmentation (`Auto`, `Idle gap`, and `Delimiter` modes), `Segment N of M` navigation (`{` / `}`), and synchronized Wireshark-style Hex+ASCII / decoded fields inspector.
+
+### Session Persistence, Decoders & Scripting
+- **MIT-Safe Sigrok Python Decoder Host (#126)**: Added out-of-process Python `sigrokdecode` API v3 worker over NDJSON IPC with 64-channel `<QQ`/`BigInt` transitions, preemptive cancellation, and isolated optional GPL decoder aggregation (zero GPL code linked into MIT `crates/logic-core`).
+- **Stacked Protocol Decoders (#127)**: Added `OUTPUT_PYTHON`-compatible frame chaining across native Rust (`i2c`, `spi`, `uart`, `onewire_link`, `can`) and isolated Python decoders with topological cascade ordering and indented gutter grouping.
+- **Backward-Compatible `.sr` Session State (#128)**: Embedded optional versioned `edgewise.json` workspace state inside standard sigrok v2 `.sr` archives with secret/path scrubbing and plain PulseView/`sigrok-cli` compatibility.
+- **Custom Decoder & Scripts API v1 (#129)**: Added live-reload custom protocol decoders and user-triggered scripts executed inside an isolated blank `node:vm` realm with JSON-only boundary crossing.
+
+### Capture Scale, Simulation, Analog & CI/HIL
+- **32 & 64 Digital Channel Support (#130)**: Generalized storage, compact mipmap nodes, triggers, decoders, `.sr`/`.vcd`, CLI, and UI up to 64 digital channels with zero memory regression on 8ch/16ch captures and a filterable trigger popover.
+- **Analog Channels & Mixed-Signal Capture (#131)**: Added chunked `f32` analog storage with 4-level min/max mipmap summaries, synchronized `Feeder::stage_analog` trigger alignment, `.sr` persistence, Demo RC/sine channels, and interactive voltage tracks.
+- **Simulation Import with `wellen` (#132)**: Upgraded `.fst`/`.vcd`/`.ghw` loading with `$scope` hierarchy, lazy loading, searchable Signal Picker modal, beveled multi-bit bus diamonds, 4-state `X`/`Z` overlays, and Sim-vs-Hardware Diff pairing.
+- **Standalone `edgewise` CLI (#133)**: Added `crates/edgewise-cli` wrapping `logic-core` with `capture`, `decode`, `check`, `diff`, `report`, and `devices` subcommands, JSON/CSV/JUnit/Markdown outputs, CI exit codes, and multi-OS release packaging.
+- **Hardware-in-the-Loop (HIL) Verification Harness (#134)**: Added RP2040/RP2350 Pico C SDK signal-generator firmware (`hil/pico-siggen/`), multi-rate + sustained automated HIL runner (`hil/run-hil.mjs`), self-hosted bench workflow example, and Vitest verification suite.
+
 ## v0.6.0 — Native Saleae Logic 8 Support
 
 Adds native Rust USB driver support for the genuine **Saleae Logic 8** (2nd gen, `21a9:1004`):
