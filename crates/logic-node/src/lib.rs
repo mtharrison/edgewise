@@ -243,8 +243,11 @@ impl Engine {
     /// Copies Saleae Logic 8 firmware out of an installed Saleae Logic 2. Call only
     /// after the user has agreed to it. Returns the number of files written.
     #[napi]
-    pub fn import_saleae_firmware(&self) -> Result<u32> {
-        self.inner.import_saleae_firmware().map(|n| n as u32).map_err(Error::from_reason)
+    pub fn import_saleae_firmware(&self, source_path: Option<String>) -> Result<u32> {
+        self.inner
+            .import_saleae_firmware(source_path.map(PathBuf::from))
+            .map(|n| n as u32)
+            .map_err(Error::from_reason)
     }
 
     #[napi]

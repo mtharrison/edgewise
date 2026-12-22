@@ -128,11 +128,42 @@ async function importSaleaeFirmware(): Promise<boolean> {
     mkdirSync(userFirmwareDir, { recursive: true })
     engine.setFirmwareDirs(firmwareDirs())
     engine.importSaleaeFirmware()
+    return true
   } catch (e) {
-    dialog.showErrorBox('Could not import Saleae Logic 8 firmware', String((e as Error).message ?? e))
-    return false
+    const msg = String((e as Error).message ?? e)
+    if (!msg.includes("wasn't found")) {
+      dialog.showErrorBox('Could not import Saleae Logic 8 firmware', msg)
+      return false
+    }
+    const locate = await dialog.showMessageBox(win, {
+      type: 'warning',
+      message: "Saleae Logic 2 wasn't found automatically",
+      detail:
+        process.platform === 'linux'
+          ? 'Locate your Saleae Logic 2 AppImage (e.g. Logic-2.x-linux-x64.AppImage), the Logic executable, or libgraph_server_shared.so to import the firmware.'
+          : 'Locate your Saleae Logic 2 application or libgraph_server_shared library to import the firmware.',
+      buttons: ['Locate Logic 2…', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1
+    })
+    if (locate.response !== 0) return false
+    const pick = await dialog.showOpenDialog(win, {
+      title: 'Locate Saleae Logic 2',
+      properties: process.platform === 'darwin' ? ['openFile', 'openDirectory'] : ['openFile'],
+      filters: [
+        { name: 'Saleae Logic 2 (AppImage / library)', extensions: ['AppImage', 'appimage', 'so', 'dylib', 'dll'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    })
+    if (pick.canceled || !pick.filePaths[0]) return false
+    try {
+      engine.importSaleaeFirmware(pick.filePaths[0])
+      return true
+    } catch (e2) {
+      dialog.showErrorBox('Could not import Saleae Logic 8 firmware', String((e2 as Error).message ?? e2))
+      return false
+    }
   }
-  return true
 }
 
 async function installWinusbDriver(

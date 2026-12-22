@@ -223,8 +223,8 @@ impl Engine {
 
     /// Copies Saleae Logic 8 firmware out of an installed Saleae Logic 2 into the
     /// first firmware folder. Call only after the user has agreed to the copy.
-    pub fn import_saleae_firmware(&self) -> Result<usize, String> {
-        devices::saleae::import_from_logic2(&self.fw_dirs.lock())
+    pub fn import_saleae_firmware(&self, source_path: Option<PathBuf>) -> Result<usize, String> {
+        devices::saleae::import_from_logic2_path(&self.fw_dirs.lock(), source_path.as_deref())
     }
 
     /// Path to use for `sigrok-cli` instead of searching for it.
