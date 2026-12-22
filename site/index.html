@@ -5,6 +5,8 @@
   <meta name="google-site-verification" content="CmyZVczWR4juhk9lCTU6HQEQ4DUKXTLQzhZRxwi6uRE" />
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Google Ads tag, loaded only after consent -->
+  <script src="./consent.js"></script>
   <title>Edgewise — Open-Source Logic Analyzer &amp; Modern PulseView Alternative</title>
   <meta name="description" content="Edgewise is an MIT-licensed, open-source logic analyzer with a 60 fps Rust core: native FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic &amp; sigrok hardware, 64ch + analog, 130+ stacked decoders, FST/VCD/GHW simulation, and a standalone CLI.">
   <link rel="canonical" href="https://edgewiselogic.dev/">
@@ -290,6 +292,7 @@
           <a href="https://github.com/mtharrison/edgewise/blob/main/docs/cli.md">CLI Docs</a>
           <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md">Scripts Docs</a>
           <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+          <button id="cookie-settings" class="link-button" type="button" hidden>Cookie settings</button>
         </div>
       </div>
       <p class="footer-note">
@@ -300,6 +303,14 @@
       </p>
     </div>
   </footer>
+
+  <section id="consent-banner" class="consent-banner" aria-label="Cookie consent" tabindex="-1" hidden>
+    <p>Can we use Google Ads cookies to measure our ads and personalize the ads you see? Google receives data about your visit. You can change this any time under “Cookie settings” in the footer. <a href="https://business.safety.google/privacy/">How Google uses data</a></p>
+    <div class="consent-actions">
+      <button class="btn" type="button" data-consent-decline>Decline</button>
+      <button class="btn" type="button" data-consent-accept>Accept</button>
+    </div>
+  </section>
 
   <script>
     (function () {
