@@ -4,6 +4,10 @@
 # license and source tarball); scripts/check-bundle.mjs checks the result.
 appId: com.edgewise.app
 productName: Edgewise
+# Keep Windows PE FileDescription / NSIS metadata concise so Windows Security
+# and shortcuts refer to "Edgewise" rather than package.json's full tagline.
+extraMetadata:
+  description: Edgewise
 directories:
   output: dist
 files:
@@ -34,6 +38,9 @@ linux:
   category: Development
 win:
   target: nsis
+  # Sign bundled native addons (.node) alongside .exe binaries when Windows
+  # code-signing credentials are configured in the release workflow.
+  signExts: ['.exe', '.node']
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true

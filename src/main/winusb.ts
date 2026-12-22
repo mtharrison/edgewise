@@ -104,7 +104,7 @@ export const ELEVATED_PS_SCRIPT = [
   "$statusArg = '\"' + ($env:EDGEWISE_WINUSB_STATUS -replace '\"', '\\\"') + '\"'",
   "$argList = @('--vid', $env:EDGEWISE_WINUSB_VID, '--pid', $env:EDGEWISE_WINUSB_PID, '--status-file', $statusArg)",
   'try {',
-  '  $p = Start-Process -FilePath $env:EDGEWISE_WINUSB_HELPER -ArgumentList $argList -Verb RunAs -Wait -PassThru',
+  '  $p = Start-Process -FilePath $env:EDGEWISE_WINUSB_HELPER -ArgumentList $argList -Verb RunAs -Wait -PassThru -WindowStyle Hidden',
   '  exit $p.ExitCode',
   '} catch [System.ComponentModel.Win32Exception] {',
   '  if ($_.Exception.NativeErrorCode -eq 1223) { exit 1223 }',
