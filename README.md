@@ -208,7 +208,7 @@ Needs Rust (rustup) and Node 20+.
 
 ## Code Signing
 
-macOS builds are signed and notarized. Windows builds are not signed yet; signing through [SignPath.io](https://signpath.io), with a certificate by [SignPath Foundation](https://signpath.org), is planned.
+macOS builds are signed and notarized. Windows builds are not signed yet: see [Windows warning](#windows-warning).
 
 ## License
 
