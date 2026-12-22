@@ -5,10 +5,8 @@
   <meta name="google-site-verification" content="CmyZVczWR4juhk9lCTU6HQEQ4DUKXTLQzhZRxwi6uRE" />
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- Google Ads tag, loaded only after consent -->
-  <script src="./consent.js"></script>
   <title>Edgewise: Open-Source Logic Analyzer &amp; PulseView Alternative</title>
-  <meta name="description" content="Free, open-source logic analyzer for macOS, Windows and Linux. Works with FX2/Saleae clones, Saleae Logic 8, Pico and sigrok. 130+ protocol decoders.">
+  <meta name="description" content="Free, open-source logic analyzer for macOS, Windows and Linux. Works with FX2/Saleae clones, Saleae Logic 8, Pico and sigrok. 9 built-in protocol decoders, plus sigrok's.">
   <link rel="canonical" href="https://edgewiselogic.dev/">
   <link rel="icon" href="/favicon.ico" sizes="48x48">
   <link rel="icon" type="image/png" sizes="96x96" href="/assets/favicon-96.png">
@@ -18,14 +16,14 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Edgewise">
   <meta property="og:title" content="Edgewise: Open-Source Logic Analyzer &amp; PulseView Alternative">
-  <meta property="og:description" content="60 fps Rust logic analyzer for FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware. 64ch + analog, 130+ stacked decoders, FST/VCD/GHW, capture diff, timing contracts &amp; CLI.">
+  <meta property="og:description" content="60 fps Rust logic analyzer for FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware. 64ch + analog, built-in + sigrok decoders, FST/VCD/GHW, capture diff, timing contracts &amp; CLI.">
   <meta property="og:url" content="https://edgewiselogic.dev/">
   <meta property="og:image" content="https://edgewiselogic.dev/assets/screenshot.png">
   <meta property="og:image:alt" content="Edgewise logic analyzer showing mixed-signal capture with auto-detected UART, I2C, SPI, and PWM decoders, synchronized analog tracks, and overview markers">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Edgewise: Open-Source Logic Analyzer &amp; PulseView Alternative">
-  <meta name="twitter:description" content="60 fps Rust logic analyzer for FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware. 64ch + analog, 130+ stacked decoders, FST/VCD/GHW simulation &amp; CLI.">
+  <meta name="twitter:description" content="60 fps Rust logic analyzer for FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware. 64ch + analog, built-in + sigrok decoders, FST/VCD/GHW simulation &amp; CLI.">
   <meta name="twitter:image" content="https://edgewiselogic.dev/assets/screenshot.png">
 
   <link rel="stylesheet" href="./styles.css">
@@ -53,7 +51,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "Edgewise",
-    "description": "A modern, MIT-licensed open-source logic analyzer and PulseView alternative with a Rust core: native FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic and sigrok hardware, 64 digital channels + analog tracks, 130+ stacked decoders, FST/VCD/GHW simulation, capture diff, timing contracts, and a standalone CLI.",
+    "description": "A modern, MIT-licensed open-source logic analyzer and PulseView alternative with a Rust core: native FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic and sigrok hardware, 64 digital channels + analog tracks, 9 built-in protocol decoders plus support for installed sigrok decoders, FST/VCD/GHW simulation, capture diff, timing contracts, and a standalone CLI.",
     "url": "https://edgewiselogic.dev/",
     "downloadUrl": "https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1",
     "screenshot": "https://edgewiselogic.dev/assets/screenshot.png",
@@ -148,8 +146,8 @@
 
           <article class="card">
             <span class="card-tag">Protocol Decoders</span>
-            <h3>130+ MIT-Safe Stacked Sigrok + Live JS Decoders</h3>
-            <p>9 native Rust decoders (with one-click Auto-Detect), an out-of-process Python <code>sigrokdecode</code> v3 host for 130+ stacked decoders with zero GPL linked into <code>logic-core</code>, and live-reload custom JS decoders in isolated <code>node:vm</code>.</p>
+            <h3>9 Built-In Decoders + Live JS + Your sigrok Decoders</h3>
+            <p>9 native Rust decoders (with one-click Auto-Detect) and live-reload custom JS decoders in isolated <code>node:vm</code>. With Python 3 and sigrok or PulseView installed, it also runs sigrok's 130+ decoders, stacked, out-of-process with zero GPL linked into <code>logic-core</code>.</p>
           </article>
 
           <article class="card">
@@ -202,7 +200,7 @@
               </tr>
               <tr>
                 <td>Protocol decoders</td>
-                <td class="col-edgewise">9 native Rust + 130+ sigrok Python stacked decoders (out-of-process) + live-reload custom JS</td>
+                <td class="col-edgewise">9 native Rust + live-reload custom JS built in; also runs sigrok's 130+ Python decoders (stacked) from an existing sigrok or PulseView install</td>
                 <td>130+ sigrok Python decoders (stacked)</td>
                 <td>Built-in C++ + Python High-Level Analyzers</td>
                 <td>External transaction filters</td>
@@ -277,11 +275,11 @@
           </article>
           <article class="step-card">
             <h3>Reuse sigrok's 130+ Python decoders</h3>
-            <p>Run existing <code>sigrokdecode</code> API v3 decoders — including stacked <code>OUTPUT_PYTHON</code> chains — out-of-process alongside Edgewise's 9 native Rust decoders.</p>
+            <p>Run the <code>sigrokdecode</code> API v3 decoders from your PulseView or sigrok install — including stacked <code>OUTPUT_PYTHON</code> chains — alongside Edgewise's 9 native Rust decoders. They are not bundled, and need Python 3.</p>
           </article>
           <article class="step-card">
             <h3>Plug in existing hardware with zero Zadig</h3>
-            <p>Bare $5 FX2 boards work out of the box with bundled <code>fx2lafw</code> firmware and an automated, allow-listed Windows WinUSB installer (<code>libwdi</code>); Pico, SLogic, Saleae Logic&nbsp;8, and <code>sigrok-cli</code> analyzers are ready too.</p>
+            <p>Bare $5 FX2 boards work with bundled <code>fx2lafw</code> firmware and an automated, allow-listed Windows WinUSB installer (<code>libwdi</code>), or a <a href="./pulseview-alternative.html#linux-usb-access">one-time USB rule on Linux</a>; Pico, SLogic, Saleae Logic&nbsp;8, and <code>sigrok-cli</code> analyzers are ready too.</p>
           </article>
           <article class="step-card">
             <h3>Save backward-compatible <code>.sr</code> sessions</h3>
@@ -304,25 +302,16 @@
           <a href="https://github.com/mtharrison/edgewise/blob/main/docs/cli.md">CLI Docs</a>
           <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md">Scripts Docs</a>
           <a href="https://github.com/mtharrison/edgewise">GitHub</a>
-          <button id="cookie-settings" class="link-button" type="button" hidden>Cookie settings</button>
         </div>
       </div>
       <p class="footer-note">
-        Free code signing provided by <a href="https://signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a>.
+        macOS builds are signed and notarized. Windows builds are not signed yet; signing through <a href="https://signpath.io">SignPath.io</a>, with a certificate by <a href="https://signpath.org">SignPath Foundation</a>, is planned.
       </p>
       <p class="footer-note">
         Edgewise is an independent open-source project. It is not affiliated with, sponsored by, or endorsed by Saleae, Inc. "Saleae" and "Logic" are trademarks of Saleae, Inc., used here only to identify compatible hardware and software.
       </p>
     </div>
   </footer>
-
-  <section id="consent-banner" class="consent-banner" aria-label="Cookie consent" tabindex="-1" hidden>
-    <p>Can we use Google Ads cookies to measure our ads and personalize the ads you see? Google receives data about your visit. You can change this any time under “Cookie settings” in the footer. <a href="https://business.safety.google/privacy/">How Google uses data</a></p>
-    <div class="consent-actions">
-      <button class="btn" type="button" data-consent-decline>Decline</button>
-      <button class="btn" type="button" data-consent-accept>Accept</button>
-    </div>
-  </section>
 
   <script>
     (function () {

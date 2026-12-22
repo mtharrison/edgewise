@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A modern, open-source logic analyzer and PulseView alternative.</strong><br>
-  Rust core + Electron/React UI · Native FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware · 64ch + analog · 130+ sigrok stacked decoders · FST/VCD/GHW simulation · Standalone CLI.<br>
+  Rust core + Electron/React UI · Native FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware · 64ch + analog · 9 built-in decoders, plus sigrok's 130+ if installed · FST/VCD/GHW simulation · Standalone CLI.<br>
   <a href="#edgewise-vs-pulseview-saleae-logic-2--gtkwave">Comparison</a> · <a href="#switching-from-pulseview">Switching from PulseView</a> · <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Decoders</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
 </p>
 
@@ -25,7 +25,7 @@ Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scale
 | Capability | Edgewise | PulseView | Saleae Logic 2 | GTKWave |
 |---|---|---|---|---|
 | **Hardware support** | Native FX2 (`fx2lafw`), Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic + `sigrok-cli` (DSLogic, Kingst, OLS, etc.) | Broad `libsigrok` hardware support | Saleae hardware only | Offline simulation files only |
-| **Protocol decoders** | 9 native Rust + 130+ sigrok Python stacked decoders (out-of-process) + live-reload custom JS | 130+ sigrok Python decoders (stacked) | Built-in C++ + Python High-Level Analyzers | External transaction filters |
+| **Protocol decoders** | 9 native Rust + live-reload custom JS built in; also runs sigrok's 130+ Python decoders (stacked) from an existing sigrok or PulseView install | 130+ sigrok Python decoders (stacked) | Built-in C++ + Python High-Level Analyzers | External transaction filters |
 | **Windows / macOS / Linux setup** | Prebuilt installers (Apple Silicon + Intel macOS, Windows, Linux); bundled `fx2lafw` + automated `libwdi` WinUSB (no Zadig) | Manual Zadig driver setup on Windows; older macOS builds | Polished installers with bundled drivers | Package managers / manual macOS builds |
 | **Large-capture performance** | 60 fps Rust 32-ary mipmap summary trees + smooth camera glide | Qt software canvas; can slow down on deep captures | Fast GPU-accelerated canvas | Fast native C/GTK for large RTL dumps |
 | **Channels** | Up to 64 digital channels + synchronized analog tracks | Digital + analog via `libsigrok` | Digital + analog on Saleae devices | Arbitrary RTL signals & multi-bit buses |
@@ -37,8 +37,8 @@ Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scale
 ## Switching from PulseView
 
 - **Open `.sr` captures directly**: Press `⌘O` / `Ctrl+O` to load existing PulseView and `sigrok-cli` session files natively with full channel names and sample rates.
-- **Reuse sigrok's 130+ Python decoders**: Run existing `sigrokdecode` API v3 decoders — including stacked protocol chains — out-of-process alongside Edgewise's 9 native Rust decoders.
-- **Plug in your existing hardware with zero Zadig**: Bare `$5` FX2 boards work out of the box with bundled `fx2lafw` firmware and an automated, allow-listed Windows WinUSB installer (`libwdi`); Raspberry Pi Pico, Sipeed SLogic, Saleae Logic 8, and `sigrok-cli` analyzers (DSLogic, Kingst, OLS) are supported too.
+- **Reuse sigrok's 130+ Python decoders**: Run the `sigrokdecode` API v3 decoders from your PulseView or sigrok install — including stacked protocol chains — out-of-process alongside Edgewise's 9 native Rust decoders. They are not bundled: you need Python 3 and a sigrok decoder folder. Edgewise finds the ones from standard PulseView and sigrok installs, or choose one under **Analyzers → More → Folder…**.
+- **Plug in your existing hardware with zero Zadig**: Bare `$5` FX2 boards work with bundled `fx2lafw` firmware and an automated, allow-listed Windows WinUSB installer (`libwdi`), or a [one-time USB rule on Linux](#linux-usb-access); Raspberry Pi Pico, Sipeed SLogic, Saleae Logic 8, and `sigrok-cli` analyzers (DSLogic, Kingst, OLS) are supported too.
 - **Save backward-compatible `.sr` sessions**: Edgewise embeds its workspace state (markers, colors, decoders, layout) in an optional `edgewise.json` entry inside the `.sr` archive, so files still open cleanly in PulseView and `sigrok-cli`.
 
 See the [PulseView Alternative & Migration Guide](docs/pulseview-alternative.md) for platform setup (macOS Apple Silicon, Windows without Zadig, Linux), FX2/Saleae clone notes, and replacing PulseView + GTKWave in one workflow.
@@ -102,7 +102,7 @@ Edgewise combines three layers of protocol decoding without compromising speed o
 | **WS2812 / NeoPixel** | GRB, RGB, GRBW, RGBW decoding with live inline RGB color swatches on waveform & table |
 | **PWM** | Per-cycle duty-cycle percentage and frequency annotations |
 
-2. **MIT-Safe Sigrok Python Decoder Host (130+ Decoders) & Stacked Decoders**: An out-of-process Python `sigrokdecode` API v3 worker (`resources/sigrok-host`) runs over NDJSON IPC with 64-channel `<QQ`/`BigInt` transitions and preemptive cancellation — keeping zero GPL code linked into MIT `crates/logic-core`. Both native Rust decoders (`i2c`, `spi`, `uart`, `onewire_link`, `can`) and isolated Python decoders support **`OUTPUT_PYTHON` stacked frame chaining** with topological cascade ordering and indented gutter grouping.
+2. **MIT-Safe Sigrok Python Decoder Host & Stacked Decoders**: Runs the 130+ decoders from an existing sigrok or PulseView install (not bundled; needs Python 3). An out-of-process Python `sigrokdecode` API v3 worker (`resources/sigrok-host`) runs over NDJSON IPC with 64-channel `<QQ`/`BigInt` transitions and preemptive cancellation — keeping zero GPL code linked into MIT `crates/logic-core`. Both native Rust decoders (`i2c`, `spi`, `uart`, `onewire_link`, `can`) and isolated Python decoders support **`OUTPUT_PYTHON` stacked frame chaining** with topological cascade ordering and indented gutter grouping.
 3. **Live-Reload Custom JS Decoders & Scripts**: Write custom raw or stacked protocol decoders and user-triggered automation scripts in JavaScript executed inside an isolated blank `node:vm` realm with JSON-only boundary crossing — see [examples/scripts/README.md](examples/scripts/README.md).
 
 ### Simulation & Sim-vs-Hardware Diff
@@ -167,6 +167,19 @@ npm run dev      # builds the Rust addon, then launches the app
 npm test         # Rust (logic-core, edgewise-cli, edgewise-winusb) + Vitest unit tests
 ```
 
+### Linux USB access
+
+Linux only lets root open most USB devices until a udev rule (a system setting that grants device access) says otherwise. The `.deb` installs [one](build/linux/60-edgewise.rules) in releases newer than beta 3. For the AppImage, the CLI or an older `.deb`, add it once, then replug the analyzer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mtharrison/edgewise/main/build/linux/60-edgewise.rules | sudo tee /etc/udev/rules.d/60-edgewise.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+### Windows warning
+
+Windows builds are not code-signed yet, so SmartScreen may say the publisher is unknown: choose **More info → Run anyway**. Smart App Control on Windows 11 may still block parts of the app.
+
 To try a pull request without disturbing your checkout, `npm run pr 41` checks it out in a reusable worktree next to this one (`../edgewise-review`), lists what its description says still needs checking by hand, and launches it. `npm run pr clean` removes the worktree.
 
 `node scripts/ui.mjs [check.mjs]` builds and launches the app under Playwright, runs each check script against it, and saves screenshots and GIFs to `ui-checks/`. CI and agent workflows use it to verify the running app; the script header gives the API.
@@ -179,7 +192,7 @@ Needs Rust (rustup) and Node 20+.
 - `crates/edgewise-cli`: standalone headless `edgewise` CLI binary (`capture`, `decode`, `check`, `diff`, `report`, `devices`) with JSON/CSV/JUnit/Markdown CI outputs — see [docs/cli.md](docs/cli.md)
 - `crates/edgewise-winusb`: allow-listed Windows WinUSB driver installer helper (`libwdi`) for FX2 and Saleae VID:PIDs
 - `crates/logic-node`: N-API binding, copied to `native/logic.node` by `scripts/build-native.mjs`
-- `resources/sigrok-host`: MIT-safe out-of-process Python `sigrokdecode` API v3 worker over NDJSON IPC for 130+ sigrok & stacked decoders
+- `resources/sigrok-host`: MIT-safe out-of-process Python `sigrokdecode` API v3 worker over NDJSON IPC for sigrok's 130+ decoders (not bundled) & stacked decoders
 - `src/main`: Electron main process; owns the engine, isolated `node:vm` custom decoder/script host, and whitelisted IPC surface
 - `src/renderer`: React UI; canvas waveform & analog renderer fed by per-pixel data from Rust
 - `examples/scripts`: Custom JS decoder and user-triggered automation script API v1 examples — see [examples/scripts/README.md](examples/scripts/README.md)
@@ -187,7 +200,7 @@ Needs Rust (rustup) and Node 20+.
 
 ## Hardware
 
-- **FX2 (`fx2lafw`)**: Native `nusb 0.2` USB driver using WinUSB `RAW_IO` on Windows bulk IN endpoints and a dedicated USB reader thread for drop-free high-speed captures. Bare boards work on first run via bundled `fx2lafw` firmware (shipped with its GPL-2.0-or-later license and source tarball). On Windows, Edgewise includes an optional, allow-listed `libwdi` WinUSB setup helper (`crates/edgewise-winusb`) available in the NSIS installer and via an in-app prompt banner.
+- **FX2 (`fx2lafw`)**: Native `nusb 0.2` USB driver using WinUSB `RAW_IO` on Windows bulk IN endpoints and a dedicated USB reader thread for drop-free high-speed captures. Bare boards need no separate firmware download thanks to bundled `fx2lafw` firmware (shipped with its GPL-2.0-or-later license and source tarball). On Windows, Edgewise includes an optional, allow-listed `libwdi` WinUSB setup helper (`crates/edgewise-winusb`) available in the NSIS installer and via an in-app prompt banner.
 - **Saleae Logic 8 (2nd gen, `21a9:1004`)**: Driven natively up to 25 MS/s on all 8 digital channels. Edgewise does not bundle Saleae's FX2 firmware or FPGA bitstreams (Xilinx Spartan-6 or Lattice ECP5); on first capture it asks before copying them from an installed copy of Saleae Logic 2 into the app's firmware folder. Those files remain covered by the [Saleae Software License Agreement](https://www.saleae.com/support/community-contact/license). Close Saleae Logic 2 while capturing.
 - **Raspberry Pi Pico**: Native USB CDC serial drivers (MPL-2.0 `serialport`) for both `sigrok-pico` and `gusmanb/logicanalyzer` V6.0+ firmware.
 - **Sipeed SLogic**: Native `nusb` driver for **SLogic Combo 8** (up to 160 MS/s) and **SLogic16U3** (up to 800 MS/s over USB 3.0) with configurable `0.0–6.0 V` voltage threshold DAC across the UI and CLI.
@@ -195,7 +208,7 @@ Needs Rust (rustup) and Node 20+.
 
 ## Code Signing
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+macOS builds are signed and notarized. Windows builds are not signed yet; signing through [SignPath.io](https://signpath.io), with a certificate by [SignPath Foundation](https://signpath.org), is planned.
 
 ## License
 
