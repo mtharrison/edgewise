@@ -164,7 +164,7 @@
           <li>Raspberry Pi Pico (<code>sigrok-pico</code> / <code>gusmanb</code>) connects over standard macOS USB CDC serial.</li>
         </ul>
 
-        <h3>Windows (no Zadig required)</h3>
+        <h3 id="windows-setup">Windows (no Zadig required)</h3>
         <ul>
           <li>Download the <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-win-x64.exe"><code>.exe</code> NSIS installer</a>.</li>
           <li>Edgewise includes an optional, allow-listed WinUSB driver installer helper (<code>crates/edgewise-winusb</code>, built on <code>libwdi</code>) that binds WinUSB only to known FX2 and Saleae VID:PIDs.</li>
@@ -253,7 +253,7 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
         </div>
       </div>
       <p class="footer-note">
-        macOS builds are signed and notarized. Windows builds are not signed yet; signing through <a href="https://signpath.io">SignPath.io</a>, with a certificate by <a href="https://signpath.org">SignPath Foundation</a>, is planned.
+        macOS builds are signed and notarized. Windows builds are not signed yet: see <a href="#windows-setup">Windows setup</a>.
       </p>
       <p class="footer-note">
         Edgewise is an independent open-source project. It is not affiliated with, sponsored by, or endorsed by Saleae, Inc. "Saleae" and "Logic" are trademarks of Saleae, Inc., used here only to identify compatible hardware and software.
