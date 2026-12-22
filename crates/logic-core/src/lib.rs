@@ -8,6 +8,7 @@ pub mod devices;
 pub mod diff;
 pub mod engine;
 pub mod formats;
+mod fst_check;
 pub mod pipeline;
 pub mod session;
 pub mod sim;

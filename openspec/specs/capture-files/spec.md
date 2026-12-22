@@ -66,6 +66,10 @@ The system SHALL integrate `wellen` to open `.fst`, `.vcd`, and `.ghw` simulatio
 - **WHEN** a user loads a `.fst` simulation as a Golden Reference and diffs it against a live hardware capture with matching leaf pin names
 - **THEN** scalar simulation pins align automatically with hardware channels and report timing skew or edge divergences
 
+#### Scenario: Damaged simulation file
+- **WHEN** a user opens a `.fst` or `.vcd` file that is damaged or has content the reader can't handle, or loads one as a Golden Reference
+- **THEN** a notification shows "Opening <path>: <reason>", the app stays open, and the current capture and reference are unchanged
+
 ### Requirement: Export decoded protocol data and diagnostic reports
 The system SHALL export decoded annotations from one or all active analyzers to CSV (`index,start_s,end_s,duration_s,decoder,row,class,value`) or JSON, and SHALL provide a one-click Copy Diagnostic Report action that copies a structured Markdown summary of capture metadata, per-channel signal stats, decoded protocol summaries and anomalies to the clipboard.
 
