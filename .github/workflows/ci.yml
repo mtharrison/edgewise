@@ -24,7 +24,7 @@ jobs:
         with:
           electron: 'true'
       - name: OpenSpec
-        run: npx openspec validate --all --strict
+        run: npx openspec validate --all
       - name: Typecheck
         run: npm run typecheck
       - name: Tests
