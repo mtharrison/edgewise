@@ -154,6 +154,12 @@ export interface TableState {
   segmentTotal: number
 }
 
+export interface OverrunRetry {
+  deviceId: string
+  message: string
+  nextSamplerate: number
+}
+
 export interface State {
   devices: DeviceInfo[]
   deviceId: string | null
@@ -205,6 +211,7 @@ export interface State {
   scriptsOpen: boolean
   table: TableState
   toast: string | null
+  overrunRetry: OverrunRetry | null
   diff: DiffState
   contracts: ContractsState
   pipeline: PipelineState
@@ -283,6 +290,7 @@ export const useStore = create<State>(() => ({
     segmentTotal: 0
   },
   toast: null,
+  overrunRetry: null,
   diff: {
     reference: null,
     anchor: 'trigger',

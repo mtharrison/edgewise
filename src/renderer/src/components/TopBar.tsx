@@ -16,23 +16,26 @@ import {
   Square,
   Sun,
   Trash2,
+  X,
   Zap
 } from 'lucide-react'
 import { bridge } from '../api'
 import {
   clearCapture,
   copyDiagnosticReport,
+  dismissOverrunRetry,
   installUsbDriver,
   isBusy,
   openFile,
   refreshDevices,
+  retryAtLowerRate,
   selectDevice,
   setGlitchFilter,
   setPulseTrigger,
   setTrigger,
   toggleCapture
 } from '../actions'
-import { fmtCount, fmtRate, fmtTime } from '../format'
+import { fmtCount, fmtFreq, fmtRate, fmtTime } from '../format'
 import { DURATIONS, set, setTheme, useStore } from '../store'
 import type { ThemeMode } from '../theme'
 import type { PulseTrigger } from '../types'
@@ -211,6 +214,40 @@ export function WinUsbDriverBanner() {
       >
         <ShieldCheck size={13} />
         {installingDriver ? 'Installing USB driver…' : 'Install USB driver'}
+      </button>
+    </div>
+  )
+}
+
+export function OverrunRetryBanner() {
+  const overrunRetry = useStore((s) => s.overrunRetry)
+  const deviceId = useStore((s) => s.deviceId)
+  const deviceConnected = useStore((s) => s.deviceConnected)
+  const busy = isBusy(useStore((s) => s.status))
+
+  if (!overrunRetry || overrunRetry.deviceId !== deviceId) return null
+
+  return (
+    <div className="winusb-banner overrun-banner" role="alert" data-testid="overrun-retry-banner">
+      <AlertTriangle size={15} className="winusb-banner-icon" />
+      <div className="winusb-banner-text">{overrunRetry.message}</div>
+      <button
+        className="winusb-install-btn"
+        data-testid="overrun-retry-btn"
+        onClick={() => retryAtLowerRate()}
+        disabled={busy || !deviceConnected}
+      >
+        <RefreshCw size={13} />
+        Retry at {fmtFreq(overrunRetry.nextSamplerate)}
+      </button>
+      <button
+        className="icon-btn ghost overrun-banner-dismiss"
+        data-testid="overrun-retry-dismiss"
+        title="Dismiss"
+        aria-label="Dismiss notification"
+        onClick={dismissOverrunRetry}
+      >
+        <X size={14} />
       </button>
     </div>
   )

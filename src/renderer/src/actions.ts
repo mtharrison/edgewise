@@ -167,7 +167,7 @@ export function selectDevice(id: string) {
   // A disconnected selection is only remembered so the picker can show it; once the
   // user picks something else it must not be reselected if it reappears.
   const nextDevices = !deviceConnected && prevId && prevId !== id ? devices.filter((d) => d.id !== prevId) : devices
-  const clearPrompt = prevId !== id ? { driverPromptDeviceId: null } : {}
+  const clearPrompt = prevId !== id ? { driverPromptDeviceId: null, overrunRetry: null } : {}
   const thresholdPatch = dev.voltageThreshold
     ? {
         voltageThreshold: clampThreshold(
@@ -223,7 +223,8 @@ export function resetSettings() {
     pretriggerTime,
     voltageThreshold,
     samplerate,
-    pulseTrigger: null
+    pulseTrigger: null,
+    overrunRetry: null
   })
   if (devices.length) selectDevice(devices[0].id)
   set({ channels: makeChannels(get().channels.length) })
@@ -240,6 +241,30 @@ export function isMissingWinusbError(message: string): boolean {
     low.includes('incompatible driver is installed') ||
     low.includes('winusb driver may not be correctly installed')
   )
+}
+
+export function isFx2Device(dev: DeviceInfo | undefined): boolean {
+  return Boolean(dev && (dev.driver === 'fx2lafw' || dev.id.startsWith('fx2:')))
+}
+
+export function isStoppedSendingError(message: string): boolean {
+  return message.toLowerCase().includes('device stopped sending')
+}
+
+export function nextLowerSamplerate(samplerates: number[], current: number): number | null {
+  const lower = samplerates.filter((r) => r < current)
+  return lower.length ? Math.max(...lower) : null
+}
+
+export function dismissOverrunRetry() {
+  set({ overrunRetry: null })
+}
+
+export async function retryAtLowerRate() {
+  const retry = get().overrunRetry
+  if (!retry) return
+  set({ samplerate: retry.nextSamplerate, overrunRetry: null })
+  await startCapture()
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -315,6 +340,7 @@ export async function startCapture() {
   try {
     set({
       follow: true,
+      overrunRetry: null,
       simMeta: null,
       buses: [],
       simPicker: null,
@@ -358,6 +384,7 @@ export async function clearCapture() {
   if (!(await bridge.confirmClear())) return
   await engine.clear()
   set({
+    overrunRetry: null,
     simMeta: null,
     buses: [],
     simPicker: null,
@@ -437,6 +464,13 @@ export async function pollStatus() {
     if (isMissingWinusbError(s.message)) {
       set({ driverPromptDeviceId: get().deviceId })
     }
+    const dev = get().devices.find((d) => d.id === get().deviceId)
+    const failedRate = s.samplerate > 0 ? s.samplerate : get().samplerate
+    const nextRate =
+      isFx2Device(dev) && isStoppedSendingError(s.message) ? nextLowerSamplerate(dev!.samplerates, failedRate) : null
+    set({
+      overrunRetry: nextRate !== null && dev ? { deviceId: dev.id, message: s.message, nextSamplerate: nextRate } : null
+    })
     toast(s.message)
   }
   if (s.pretriggerKept !== null && s.captureId !== lastKeptCaptureId) {
@@ -1718,6 +1752,7 @@ export async function loadSimSelection(
     }
   }
   loadingFile = true
+  set({ overrunRetry: null })
   try {
     const loaded =
       typeof engine.loadSim === 'function' ? await engine.loadSim(path, selectedVars) : await engine.loadSession(path)
@@ -1757,6 +1792,7 @@ export async function openFile() {
     }
   }
   loadingFile = true
+  set({ overrunRetry: null })
   try {
     const loaded = await engine.loadSession(path)
     await applyLoadedCapture(path, loaded)
