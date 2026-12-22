@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.0.0-beta.2 — Linux Saleae Fix, FX2 Overrun Retry & Zero-Copy Trigger
+
+### Hardware & Capture Reliability
+- **Linux Saleae Logic 2 Firmware Discovery & AppImage Import (#166)**: Expanded Linux auto-discovery to detect running AppImage mounts (`/tmp/.mount_Logic*`), `.AppImage` files in common directories, `PATH` binaries, `.desktop` launcher entries, and additional install paths, extracting `libgraph_server_shared.so` via `--appimage-extract` without requiring FUSE; added a **Locate Logic 2…** file picker fallback when auto-discovery misses.
+- **FX2 Overrun Lower-Rate Retry (#72 / #165)**: When an FX2 board stops sending mid-capture, Edgewise now keeps the partial capture visible and shows an alert banner offering **Retry at `<next lower rate>`** (e.g. `Retry at 16 MHz` after `24 MHz`) using the same duration, triggers, and decoders.
+- **Zero-Copy Pre-Trigger Hand-Over (#93)**: Kept the pre-trigger ring as ready-built capture chunks handed directly to the capture on trigger without copying, keeping single-block USB handling latency bounded even for large pre-trigger buffers.
+
+### Dependencies & Docs
+- **Toolchain & Dependency Updates (#94, #102, #156)**: Upgraded Electron 45, Vite 8, Vitest 5.1, TypeScript 7.1, `napi` 3, `zip` 9, `parking_lot` 0.13, `thiserror` 2, and GitHub Actions workflows.
+- **Documentation & Landing Page (#157–#163)**: Added the `edgewiselogic.dev` landing & PulseView comparison site with OS auto-detection for downloads and refreshed README metadata.
+
 ## v1.0.0-beta.1 — Past Alpha (Beta) Release
 
 Major beta release completing all 20 Past Alpha milestone issues (#115–#134):
