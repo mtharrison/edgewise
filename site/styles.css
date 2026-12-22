@@ -718,3 +718,53 @@ thead th.col-edgewise {
 }
 
 .downloads-strip a.is-current-os { font-weight: 600; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Cookie consent */
+.link-button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.consent-banner {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 50;
+  width: min(400px, calc(100vw - 2rem));
+  padding: 1.1rem 1.25rem;
+  background: var(--panel-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-frame);
+}
+
+.consent-banner[hidden] {
+  display: none;
+}
+
+.consent-banner p {
+  margin: 0 0 0.9rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.consent-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+
+.consent-actions .btn {
+  font-family: inherit;
+  cursor: pointer;
+}

@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Google Ads tag, loaded only after consent -->
+  <script src="./consent.js"></script>
   <title>Edgewise vs. PulseView — Modern Open-Source Logic Analyzer Alternative</title>
   <meta name="description" content="Migrating from PulseView to Edgewise: native Apple Silicon macOS builds, Windows without Zadig, Linux udev setup, FX2/Saleae clone compatibility, 130+ MIT-safe sigrok decoders, .sr round-tripping, and replacing PulseView + GTKWave in one tool.">
   <link rel="canonical" href="https://edgewiselogic.dev/pulseview-alternative.html">
@@ -245,6 +247,7 @@
           <a href="https://github.com/mtharrison/edgewise/blob/main/docs/cli.md">CLI Docs</a>
           <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md">Scripts Docs</a>
           <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+          <button id="cookie-settings" class="link-button" type="button" hidden>Cookie settings</button>
         </div>
       </div>
       <p class="footer-note">
@@ -255,6 +258,14 @@
       </p>
     </div>
   </footer>
+
+  <section id="consent-banner" class="consent-banner" aria-label="Cookie consent" tabindex="-1" hidden>
+    <p>Can we use Google Ads cookies to measure our ads and personalize the ads you see? Google receives data about your visit. You can change this any time under “Cookie settings” in the footer. <a href="https://business.safety.google/privacy/">How Google uses data</a></p>
+    <div class="consent-actions">
+      <button class="btn" type="button" data-consent-decline>Decline</button>
+      <button class="btn" type="button" data-consent-accept>Accept</button>
+    </div>
+  </section>
 
   <script>
     (function () {
