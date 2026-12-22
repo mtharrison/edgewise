@@ -58,12 +58,12 @@ Var InstallWinUsbDrivers
     ${AndIf} ${FileExists} "$INSTDIR\resources\native\edgewise-winusb.exe"
       DetailPrint "Installing WinUSB drivers for supported Edgewise logic analyzers..."
       ${If} ${UAC_IsAdmin}
-        ExecWait '"$INSTDIR\resources\native\edgewise-winusb.exe" --install-all --prestage' $0
+        nsExec::ExecToLog '"$INSTDIR\resources\native\edgewise-winusb.exe" --install-all --prestage'
+        Pop $0
       ${Else}
-        ${StdUtils.ExecShellWaitEx} $0 $1 "$INSTDIR\resources\native\edgewise-winusb.exe" "runas" "--install-all --prestage"
-        ${If} $0 == "ok"
-          ${StdUtils.WaitForProcEx} $2 $1
-        ${EndIf}
+        System::Call 'Kernel32::SetEnvironmentVariable(t "EDGEWISE_WINUSB_HELPER", t "$INSTDIR\resources\native\edgewise-winusb.exe")'
+        nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -FilePath $$env:EDGEWISE_WINUSB_HELPER -ArgumentList '--install-all','--prestage' -Verb RunAs -Wait -WindowStyle Hidden"`
+        Pop $0
       ${EndIf}
     ${EndIf}
   !endif

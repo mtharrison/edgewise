@@ -116,6 +116,7 @@ describe('runElevatedWinusbInstall', () => {
         expect(script).toBe(ELEVATED_PS_SCRIPT)
         expect(script).toContain("$statusArg = '\"' + ($env:EDGEWISE_WINUSB_STATUS -replace '\"', '\\\"') + '\"'")
         expect(script).toContain("'--status-file', $statusArg")
+        expect(script).toContain('-WindowStyle Hidden')
         expect(env.EDGEWISE_WINUSB_STATUS).toBe(statusPath)
         writeFileSync(
           statusPath,
