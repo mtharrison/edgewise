@@ -271,6 +271,17 @@ fn detect_uart_with_edges(
     if min_w < 2 {
         return None;
     }
+    // Reject bursty or continuous square-wave clocks (e.g. SPI SCK) where nearly every
+    // non-gap pulse is a single bit width (1T), which otherwise decodes as repeated 0x55 ('U').
+    let in_burst: Vec<u64> = widths.iter().copied().filter(|&w| w <= min_w.saturating_mul(3)).collect();
+    if in_burst.len() >= 14 {
+        let med_w = in_burst[in_burst.len() / 2];
+        let tol = (med_w / 4).max(2);
+        let uniform_1t = in_burst.iter().filter(|&&w| w.abs_diff(med_w) <= tol).count();
+        if uniform_1t * 100 >= in_burst.len() * 92 {
+            return None;
+        }
+    }
     let est1 = rate / min_w as f64;
     let est2 = rate / p10 as f64;
 
@@ -313,6 +324,7 @@ fn detect_uart_with_edges(
             let mut errors = 0usize;
             let mut printable = 0usize;
             let mut distinct = HashSet::new();
+            let mut byte_counts = [0usize; 256];
             let mut preview_bytes = Vec::new();
 
             uart::decode(&cfg, snap, &cancel, &mut |a| {
@@ -323,6 +335,7 @@ fn detect_uart_with_edges(
                     } else if let Some(hex) = a.text.strip_prefix("0x") {
                         if let Ok(b) = u8::from_str_radix(hex, 16) {
                             distinct.insert(b);
+                            byte_counts[b as usize] += 1;
                             if matches!(b, 0x20..=0x7E | b'\r' | b'\n' | b'\t') {
                                 printable += 1;
                             }
@@ -345,8 +358,13 @@ fn detect_uart_with_edges(
             if err_ratio > 0.12 || ok_frames < 2 {
                 continue;
             }
-            // Reject constant periodic signals (like clocks/PWM) producing only 1 repeated byte value.
+            // Reject constant periodic signals (like clocks/PWM) producing only 1 repeated byte value,
+            // or bursty clocks producing mostly alternating 0x55 ('U') / 0xAA bytes.
             if distinct.len() <= 1 && frames >= 6 {
+                continue;
+            }
+            let alt_frames = byte_counts[0x55] + byte_counts[0xAA];
+            if ok_frames >= 6 && alt_frames * 100 >= ok_frames * 75 {
                 continue;
             }
             // Check how well the UART frames explain the channel's edges (start-bit alignment).
@@ -761,6 +779,255 @@ fn detect_spi(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
                 },
             ));
         }
+    }
+
+    best_matches.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, chs, proto) in best_matches {
+        if chs.iter().any(|&c| claimed[c as usize]) {
+            continue;
+        }
+        for c in chs {
+            claimed[c as usize] = true;
+        }
+        found.push(proto);
+    }
+
+    // Second pass: detect CS-less SPI (periodic clock bursts or continuous clock paired with
+    // edge-synchronized data channel(s)) on any remaining unclaimed channels.
+    found.extend(detect_spi_without_cs(snap, active, edge_map, claimed));
+    found
+}
+
+fn detect_spi_without_cs(
+    snap: &Snapshot,
+    active: &[u8],
+    edge_map: &[Vec<u64>],
+    claimed: &mut [bool],
+) -> Vec<DetectedProtocol> {
+    let mut found = Vec::new();
+    let rem: Vec<u8> = active.iter().copied().filter(|&c| !claimed[c as usize]).collect();
+    if rem.len() < 2 {
+        return found;
+    }
+    let rate = snap.meta.samplerate as f64;
+    let mut best_matches: Vec<(i64, Vec<u8>, DetectedProtocol)> = Vec::new();
+
+    for &clk in &rem {
+        let clk_edges = &edge_map[clk as usize];
+        if clk_edges.len() < 16 {
+            continue;
+        }
+        let mut widths: Vec<u64> = clk_edges.windows(2).map(|w| w[1] - w[0]).collect();
+        widths.sort_unstable();
+        let half = widths[widths.len() / 4].max(1);
+        let gap_thresh = half.saturating_mul(3).max(half + 2);
+
+        // Segment clock edges into contiguous bursts separated by idle gaps.
+        let mut bursts: Vec<&[u64]> = Vec::new();
+        let mut b_start = 0usize;
+        for i in 1..clk_edges.len() {
+            if clk_edges[i] - clk_edges[i - 1] > gap_thresh {
+                bursts.push(&clk_edges[b_start..i]);
+                b_start = i;
+            }
+        }
+        bursts.push(&clk_edges[b_start..]);
+
+        // Measure full-period regularity and duty-cycle sanity within bursts.
+        let mut periods: Vec<u64> = Vec::new();
+        let mut in_burst_widths: Vec<u64> = Vec::new();
+        for b in &bursts {
+            for w in b.windows(2) {
+                in_burst_widths.push(w[1] - w[0]);
+            }
+            for w in b.windows(3) {
+                periods.push(w[2] - w[0]);
+            }
+        }
+        if periods.len() < 7 || in_burst_widths.len() < 15 {
+            continue;
+        }
+        periods.sort_unstable();
+        let med_p = periods[periods.len() / 2].max(2);
+        let p_tol = (med_p / 5).max(2);
+        let regular_p = periods.iter().filter(|&&p| p.abs_diff(med_p) <= p_tol).count();
+        if regular_p * 100 < periods.len() * 85 {
+            continue;
+        }
+        // Clock duty cycle should be roughly symmetric (25%..75%), rejecting narrow-pulse signals.
+        let sym_w = in_burst_widths.iter().filter(|&&w| w * 4 >= med_p && w * 4 <= med_p * 3).count();
+        if sym_w * 100 < in_burst_widths.len() * 80 {
+            continue;
+        }
+
+        let hz = rate / med_p as f64;
+        let clk_m = 1u64 << clk;
+        let burst_windows: Vec<(u64, u64)> = bursts
+            .iter()
+            .filter(|b| b.len() >= 2)
+            .map(|b| (*b.first().unwrap(), *b.last().unwrap()))
+            .collect();
+        if burst_windows.is_empty() {
+            continue;
+        }
+        let has_gaps = burst_windows.len() > 1;
+        let byte_aligned = has_gaps
+            && bursts.iter().filter(|b| b.len() >= 16 && b.len() % 16 == 0).count() * 2 >= burst_windows.len();
+
+        // Determine CPOL from idle level between bursts (or sample 0 if continuous).
+        let cpol = if has_gaps {
+            let mut idle_hi = 0usize;
+            let mut idle_lo = 0usize;
+            for &(_, end_e) in &burst_windows {
+                if (snap.get(end_e) & clk_m) != 0 {
+                    idle_hi += 1;
+                } else {
+                    idle_lo += 1;
+                }
+            }
+            u8::from(idle_hi > idle_lo)
+        } else {
+            u8::from((snap.get(0) & clk_m) != 0)
+        };
+
+        let clk_last = *clk_edges.last().unwrap();
+        let edge_tol = if med_p >= 6 { (med_p / 5).max(1) } else { 1 };
+
+        // Find unclaimed channels whose transitions are phase-locked to one polarity of CLK.
+        let mut data_chs: Vec<(u8, bool)> = Vec::new();
+        for &dch in &rem {
+            if dch == clk {
+                continue;
+            }
+            let de = &edge_map[dch as usize];
+            let in_range: Vec<u64> = de.iter().copied().filter(|&e| e <= clk_last + med_p).collect();
+            if in_range.len() < 4 || in_range.len() > clk_edges.len() * 3 / 4 + 4 {
+                continue;
+            }
+
+            if has_gaps {
+                let mut d_in = 0usize;
+                let mut wi = 0usize;
+                for &e in &in_range {
+                    while wi < burst_windows.len() && burst_windows[wi].1 + med_p < e {
+                        wi += 1;
+                    }
+                    if wi < burst_windows.len()
+                        && e + med_p >= burst_windows[wi].0
+                        && e <= burst_windows[wi].1 + med_p
+                    {
+                        d_in += 1;
+                    }
+                }
+                if d_in * 100 < in_range.len() * 85 {
+                    continue;
+                }
+            }
+
+            let mut near_rising = 0usize;
+            let mut near_falling = 0usize;
+            let mut unaligned = 0usize;
+            for &e in in_range.iter().take(256) {
+                let idx = clk_edges.partition_point(|&ce| ce < e);
+                let lo = idx.saturating_sub(2);
+                let hi = (idx + 2).min(clk_edges.len());
+                let mut d_rise = u64::MAX;
+                let mut d_fall = u64::MAX;
+                for &ce in &clk_edges[lo..hi] {
+                    let dist = e.abs_diff(ce);
+                    if (snap.get(ce) & clk_m) != 0 {
+                        d_rise = d_rise.min(dist);
+                    } else {
+                        d_fall = d_fall.min(dist);
+                    }
+                }
+                if d_rise <= edge_tol && d_rise < d_fall {
+                    near_rising += 1;
+                } else if d_fall <= edge_tol && d_fall < d_rise {
+                    near_falling += 1;
+                } else {
+                    unaligned += 1;
+                }
+            }
+            let checked = near_rising + near_falling + unaligned;
+            if checked < 4 {
+                continue;
+            }
+            let (dominant, other, shift_on_rising) = if near_rising >= near_falling {
+                (near_rising, near_falling, true)
+            } else {
+                (near_falling, near_rising, false)
+            };
+            if dominant * 100 >= checked * 75 && dominant >= other * 2 {
+                data_chs.push((dch, shift_on_rising));
+            }
+        }
+
+        if data_chs.is_empty() {
+            continue;
+        }
+
+        let rising_votes = data_chs.iter().filter(|&&(_, r)| r).count();
+        let shift_on_rising = rising_votes * 2 >= data_chs.len();
+        let shift_is_leading = shift_on_rising == (cpol == 0);
+        let cpha = u8::from(shift_is_leading);
+
+        let mosi = data_chs.first().map(|&(c, _)| c);
+        let miso = data_chs.get(1).map(|&(c, _)| c);
+        let cfg = SpiConfig {
+            clk,
+            mosi,
+            miso,
+            cs: None,
+            cs_active_low: true,
+            cpol,
+            cpha,
+            word_bits: 8,
+            msb_first: true,
+            format: Format::Hex,
+        };
+
+        let cancel = AtomicBool::new(false);
+        let mut words = 0usize;
+        spi::decode(&cfg, snap, &cancel, &mut |a| {
+            if a.row == 0 {
+                words += 1;
+                if words >= 400 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+        if words == 0 {
+            continue;
+        }
+
+        let mut chs = vec![clk];
+        let mut names = vec![SuggestedName { channel: clk, name: "SCK".into() }];
+        if let Some(m) = mosi {
+            chs.push(m);
+            names.push(SuggestedName { channel: m, name: "MOSI".into() });
+        }
+        if let Some(m) = miso {
+            chs.push(m);
+            names.push(SuggestedName { channel: m, name: "MISO".into() });
+        }
+
+        let mode = cpol * 2 + cpha;
+        let score = (words as i64) * 20 + (data_chs.len() as i64) * 50 + if byte_aligned { 60 } else { 0 };
+        let conf = (82 + (data_chs.len().min(2) as u8 * 4) + if byte_aligned { 4 } else { 0 }).min(94);
+        best_matches.push((
+            score,
+            chs.clone(),
+            DetectedProtocol {
+                kind: "spi".into(),
+                label: format!("SPI Mode {mode} · {}", fmt_freq_short(hz)),
+                detail: format!("{words} bytes · CLK D{clk} (no CS)"),
+                confidence: conf,
+                channels: chs,
+                suggested_names: names,
+                config: DecoderConfig::Spi(cfg),
+            },
+        ));
     }
 
     best_matches.sort_by(|a, b| b.0.cmp(&a.0));
@@ -1436,6 +1703,124 @@ mod tests {
         let snap = b.snap(10_000_000);
         let res = auto_detect(&snap);
         assert!(res.protocols.iter().any(|p| p.kind == "can"), "{:?}", res.protocols);
+    }
+
+    #[test]
+    fn auto_detect_identifies_csless_spi_clock_and_miso_not_two_uarts() {
+        // Reproduce issue #170: ~37.44 kHz SPI clock on D0 (half-period ≈ 1/74880 s)
+        // and synchronized MISO on D1 with no CS line probed.
+        let rate = 2_000_000u64;
+        let half = 27usize; // 2 MHz / (2 * 27) ≈ 37.04 kHz (half-period ≈ 74.1 kHz, snaps to 74880 baud)
+        let mut b = Builder::new(0);
+        b.hold(200);
+        let payload: &[u8] = &[0x7B, 0x35, 0x73, 0x30, 0xA5, 0x3C, 0x5A, 0xF0];
+        for _burst in 0..12 {
+            for &byte in payload {
+                for bit in (0..8).rev() {
+                    // Mode 0: data shifts on falling edge (before rising sample edge).
+                    b.set(1, (byte >> bit) & 1 == 1);
+                    b.hold(half);
+                    b.set(0, true);
+                    b.hold(half);
+                    b.set(0, false);
+                }
+            }
+            b.set(1, false);
+            b.hold(half * 20); // idle gap between bursts
+        }
+        let snap = b.snap(rate);
+        let res = auto_detect(&snap);
+
+        assert!(
+            res.protocols.iter().all(|p| p.kind != "uart"),
+            "SPI clock/MISO must not be classified as UART: {:?}",
+            res.protocols
+        );
+        let spi = res
+            .protocols
+            .iter()
+            .find(|p| p.kind == "spi")
+            .unwrap_or_else(|| panic!("expected SPI, got {:?}", res.protocols));
+        assert_eq!(spi.channels, vec![0, 1]);
+        if let DecoderConfig::Spi(cfg) = &spi.config {
+            assert_eq!(cfg.clk, 0);
+            assert_eq!(cfg.mosi, Some(1));
+            assert_eq!(cfg.cs, None);
+            assert_eq!(cfg.cpol, 0);
+            assert_eq!(cfg.cpha, 0);
+        } else {
+            panic!("expected SpiConfig");
+        }
+    }
+
+    #[test]
+    fn auto_detect_rejects_standalone_bursty_spi_clock_as_uart() {
+        let rate = 2_000_000u64;
+        let half = 27usize; // ~74880 half-cycles/sec
+        let mut b = Builder::new(0);
+        b.hold(200);
+        for _burst in 0..16 {
+            for _ in 0..16 {
+                b.set(0, true);
+                b.hold(half);
+                b.set(0, false);
+                b.hold(half);
+            }
+            b.hold(half * 18);
+        }
+        let snap = b.snap(rate);
+        let res = auto_detect(&snap);
+        assert!(
+            res.protocols.iter().all(|p| p.kind != "uart"),
+            "standalone bursty clock must not be classified as UART: {:?}",
+            res.protocols
+        );
+    }
+
+    #[test]
+    fn auto_detect_keeps_two_independent_uarts_separate() {
+        let rate = 1_000_000u64;
+        let total = 40_000usize;
+        let mut samples = vec![0b11u8; total]; // both D0 and D1 idle high
+
+        let write_uart = |buf: &mut [u8], ch: u8, bit_samples: usize, start: usize, bytes: &[u8]| {
+            let mask = 1u8 << ch;
+            let mut pos = start;
+            for &byte in bytes {
+                // start bit (0)
+                for s in buf.iter_mut().skip(pos).take(bit_samples) {
+                    *s &= !mask;
+                }
+                pos += bit_samples;
+                // 8 data bits LSB first
+                for bit in 0..8 {
+                    let hi = (byte >> bit) & 1 == 1;
+                    for s in buf.iter_mut().skip(pos).take(bit_samples) {
+                        if hi {
+                            *s |= mask;
+                        } else {
+                            *s &= !mask;
+                        }
+                    }
+                    pos += bit_samples;
+                }
+                // stop bit (1) + small inter-byte idle
+                pos += bit_samples * 2;
+            }
+        };
+
+        // D0: 115200 baud (~9 samples/bit), D1: 38400 baud (~26 samples/bit)
+        write_uart(&mut samples, 0, 9, 50, b"Hello Edgewise UART0!\r\n");
+        write_uart(&mut samples, 1, 26, 137, b"Status OK 1234\r\n");
+
+        let cap = Capture::new(rate, 2);
+        cap.append(&samples);
+        let snap = cap.snapshot();
+        let res = auto_detect(&snap);
+
+        let uarts: Vec<_> = res.protocols.iter().filter(|p| p.kind == "uart").collect();
+        assert_eq!(uarts.len(), 2, "expected 2 UARTs, got {:?}", res.protocols);
+        assert!(res.protocols.iter().all(|p| p.kind != "spi"), "{:?}", res.protocols);
     }
 
     #[test]
