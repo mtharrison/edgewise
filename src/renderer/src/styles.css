@@ -246,6 +246,12 @@ kbd {
   cursor: default;
 }
 
+.overrun-banner-dismiss {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+}
+
 .brand {
   display: flex;
   align-items: center;

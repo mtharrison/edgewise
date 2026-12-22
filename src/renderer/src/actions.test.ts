@@ -45,9 +45,12 @@ import {
   copyDiagnosticReport,
   cycleTrigger,
   DECODER_DEFAULTS,
+  dismissOverrunRetry,
   exportDecoded,
   initSigrokHost,
   installUsbDriver,
+  nextLowerSamplerate,
+  retryAtLowerRate,
   jumpToSegment,
   jumpToTrigger,
   moveMarker,
@@ -1047,5 +1050,150 @@ describe('packet segment navigation and per-decoder rules', () => {
     // Changing rule resets active segment back to 1.
     setSegmentRule(7, { mode: 'delimiter', bytes: [0x0a], position: 'end' })
     expect(useStore.getState().table.segmentIndex).toBe(1)
+  })
+})
+
+describe('FX2 overrun lower-rate retry (#72)', () => {
+  const fx2Board: DeviceInfo = {
+    id: 'fx2:0925:3881:1',
+    name: 'Saleae Logic',
+    driver: 'fx2lafw',
+    channels: 8,
+    samplerates: [20_000, 250_000, 1_000_000, 8_000_000, 12_000_000, 16_000_000, 24_000_000],
+    defaultSamplerate: 24_000_000,
+    note: null,
+    missingFirmware: null,
+    needsWinusbDriver: false
+  }
+
+  const stallMsg =
+    'Device stopped sending after 512 samples (USB stalled). Captured data was kept. Try another cable or USB port, or a lower sample rate.'
+
+  it('picks the next lower supported sample rate and returns null at the lowest rate', () => {
+    expect(nextLowerSamplerate(fx2Board.samplerates, 24_000_000)).toBe(16_000_000)
+    expect(nextLowerSamplerate(fx2Board.samplerates, 16_000_000)).toBe(12_000_000)
+    expect(nextLowerSamplerate(fx2Board.samplerates, 20_000)).toBeNull()
+  })
+
+  it('offers Retry at the next lower rate when an FX2 capture stops sending, keeps data visible, and retries with the same settings', async () => {
+    vi.mocked(engine.listDevices).mockResolvedValueOnce([fx2Board, demo])
+    await refreshDevices()
+    selectDevice(fx2Board.id)
+
+    // Configure duration, trigger, pulse trigger, pre-trigger, and a decoder.
+    useStore.setState({
+      samplerate: 24_000_000,
+      duration: 0.5,
+      pretrigger: 0.2,
+      pretriggerTime: 0.25,
+      pulseTrigger: { channel: 1, high: true, mode: 'less', durationS: 1e-6 },
+      decoders: [
+        {
+          id: 5,
+          name: 'UART',
+          color: '#6ea8fe',
+          config: { kind: 'uart', rx: 0, baud: 115200, bits: 8, parity: 'none', stop: 1, bitOrder: 'lsb', invert: false },
+          rows: ['Data'],
+          visible: true
+        }
+      ]
+    })
+    setTrigger(0, 'rising')
+
+    // Simulate running capture, then FX2 stopping mid-capture with partial samples kept.
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'running', captureId: 90, samples: 512, samplerate: 24_000_000 })
+    )
+    await pollStatus()
+    expect(useStore.getState().overrunRetry).toBeNull()
+
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'error', captureId: 90, samples: 512, samplerate: 24_000_000, message: stallMsg })
+    )
+    await pollStatus()
+
+    // Notification offers Retry at 16 MHz, and captured data from the failed attempt stays visible.
+    expect(useStore.getState().overrunRetry).toEqual({
+      deviceId: fx2Board.id,
+      message: stallMsg,
+      nextSamplerate: 16_000_000
+    })
+    expect(useStore.getState().status.samples).toBe(512)
+
+    // Choosing Retry starts the same capture (duration, trigger, pulseTrigger, pretrigger, decoders) at 16 MHz.
+    vi.mocked(engine.start).mockResolvedValueOnce(undefined)
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'running', captureId: 91, samples: 0, samplerate: 16_000_000 })
+    )
+    await retryAtLowerRate()
+
+    expect(useStore.getState().overrunRetry).toBeNull()
+    expect(useStore.getState().samplerate).toBe(16_000_000)
+    expect(useStore.getState().decoders).toHaveLength(1)
+    expect(engine.start).toHaveBeenCalledWith({
+      deviceId: fx2Board.id,
+      samplerate: 16_000_000,
+      sampleLimit: Math.round(0.5 * 16_000_000),
+      trigger: [{ channel: 0, condition: 'rising' }],
+      pulseTrigger: { channel: 1, high: true, mode: 'less', durationS: 1e-6 },
+      pretrigger: 0.2,
+      pretriggerTime: 0.25
+    })
+  })
+
+  it('offers no retry at the lowest supported FX2 sample rate', async () => {
+    vi.mocked(engine.listDevices).mockResolvedValueOnce([fx2Board, demo])
+    await refreshDevices()
+    selectDevice(fx2Board.id)
+    useStore.setState({ samplerate: 20_000 })
+
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'running', captureId: 92, samples: 64, samplerate: 20_000 })
+    )
+    await pollStatus()
+
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'error', captureId: 92, samples: 64, samplerate: 20_000, message: stallMsg })
+    )
+    await pollStatus()
+
+    expect(useStore.getState().overrunRetry).toBeNull()
+    expect(useStore.getState().toast).toBe(stallMsg)
+    expect(useStore.getState().status.samples).toBe(64)
+  })
+
+  it('does not offer retry for non-FX2 devices or non-overrun errors, and dismiss clears the banner', async () => {
+    vi.mocked(engine.listDevices).mockResolvedValueOnce([fx2Board, demo])
+    await refreshDevices()
+    selectDevice(demo.id)
+
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'running', captureId: 93, samples: 100, samplerate: 20_000_000 })
+    )
+    await pollStatus()
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'error', captureId: 93, samples: 100, samplerate: 20_000_000, message: stallMsg })
+    )
+    await pollStatus()
+    expect(useStore.getState().overrunRetry).toBeNull()
+
+    selectDevice(fx2Board.id)
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'running', captureId: 94, samples: 100, samplerate: 24_000_000 })
+    )
+    await pollStatus()
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'error', captureId: 94, samples: 100, samplerate: 24_000_000, message: 'USB device was unplugged' })
+    )
+    await pollStatus()
+    expect(useStore.getState().overrunRetry).toBeNull()
+
+    // Dismiss clears the banner while keeping captured data visible.
+    useStore.setState({
+      overrunRetry: { deviceId: fx2Board.id, message: stallMsg, nextSamplerate: 16_000_000 }
+    })
+    dismissOverrunRetry()
+    expect(useStore.getState().overrunRetry).toBeNull()
+    expect(useStore.getState().status.samples).toBe(100)
   })
 })

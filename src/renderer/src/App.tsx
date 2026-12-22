@@ -30,7 +30,7 @@ import { Overview } from './components/Overview'
 import { RightPanel } from './components/RightPanel'
 import { SignalPickerModal } from './components/SignalPickerModal'
 import { StatusBar } from './components/StatusBar'
-import { TopBar, WinUsbDriverBanner } from './components/TopBar'
+import { OverrunRetryBanner, TopBar, WinUsbDriverBanner } from './components/TopBar'
 import { Waveform } from './components/Waveform'
 import { load, save, toSaved } from './settings'
 import { get, set, syncSystemTheme, useStore } from './store'
@@ -211,6 +211,7 @@ export function App() {
       <div className="app-header">
         <TopBar />
         <WinUsbDriverBanner />
+        <OverrunRetryBanner />
       </div>
       <Overview />
       <main className="main">
