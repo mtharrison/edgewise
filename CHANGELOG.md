@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.0-beta.4 — Windows Installer Stall Fix
+
+### Windows
+- **Installer No Longer Waits on USB Drivers (#179)**: With "Install WinUSB drivers" ticked, the installer could appear stuck at around 90% while nine driver packages were set up. Driver setup now continues in the background after the installer finishes, starting with any board that is already plugged in.
+- **Overlapping Driver Installs (#179)**: Using "Install USB driver" in the app while background setup is still running now waits its turn instead of failing.
+
+### Docs & Website
+- **Site Version & Search Results (#177, #178)**: The website's version now updates after each release, and its title, description and icons are set up for Google search results. The app itself is unaffected.
+
 ## v1.0.0-beta.3 — SPI Auto-Detect & Windows Installer Fixes
 
 ### Protocol Detection
