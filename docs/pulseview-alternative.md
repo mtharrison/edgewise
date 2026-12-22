@@ -23,7 +23,7 @@ Prebuilt desktop installers and standalone CLI archives are published on [GitHub
 ### Linux (`AppImage` & `.deb`)
 
 - Download the `.AppImage` or `.deb` package.
-- Linux needs a `udev` rule (a system setting that grants device access) before a normal user can open a USB analyzer. The `.deb` installs [one](../build/linux/60-edgewise.rules) in releases newer than beta 3. For the AppImage, the CLI or an older `.deb`, add it once, then replug the analyzer:
+- Linux needs a `udev` rule (a system setting that grants device access) before a normal user can open a USB analyzer. The `.deb` installs [one](../build/linux/60-edgewise.rules) in releases newer than beta 4. For the AppImage, the CLI or an older `.deb`, add it once, then replug the analyzer:
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/mtharrison/edgewise/main/build/linux/60-edgewise.rules | sudo tee /etc/udev/rules.d/60-edgewise.rules

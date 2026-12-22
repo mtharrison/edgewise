@@ -169,7 +169,7 @@ npm test         # Rust (logic-core, edgewise-cli, edgewise-winusb) + Vitest uni
 
 ### Linux USB access
 
-Linux only lets root open most USB devices until a udev rule (a system setting that grants device access) says otherwise. The `.deb` installs [one](build/linux/60-edgewise.rules) in releases newer than beta 3. For the AppImage, the CLI or an older `.deb`, add it once, then replug the analyzer:
+Linux only lets root open most USB devices until a udev rule (a system setting that grants device access) says otherwise. The `.deb` installs [one](build/linux/60-edgewise.rules) in releases newer than beta 4. For the AppImage, the CLI or an older `.deb`, add it once, then replug the analyzer:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mtharrison/edgewise/main/build/linux/60-edgewise.rules | sudo tee /etc/udev/rules.d/60-edgewise.rules

@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// A USB logic analyzer VID:PID that Edgewise is permitted to bind to WinUSB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +258,8 @@ pub fn install_for_vid_pid<B: WdiBackend>(backend: &B, vid: u16, pid: u16, prest
 /// skipping any device already bound to WinUSB and never touching unknown USB
 /// devices. When `prestage` is true, also pre-stages WinUSB packages into the
 /// Windows Driver Store for supported analyzers that are not currently plugged in.
+/// Connected analyzers go first: the installer doesn't wait for this to finish,
+/// so the board in front of the user should be ready soonest.
 pub fn install_all_supported<B: WdiBackend>(backend: &B, prestage: bool) -> InstallReport {
     let devices = match backend.list_all_devices() {
         Ok(list) => list,
@@ -269,7 +272,11 @@ pub fn install_all_supported<B: WdiBackend>(backend: &B, prestage: bool) -> Inst
     let mut failed = 0usize;
     let mut first_err: Option<WdiCallError> = None;
 
-    for spec in SUPPORTED_DEVICES {
+    let (connected, unplugged): (Vec<&SupportedDevice>, Vec<&SupportedDevice>) = SUPPORTED_DEVICES
+        .iter()
+        .partition(|s| devices.iter().any(|d| d.vid == s.vid && d.pid == s.pid));
+
+    for spec in connected.into_iter().chain(unplugged) {
         let matching: Vec<&UsbDeviceEntry> = devices
             .iter()
             .filter(|d| d.vid == spec.vid && d.pid == spec.pid)
@@ -500,6 +507,25 @@ pub fn write_status_file(path: &Path, report: &InstallReport) -> Result<(), Stri
 
 // ---- Platform backend ----
 
+/// Repeats `call` while it fails with an error `is_busy` accepts, up to `attempts` calls.
+///
+/// libwdi fails with `Busy` when another process is using it, which happens when
+/// the user installs a driver in the app while the installer's run is still going.
+pub fn retry_while_busy<T, E>(
+    attempts: u32,
+    delay: Duration,
+    is_busy: impl Fn(&E) -> bool,
+    mut call: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    for _ in 1..attempts {
+        match call() {
+            Err(e) if is_busy(&e) => std::thread::sleep(delay),
+            done => return done,
+        }
+    }
+    call()
+}
+
 pub struct NativeBackend;
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -521,13 +547,21 @@ fn map_wdi_err(err: wdi_rs::Error, action: &str) -> WdiCallError {
     }
 }
 
+/// Waits up to a minute for another process to finish with libwdi.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn wdi_call<T>(call: impl FnMut() -> Result<T, wdi_rs::Error>) -> Result<T, wdi_rs::Error> {
+    retry_while_busy(120, Duration::from_millis(500), |e| matches!(e, wdi_rs::Error::Busy), call)
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 impl WdiBackend for NativeBackend {
     fn list_all_devices(&self) -> Result<Vec<UsbDeviceEntry>, WdiCallError> {
-        let list = wdi_rs::create_list(wdi_rs::CreateListOptions {
-            list_all: true,
-            list_hubs: false,
-            trim_whitespaces: true,
+        let list = wdi_call(|| {
+            wdi_rs::create_list(wdi_rs::CreateListOptions {
+                list_all: true,
+                list_hubs: false,
+                trim_whitespaces: true,
+            })
         })
         .map_err(|e| map_wdi_err(e, "device enumeration"))?;
 
@@ -593,10 +627,11 @@ impl WdiBackend for NativeBackend {
             ..Default::default()
         };
 
-        wdi_rs::prepare_driver(&wdi_dev, dir_str, &inf_name, &prep_opts)
+        wdi_call(|| wdi_rs::prepare_driver(&wdi_dev, dir_str, &inf_name, &prep_opts))
             .map_err(|e| map_wdi_err(e, "prepare_driver"))?;
 
-        match wdi_rs::install_driver(&wdi_dev, dir_str, &inf_name, &wdi_rs::InstallDriverOptions::default()) {
+        let install_opts = wdi_rs::InstallDriverOptions::default();
+        match wdi_call(|| wdi_rs::install_driver(&wdi_dev, dir_str, &inf_name, &install_opts)) {
             Ok(()) => Ok(InstallOutcome::Installed),
             Err(wdi_rs::Error::Exists) => Ok(InstallOutcome::AlreadyInstalled),
             Err(e) => Err(map_wdi_err(e, "install_driver")),
@@ -776,6 +811,31 @@ mod tests {
         assert_eq!(r2.prestaged, SUPPORTED_DEVICES.len() - 2);
         // Never touches 1234:5678.
         assert!(backend.installed.borrow().iter().all(|(v, p, _)| find_supported(*v, *p).is_some()));
+    }
+
+    #[test]
+    fn install_all_sets_up_connected_analyzers_before_prestaging() {
+        // Saleae Logic 8 is last in SUPPORTED_DEVICES.
+        let backend = MockBackend::with_devices(vec![dev(0x21a9, 0x1004, None, "USB\\VID_21A9&PID_1004\\1")]);
+        let r = install_all_supported(&backend, true);
+        assert_eq!((r.installed, r.prestaged), (1, SUPPORTED_DEVICES.len() - 1));
+        let calls = backend.installed.borrow();
+        assert_eq!((calls[0].0, calls[0].1), (0x21a9, 0x1004));
+    }
+
+    #[test]
+    fn retry_while_busy_waits_for_busy_only_and_gives_up() {
+        let run = |attempts, results: &[Result<u8, &'static str>]| {
+            let mut calls = 0;
+            let r = retry_while_busy(attempts, Duration::ZERO, |e| *e == "busy", || {
+                calls += 1;
+                results[calls - 1]
+            });
+            (r, calls)
+        };
+        assert_eq!(run(5, &[Err("busy"), Err("busy"), Ok(1)]), (Ok(1), 3));
+        assert_eq!(run(5, &[Err("other"), Ok(1)]), (Err("other"), 1));
+        assert_eq!(run(2, &[Err("busy"), Err("busy"), Ok(1)]), (Err("busy"), 2));
     }
 
     #[test]

@@ -35,7 +35,7 @@ Var InstallWinUsbDrivers
         ${NSD_Check} $WinUsbCheckbox
       ${EndIf}
 
-      ${NSD_CreateLabel} 14u 64u 95% 24u "You can also install the driver later from inside Edgewise whenever you plug in a board."
+      ${NSD_CreateLabel} 14u 64u 95% 24u "Driver setup continues in the background and may take a few minutes. You can also install the driver later from inside Edgewise when you plug in a board."
       Pop $0
 
       nsDialogs::Show
@@ -56,15 +56,10 @@ Var InstallWinUsbDrivers
   !ifndef BUILD_UNINSTALLER
     ${If} $InstallWinUsbDrivers == "1"
     ${AndIf} ${FileExists} "$INSTDIR\resources\native\edgewise-winusb.exe"
-      DetailPrint "Installing WinUSB drivers for supported Edgewise logic analyzers..."
-      ${If} ${UAC_IsAdmin}
-        nsExec::ExecToLog '"$INSTDIR\resources\native\edgewise-winusb.exe" --install-all --prestage'
-        Pop $0
-      ${Else}
-        System::Call 'Kernel32::SetEnvironmentVariable(t "EDGEWISE_WINUSB_HELPER", t "$INSTDIR\resources\native\edgewise-winusb.exe")'
-        nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -FilePath $$env:EDGEWISE_WINUSB_HELPER -ArgumentList '--install-all','--prestage' -Verb RunAs -Wait -WindowStyle Hidden"`
-        Pop $0
-      ${EndIf}
+      ; Not waited for: nine driver packages can take minutes, and electron-builder
+      ; hides status text here, so waiting looks like a stalled install.
+      ; "runas" shows the UAC prompt, or none if the installer is already elevated.
+      ExecShell "runas" "$INSTDIR\resources\native\edgewise-winusb.exe" "--install-all --prestage" SW_HIDE
     ${EndIf}
   !endif
 !macroend
