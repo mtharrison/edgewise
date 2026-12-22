@@ -1,9 +1,14 @@
 // Loads the Google Ads tag only after the visitor accepts advertising cookies.
 (function () {
   var TAG_ID = 'AW-924687247';
-  // Label of the "Download" conversion action in Google Ads. Nothing is sent while empty.
-  var DOWNLOAD_LABEL = '';
-  var RELEASE_LINK = /^https:\/\/github\.com\/mtharrison\/edgewise\/releases(\/|$)/;
+  // Labels of the conversion actions in Google Ads, matched against clicked links.
+  // Direct downloads and GitHub release pages count as "Download"; links to the
+  // repo's front page count as "GitHub repo click" (starring happens on GitHub,
+  // where the tag cannot run).
+  var CONVERSIONS = [
+    { label: 'ZxyDCK7WntIdEI-39rgD', link: /^https:\/\/github\.com\/mtharrison\/edgewise\/releases(\/|$)/ },
+    { label: 'W21VCI2tqdIdEI-39rgD', link: /^https:\/\/github\.com\/mtharrison\/edgewise\/?$/ }
+  ];
   var KEY = 'edgewise-ad-consent';
   var choice = null;
   var loaded = false;
@@ -84,17 +89,18 @@
     if (choice !== 'granted' && choice !== 'denied') banner.hidden = false;
   }
 
-  // Counts direct downloads and clicks through to the GitHub releases page,
-  // where the tag cannot run. auxclick covers middle-click.
-  function trackDownload(event) {
-    if (!DOWNLOAD_LABEL || !loaded || choice !== 'granted') return;
+  // auxclick covers middle-click.
+  function trackClick(event) {
+    if (!loaded || choice !== 'granted') return;
     if (event.type === 'auxclick' && event.button !== 1) return;
     var link = event.target.closest && event.target.closest('a[href]');
-    if (!link || !RELEASE_LINK.test(link.href)) return;
-    gtag('event', 'conversion', { send_to: TAG_ID + '/' + DOWNLOAD_LABEL });
+    if (!link) return;
+    CONVERSIONS.forEach(function (c) {
+      if (c.link.test(link.href)) gtag('event', 'conversion', { send_to: TAG_ID + '/' + c.label });
+    });
   }
-  document.addEventListener('click', trackDownload);
-  document.addEventListener('auxclick', trackDownload);
+  document.addEventListener('click', trackClick);
+  document.addEventListener('auxclick', trackClick);
 
   if (choice === 'granted') loadTag();
   if (document.readyState === 'loading') {
