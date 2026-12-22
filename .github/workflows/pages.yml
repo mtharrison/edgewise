@@ -1,3 +1,7 @@
+# Deploys site/ with the latest release's version filled in, on changes to the
+# site and after each release. (Releases made with the workflow token don't fire
+# `release` events, hence `workflow_run`.)
+
 name: Deploy GitHub Pages
 
 on:
@@ -6,6 +10,10 @@ on:
     paths:
       - 'site/**'
       - '.github/workflows/pages.yml'
+      - 'scripts/stamp-site.mjs'
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +27,8 @@ concurrency:
 
 jobs:
   deploy:
+    # Skip failed releases and hand-run test builds.
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -26,6 +36,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Fill in the latest release version
+        run: node scripts/stamp-site.mjs site
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
