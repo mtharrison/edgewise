@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.0.0-beta.3 — SPI Auto-Detect & Windows Installer Fixes
+
+### Protocol Detection
+- **SPI Without Chip Select (#170 / #173)**: Auto-detect now recognises an SPI clock and data line captured without a chip select, instead of reporting them as two UARTs. UART detection also rejects clock-like signals more strictly.
+
+### Windows
+- **Installer Naming (#169 / #171)**: Windows Security, the installer and uninstaller, and shortcuts now identify the app as **Edgewise** rather than showing the repository tagline.
+- **No Console Pop-Up (#171)**: The WinUSB driver helper now runs hidden during installation and in-app driver setup.
+- **Code-Signing Support (#171)**: The release workflow can now sign Windows binaries once signing credentials are configured.
+
+### Docs & Website
+- **Code Signing Attribution (#172)**: Added the SignPath Foundation notice to the README, website, and release notes.
+- **Cookie Consent & Ads Measurement (#174, #175)**: Added Google Ads conversion tracking to `edgewiselogic.dev`, loaded only after the visitor accepts cookies. The app itself is unaffected.
+
 ## v1.0.0-beta.2 — Linux Saleae Fix, FX2 Overrun Retry & Zero-Copy Trigger
 
 ### Hardware & Capture Reliability
