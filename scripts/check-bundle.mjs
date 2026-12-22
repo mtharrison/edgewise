@@ -1,6 +1,8 @@
 // Run after `npm run package`: fails unless every unpacked app under dist/
 // ships the fx2lafw firmware for each supported FX2 board, plus its license,
-// README and source tarball (see scripts/fetch-firmware.mjs).
+// README and source tarball (see scripts/fetch-firmware.mjs). On Linux it also
+// fails unless the .deb installs the udev rule that lets non-root users open them.
+import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -42,6 +44,23 @@ for (const dir of resources) {
       console.error(`check-bundle: ${helper} is missing`)
     } else {
       console.log(`check-bundle: ${helper} ok`)
+    }
+  }
+}
+if (process.platform === 'linux') {
+  const rule = './usr/lib/udev/rules.d/60-edgewise.rules'
+  const debs = readdirSync('dist').filter((f) => f.endsWith('.deb'))
+  if (debs.length === 0) {
+    failed = true
+    console.error('check-bundle: no .deb under dist/')
+  }
+  for (const deb of debs) {
+    const listing = execFileSync('dpkg-deb', ['-c', join('dist', deb)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    if (listing.split('\n').some((line) => line.endsWith(` ${rule}`))) {
+      console.log(`check-bundle: ${deb} installs ${rule.slice(1)}`)
+    } else {
+      failed = true
+      console.error(`check-bundle: ${deb} is missing ${rule.slice(1)}`)
     }
   }
 }

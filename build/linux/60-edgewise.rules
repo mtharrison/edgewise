@@ -1,0 +1,37 @@
+# Lets the logged-in user open the analyzers Edgewise drives natively, without root.
+# Installed by the .deb to /usr/lib/udev/rules.d; copy it to /etc/udev/rules.d otherwise.
+# "uaccess" grants whoever is logged in at the machine. It is applied by
+# 73-seat-late.rules, so this file's number must stay below 73.
+# src/main/udev-rules.test.ts checks this list against the drivers.
+
+ACTION=="remove", GOTO="edgewise_end"
+
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", GOTO="edgewise_usb"
+SUBSYSTEM=="tty", GOTO="edgewise_tty"
+GOTO="edgewise_end"
+
+LABEL="edgewise_usb"
+# FX2 boards (fx2lafw)
+ATTR{idVendor}=="0925", ATTR{idProduct}=="3881", TAG+="uaccess"
+ATTR{idVendor}=="04b4", ATTR{idProduct}=="8613", TAG+="uaccess"
+ATTR{idVendor}=="1d50", ATTR{idProduct}=="608c", TAG+="uaccess"
+ATTR{idVendor}=="1d50", ATTR{idProduct}=="608d", TAG+="uaccess"
+ATTR{idVendor}=="08a9", ATTR{idProduct}=="0014", TAG+="uaccess"
+ATTR{idVendor}=="08a9", ATTR{idProduct}=="0015", TAG+="uaccess"
+ATTR{idVendor}=="08a9", ATTR{idProduct}=="0009", TAG+="uaccess"
+ATTR{idVendor}=="08a9", ATTR{idProduct}=="0005", TAG+="uaccess"
+# Saleae Logic 8
+ATTR{idVendor}=="21a9", ATTR{idProduct}=="1004", TAG+="uaccess"
+# Sipeed SLogic Combo 8 (current and legacy firmware) and SLogic16U3
+ATTR{idVendor}=="359f", ATTR{idProduct}=="3000", TAG+="uaccess"
+ATTR{idVendor}=="359f", ATTR{idProduct}=="0300", TAG+="uaccess"
+ATTR{idVendor}=="359f", ATTR{idProduct}=="3031", TAG+="uaccess"
+GOTO="edgewise_end"
+
+LABEL="edgewise_tty"
+# Raspberry Pi Pico serial ports (gusmanb/logicanalyzer, then sigrok-pico on RP2040 and RP2350)
+ATTRS{idVendor}=="1209", ATTRS{idProduct}=="3020", TAG+="uaccess"
+ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000a", TAG+="uaccess"
+ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0009", TAG+="uaccess"
+
+LABEL="edgewise_end"

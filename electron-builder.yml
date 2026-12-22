@@ -36,6 +36,10 @@ mac:
 linux:
   target: [AppImage, deb]
   category: Development
+deb:
+  # Lets non-root users open USB analyzers. AppImages can't install system files;
+  # the README tells those users to add the same rule by hand.
+  fpm: ['build/linux/60-edgewise.rules=/usr/lib/udev/rules.d/60-edgewise.rules']
 win:
   target: nsis
   # Sign bundled native addons (.node) alongside .exe binaries when Windows

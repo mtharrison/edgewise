@@ -18,11 +18,17 @@ Prebuilt desktop installers and standalone CLI archives are published on [GitHub
 - Edgewise includes an optional, allow-listed WinUSB driver installer helper (`crates/edgewise-winusb`, built on `libwdi`) that binds WinUSB only to known FX2 and Saleae VID:PIDs.
 - You can run it during installation or from the in-app banner when a board needs WinUSB — no manual Zadig download or guessing which USB interface to replace.
 - Edgewise's native FX2 driver enables WinUSB `RAW_IO` on bulk IN endpoints with a dedicated reader thread for drop-free captures.
+- Windows builds are not code-signed yet, so SmartScreen may say the publisher is unknown: choose **More info → Run anyway**. Smart App Control on Windows 11 may still block parts of the app.
 
 ### Linux (`AppImage` & `.deb`)
 
 - Download the `.AppImage` or `.deb` package.
-- If your user account cannot open raw USB devices, add a standard `udev` rule granting `MODE="0666"` (or `GROUP="plugdev"`) for your board's VID:PID (for example `0925:3881` or `1d50:608c` for common FX2 boards) and reload rules with `sudo udevadm control --reload-rules && sudo udevadm trigger`.
+- Linux needs a `udev` rule (a system setting that grants device access) before a normal user can open a USB analyzer. The `.deb` installs [one](../build/linux/60-edgewise.rules) in releases newer than beta 4. For the AppImage, the CLI or an older `.deb`, add it once, then replug the analyzer:
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/mtharrison/edgewise/main/build/linux/60-edgewise.rules | sudo tee /etc/udev/rules.d/60-edgewise.rules
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  ```
 
 ## Hardware compatibility: FX2, Saleae clones & sigrok devices
 
@@ -39,7 +45,7 @@ Edgewise supports the hardware most PulseView users already have on their bench:
 Edgewise gives you three decoder tiers:
 
 1. **9 native Rust decoders** (UART, I²C, SPI, CAN 2.0A/B, 1-Wire, I²S, Parallel, WS2812, PWM) — instant search, live RGB swatches, CRC-15 checks, and auto-detect (`⌘⇧A`).
-2. **130+ sigrok Python decoders (including stacked decoders)** — executed via an out-of-process Python `sigrokdecode` API v3 host (`resources/sigrok-host`) communicating over NDJSON IPC with 64-channel transitions and preemptive cancellation. Because the Python worker runs in a separate process, **zero GPL code is linked into Edgewise's MIT-licensed `crates/logic-core`**. Both native Rust decoders (`i2c`, `spi`, `uart`, `onewire_link`, `can`) and Python decoders support `OUTPUT_PYTHON` stacked frame chaining.
+2. **130+ sigrok Python decoders (including stacked decoders)** — executed via an out-of-process Python `sigrokdecode` API v3 host (`resources/sigrok-host`) communicating over NDJSON IPC with 64-channel transitions and preemptive cancellation. Because the Python worker runs in a separate process, **zero GPL code is linked into Edgewise's MIT-licensed `crates/logic-core`**. Both native Rust decoders (`i2c`, `spi`, `uart`, `onewire_link`, `can`) and Python decoders support `OUTPUT_PYTHON` stacked frame chaining. They are not bundled: you need Python 3 and a sigrok decoder folder. Edgewise finds the ones from standard PulseView and sigrok installs, or choose one under **Analyzers → More → Folder…**.
 3. **Custom JavaScript decoders & scripts** — live-reloading raw or stacked decoders executed in an isolated `node:vm` realm (see [examples/scripts/README.md](../examples/scripts/README.md)).
 
 ## Opening and saving `.sr` sessions
