@@ -193,6 +193,10 @@ Needs Rust (rustup) and Node 20+.
 - **Sipeed SLogic**: Native `nusb` driver for **SLogic Combo 8** (up to 160 MS/s) and **SLogic16U3** (up to 800 MS/s over USB 3.0) with configurable `0.0–6.0 V` voltage threshold DAC across the UI and CLI.
 - **`sigrok-cli` fallback**: With [sigrok-cli](https://sigrok.org/wiki/Downloads) installed, Edgewise also lists and captures from sigrok-supported analyzers (DSLogic, Kingst, OLS, and more). FX2 boards are offered both natively and via `sigrok-cli` so the two paths can be compared.
 
+## Code Signing
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
 ## License
 
 MIT
