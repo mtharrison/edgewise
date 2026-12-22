@@ -1,6 +1,9 @@
 // Loads the Google Ads tag only after the visitor accepts advertising cookies.
 (function () {
   var TAG_ID = 'AW-924687247';
+  // Label of the "Download" conversion action in Google Ads. Nothing is sent while empty.
+  var DOWNLOAD_LABEL = '';
+  var RELEASE_LINK = /^https:\/\/github\.com\/mtharrison\/edgewise\/releases(\/|$)/;
   var KEY = 'edgewise-ad-consent';
   var choice = null;
   var loaded = false;
@@ -80,6 +83,18 @@
     });
     if (choice !== 'granted' && choice !== 'denied') banner.hidden = false;
   }
+
+  // Counts direct downloads and clicks through to the GitHub releases page,
+  // where the tag cannot run. auxclick covers middle-click.
+  function trackDownload(event) {
+    if (!DOWNLOAD_LABEL || !loaded || choice !== 'granted') return;
+    if (event.type === 'auxclick' && event.button !== 1) return;
+    var link = event.target.closest && event.target.closest('a[href]');
+    if (!link || !RELEASE_LINK.test(link.href)) return;
+    gtag('event', 'conversion', { send_to: TAG_ID + '/' + DOWNLOAD_LABEL });
+  }
+  document.addEventListener('click', trackDownload);
+  document.addEventListener('auxclick', trackDownload);
 
   if (choice === 'granted') loadTag();
   if (document.readyState === 'loading') {
