@@ -1,7 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
 const bridge = {
-  call: (method: string, ...args: unknown[]) => ipcRenderer.invoke('engine', method, args),
+  // Electron prefixes errors with "Error invoking remote method 'engine': Error: ". These messages are
+  // shown to the user, so take it off.
+  call: (method: string, ...args: unknown[]) =>
+    ipcRenderer.invoke('engine', method, args).catch((e: Error) => {
+      throw new Error(e.message.replace(/^Error invoking remote method '\w+': (\w*Error: )?/, ''))
+    }),
   openDialog: (): Promise<string | null> => ipcRenderer.invoke('dialog:open'),
   saveDialog: (kind: 'sr' | 'vcd' | 'csv' | 'json'): Promise<string | null> => ipcRenderer.invoke('dialog:save', kind),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),

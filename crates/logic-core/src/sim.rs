@@ -9,6 +9,7 @@
 use crate::capture::{unitsize_for_channels, Capture, MAX_CHANNELS};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use wellen::{
     FileFormat, Hierarchy, LoadOptions, ScopeRef, SignalRef, SignalValueRef, Timescale,
@@ -622,9 +623,24 @@ fn smart_defaults(flat: &[SimSignalInfo], needs_picker: bool) -> Vec<usize> {
     out
 }
 
+/// Runs `read` on a file `wellen` may not be able to handle. `wellen` panics on input it doesn't
+/// expect, such as a value wider than its signal, and a panic that reaches the Node binding
+/// closes the app, so report it as an error instead.
+fn read_guarded<T>(path: &Path, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let e = |reason: &str| format!("Opening {}: {reason}", path.display());
+    crate::fst_check::check(path).map_err(|x| e(&x))?;
+    // Safe to resume after a panic: `read` only touches values it creates itself.
+    catch_unwind(AssertUnwindSafe(read))
+        .unwrap_or_else(|_| Err(e("the file is damaged or contains something Edgewise can't read")))
+}
+
 /// Fast header-only inspection of a `.fst`, `.vcd`, or `.ghw` file, returning its
 /// `$scope` hierarchy tree and smart default signal selection.
 pub fn inspect_sim_file(path: &Path) -> Result<SimInspectResult, String> {
+    read_guarded(path, || inspect_unguarded(path))
+}
+
+fn inspect_unguarded(path: &Path) -> Result<SimInspectResult, String> {
     let e = |err: &dyn std::fmt::Display| format!("Opening {}: {err}", path.display());
     let opts = LoadOptions {
         multi_thread: true,
@@ -704,6 +720,10 @@ fn classify_scalar_char(c: char) -> (bool, Option<FourState>) {
 /// Load a `.fst`, `.vcd`, or `.ghw` simulation trace via `wellen`, lazily reading
 /// only `selected_vars` (or smart defaults when `None`).
 pub fn load_sim_file(path: &Path, selected_vars: Option<&[usize]>) -> Result<LoadedSimulation, String> {
+    read_guarded(path, || load_unguarded(path, selected_vars))
+}
+
+fn load_unguarded(path: &Path, selected_vars: Option<&[usize]>) -> Result<LoadedSimulation, String> {
     let e = |err: &dyn std::fmt::Display| format!("Opening {}: {err}", path.display());
     let opts = LoadOptions {
         multi_thread: true,
@@ -1212,6 +1232,86 @@ mod tests {
         assert_eq!(spans[1].text, "0xA5");
         assert!(!spans[1].has_x);
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn malformed_vcd_is_an_error_not_a_panic() {
+        // Each of these makes `wellen` panic.
+        let cases = [
+            ("value wider than its signal", "$var wire 4 ! d $end", "b1010101010101010 !"),
+            ("integer value given in decimal", "$var integer 32 ! d $end", "b42 !"),
+            ("real value for a bit vector", "$var wire 8 ! d $end", "r1.5 !"),
+            ("value for an undeclared signal", "$var wire 8 ! d $end", "b1010 ~~~"),
+        ];
+        for (i, (what, var, change)) in cases.iter().enumerate() {
+            let path = std::env::temp_dir().join(format!("edgewise-malformed-{i}.vcd"));
+            let vcd = format!(
+                "$timescale 1 ns $end\n$scope module top $end\n{var}\n$upscope $end\n\
+                 $enddefinitions $end\n#0\n{change}\n#100\n{change}\n"
+            );
+            std::fs::write(&path, vcd).unwrap();
+            let err = load_sim_file(&path, None).err().unwrap_or_else(|| panic!("{what}: loaded"));
+            assert!(err.starts_with(&format!("Opening {}: ", path.display())), "{what}: {err}");
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    #[test]
+    fn fst_with_impossible_sizes_is_rejected_before_reading() {
+        let path = std::env::temp_dir().join("edgewise-fst-sizes.fst");
+        write_test_fst(&path);
+        let good = std::fs::read(&path).unwrap();
+
+        // Offsets of each section's kind byte, by kind.
+        let mut sections = HashMap::new();
+        let mut at = 0;
+        while at < good.len() {
+            sections.insert(good[at], at);
+            at += 1 + u64::from_be_bytes(good[at + 1..at + 9].try_into().unwrap()) as usize;
+        }
+        let end = |kind: u8| {
+            let at = sections[&kind];
+            at + 1 + u64::from_be_bytes(good[at + 1..at + 9].try_into().unwrap()) as usize
+        };
+        let (geometry, hierarchy, changes) = (3, 6, 8);
+        let sizes = [
+            ("geometry section", sections[&geometry] + 1),
+            ("geometry data", sections[&geometry] + 9),
+            ("signal count", sections[&geometry] + 17),
+            ("hierarchy data", sections[&hierarchy] + 9),
+            ("time table data", end(changes) - 24),
+            ("compressed time table", end(changes) - 16),
+            ("time count", end(changes) - 8),
+        ];
+        for (what, at) in sizes {
+            let mut bad = good.clone();
+            // 2^56 bytes: allocating it aborts the process, so a miss here kills the test run.
+            bad[at] = 1;
+            std::fs::write(&path, bad).unwrap();
+            for err in [inspect_sim_file(&path).err(), load_sim_file(&path, None).err()] {
+                let err = err.unwrap_or_else(|| panic!("{what}: loaded"));
+                assert!(err.ends_with("the file is damaged or incomplete"), "{what}: {err}");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn damaged_fst_never_panics() {
+        let path = std::env::temp_dir().join("edgewise-fst-damaged.fst");
+        write_test_fst(&path);
+        let good = std::fs::read(&path).unwrap();
+        for at in 0..good.len() {
+            for byte in [0x00, 0x7f, 0xff] {
+                let mut bad = good.clone();
+                bad[at] = byte;
+                std::fs::write(&path, bad).unwrap();
+                let _ = load_sim_file(&path, None);
+            }
+            std::fs::write(&path, &good[..at]).unwrap();
+            assert!(load_sim_file(&path, None).is_err(), "loaded with only {at} bytes");
+        }
         let _ = std::fs::remove_file(&path);
     }
 
