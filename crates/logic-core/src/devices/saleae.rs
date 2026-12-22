@@ -28,7 +28,7 @@
 use super::{is_missing_winusb_error, missing_winusb_message, usb_needs_winusb_driver, usb_port_key, DeviceInfo, Driver};
 use nusb::transfer::{Buffer, Bulk, Completion, ControlOut, ControlType, In, Out, Recipient, TransferError};
 use nusb::{Endpoint, MaybeFuture};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -236,12 +236,101 @@ pub(crate) fn decrypt_response(buf: &mut [u8], seed: &mut u32) {
 
 const LOGIC8_FX2_CACHE: &str = "saleae-logic8-fx2.hex";
 
+const SALEAE_LIB_NAMES: &[&str] = &[
+    "libgraph_server_shared.dylib",
+    "libgraph_server_shared.so",
+    "graph_server_shared.dll",
+];
+
+const SALEAE_LIB_REL_PATHS: &[&str] = &[
+    "libgraph_server_shared.so",
+    "libgraph_server_shared.dylib",
+    "graph_server_shared.dll",
+    "resources/linux-x64/libgraph_server_shared.so",
+    "resources/linux-arm64/libgraph_server_shared.so",
+    "resources/linux/libgraph_server_shared.so",
+    "linux-x64/libgraph_server_shared.so",
+    "linux-arm64/libgraph_server_shared.so",
+    "linux/libgraph_server_shared.so",
+    "Contents/Resources/macos-arm64/libgraph_server_shared.dylib",
+    "Contents/Resources/macos-x64/libgraph_server_shared.dylib",
+    "resources/windows-x64/graph_server_shared.dll",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SaleaeSource {
+    Library(PathBuf),
+    AppImage(PathBuf),
+}
+
+fn is_appimage_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("appimage"))
+}
+
+fn is_saleae_lib_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| SALEAE_LIB_NAMES.iter().any(|&cand| n.eq_ignore_ascii_case(cand)))
+}
+
+/// Look for `libgraph_server_shared.*` inside an install directory, `.app`
+/// bundle, `resources/` directory, or firmware folder.
+fn resolve_library_in_dir(dir: &Path) -> Option<PathBuf> {
+    SALEAE_LIB_REL_PATHS.iter().map(|rel| dir.join(rel)).find(|p| p.is_file())
+}
+
+/// Parse the executable path from a freedesktop `.desktop` file's `Exec=` line.
+#[cfg(any(target_os = "linux", test))]
+fn parse_desktop_exec_path(content: &str) -> Option<PathBuf> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("Exec=") else { continue };
+        let rest = rest.trim();
+        if rest.is_empty() {
+            continue;
+        }
+        let exe = if let Some(inner) = rest.strip_prefix('"') {
+            inner.split('"').next().unwrap_or("")
+        } else if let Some(inner) = rest.strip_prefix('\'') {
+            inner.split('\'').next().unwrap_or("")
+        } else {
+            rest.split_whitespace().next().unwrap_or("")
+        };
+        if !exe.is_empty() {
+            return Some(PathBuf::from(exe));
+        }
+    }
+    None
+}
+
+/// Scan a directory for a Saleae Logic 2 `.AppImage` (picking the highest-sorted
+/// filename if multiple versions exist).
+#[cfg(any(target_os = "linux", test))]
+fn find_logic_appimage_in_dir(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut matches: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            if !p.is_file() || !is_appimage_path(p) {
+                return false;
+            }
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+            name.contains("logic") || name.contains("saleae")
+        })
+        .collect();
+    matches.sort();
+    matches.pop()
+}
+
 /// Candidate paths for Saleae Logic 2's native backend library containing the
 /// embedded FX2 firmware and FPGA bitstreams.
 fn saleae_library_candidates(fw_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut cands = Vec::new();
     for d in fw_dirs {
-        for name in ["libgraph_server_shared.dylib", "libgraph_server_shared.so", "graph_server_shared.dll"] {
+        for name in SALEAE_LIB_NAMES {
             cands.push(d.join(name));
         }
     }
@@ -260,9 +349,47 @@ fn saleae_library_candidates(fw_dirs: &[PathBuf]) -> Vec<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        for base in ["/opt/Logic", "/opt/saleae-logic", "/usr/share/saleae-logic"] {
-            cands.push(PathBuf::from(base).join("resources/linux-x64/libgraph_server_shared.so"));
-            cands.push(PathBuf::from(base).join("resources/linux-arm64/libgraph_server_shared.so"));
+        let mut bases: Vec<PathBuf> = [
+            "/opt/Logic",
+            "/opt/Logic2",
+            "/opt/logic2",
+            "/opt/saleae-logic",
+            "/opt/saleae-logic2",
+            "/usr/share/saleae-logic",
+            "/usr/share/saleae-logic2",
+            "/usr/lib/saleae-logic",
+            "/usr/lib/saleae-logic2",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            bases.push(h.join(".local/share/saleae-logic"));
+            bases.push(h.join(".local/share/saleae-logic2"));
+            bases.push(h.join(".local/opt/Logic"));
+            bases.push(h.join(".local/opt/saleae-logic2"));
+            bases.push(h.join("Logic"));
+            bases.push(h.join("Logic2"));
+        }
+        // Running AppImage mounts (e.g. /tmp/.mount_LogicXXXXXX).
+        if let Ok(entries) = std::fs::read_dir("/tmp") {
+            for e in entries.filter_map(|e| e.ok()) {
+                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                if (name.starts_with(".mount_logic") || name.starts_with(".mount_saleae")) && e.path().is_dir() {
+                    bases.push(e.path());
+                }
+            }
+        }
+        for base in bases {
+            for rel in [
+                "resources/linux-x64/libgraph_server_shared.so",
+                "resources/linux-arm64/libgraph_server_shared.so",
+                "resources/linux/libgraph_server_shared.so",
+                "libgraph_server_shared.so",
+            ] {
+                cands.push(base.join(rel));
+            }
         }
     }
     #[cfg(target_os = "windows")]
@@ -274,8 +401,192 @@ fn saleae_library_candidates(fw_dirs: &[PathBuf]) -> Vec<PathBuf> {
     cands
 }
 
-fn find_saleae_library(fw_dirs: &[PathBuf]) -> Option<PathBuf> {
-    saleae_library_candidates(fw_dirs).into_iter().find(|p| p.is_file())
+#[cfg(target_os = "linux")]
+fn find_linux_saleae_source() -> Option<SaleaeSource> {
+    // 1. Check executables on PATH (e.g. `Logic`, `saleae-logic2`).
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for bin in ["Logic", "logic", "saleae-logic", "saleae-logic2"] {
+                let p = dir.join(bin);
+                if p.is_file() {
+                    let target = std::fs::canonicalize(&p).unwrap_or(p);
+                    if is_appimage_path(&target) {
+                        return Some(SaleaeSource::AppImage(target));
+                    }
+                    if let Some(parent) = target.parent() {
+                        if let Some(lib) = resolve_library_in_dir(parent) {
+                            return Some(SaleaeSource::Library(lib));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Check freedesktop .desktop entries (e.g. AppImageLauncher, Gear Lever, distro packages).
+    let mut desktop_dirs = vec![PathBuf::from("/usr/share/applications")];
+    if let Ok(home) = std::env::var("HOME") {
+        desktop_dirs.insert(0, PathBuf::from(&home).join(".local/share/applications"));
+    }
+    for dir in desktop_dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("desktop") {
+                continue;
+            }
+            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+            let Ok(content) = std::fs::read_to_string(&p) else { continue };
+            let low = content.to_ascii_lowercase();
+            if !fname.contains("saleae") && !fname.contains("logic") && !low.contains("saleae") {
+                continue;
+            }
+            if let Some(exe) = parse_desktop_exec_path(&content) {
+                if exe.is_file() {
+                    let target = std::fs::canonicalize(&exe).unwrap_or(exe);
+                    if is_appimage_path(&target) {
+                        return Some(SaleaeSource::AppImage(target));
+                    }
+                    if let Some(parent) = target.parent() {
+                        if let Some(lib) = resolve_library_in_dir(parent) {
+                            return Some(SaleaeSource::Library(lib));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Scan common AppImage download / install locations.
+    let mut appimage_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(home);
+        appimage_dirs.extend([
+            h.join("Applications"),
+            h.join("Downloads"),
+            h.join(".local/bin"),
+            h.join("bin"),
+            h.join("Desktop"),
+            h,
+        ]);
+    }
+    appimage_dirs.extend([PathBuf::from("/opt"), PathBuf::from("/usr/local/bin")]);
+    for dir in appimage_dirs {
+        if let Some(appimage) = find_logic_appimage_in_dir(&dir) {
+            return Some(SaleaeSource::AppImage(appimage));
+        }
+    }
+    None
+}
+
+fn find_saleae_source(fw_dirs: &[PathBuf]) -> Option<SaleaeSource> {
+    if let Some(lib) = saleae_library_candidates(fw_dirs).into_iter().find(|p| p.is_file()) {
+        return Some(SaleaeSource::Library(lib));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for d in fw_dirs {
+            if let Some(appimage) = find_logic_appimage_in_dir(d) {
+                return Some(SaleaeSource::AppImage(appimage));
+            }
+        }
+        if let Some(src) = find_linux_saleae_source() {
+            return Some(src);
+        }
+    }
+    None
+}
+
+/// Extract `libgraph_server_shared.so` from a Saleae Logic 2 `.AppImage` into
+/// memory using its built-in `--appimage-extract` (no FUSE required).
+fn extract_library_from_appimage(appimage: &Path) -> Result<Vec<u8>, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("edgewise-saleae-extract-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("Creating temp folder {}: {e}", tmp.display()))?;
+
+    struct TempCleanup(PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = TempCleanup(tmp.clone());
+
+    let out = std::process::Command::new(appimage)
+        .arg("--appimage-extract")
+        .arg("resources/linux*/libgraph_server_shared.so")
+        .current_dir(&tmp)
+        .output()
+        .map_err(|e| {
+            format!(
+                "Could not run {} to extract firmware ({e}). Make sure the AppImage is executable (chmod +x) or extract libgraph_server_shared.so into Edgewise's firmware folder.",
+                appimage.display()
+            )
+        })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "Failed to extract Saleae Logic 2 firmware from {} ({})",
+            appimage.display(),
+            stderr.trim()
+        ));
+    }
+    let root = tmp.join("squashfs-root");
+    let lib = resolve_library_in_dir(&root).ok_or_else(|| {
+        format!(
+            "Could not find libgraph_server_shared.so inside {}. Make sure this is a Saleae Logic 2 AppImage.",
+            appimage.display()
+        )
+    })?;
+    std::fs::read(&lib).map_err(|e| format!("Reading extracted {}: {e}", lib.display()))
+}
+
+fn read_saleae_source_blob(source: &SaleaeSource) -> Result<(String, Vec<u8>), String> {
+    match source {
+        SaleaeSource::Library(path) => {
+            let blob = std::fs::read(path).map_err(|e| format!("Reading {}: {e}", path.display()))?;
+            Ok((path.display().to_string(), blob))
+        }
+        SaleaeSource::AppImage(path) => {
+            let blob = extract_library_from_appimage(path)?;
+            Ok((path.display().to_string(), blob))
+        }
+    }
+}
+
+fn resolve_explicit_source(path: &Path) -> Result<SaleaeSource, String> {
+    if path.is_dir() {
+        let lib = resolve_library_in_dir(path).ok_or_else(|| {
+            format!(
+                "Could not find libgraph_server_shared inside {}. Choose your Saleae Logic 2 AppImage, install folder, or libgraph_server_shared library.",
+                path.display()
+            )
+        })?;
+        return Ok(SaleaeSource::Library(lib));
+    }
+    if !path.is_file() {
+        return Err(format!("Selected path does not exist: {}", path.display()));
+    }
+    if is_appimage_path(path) {
+        return Ok(SaleaeSource::AppImage(path.to_path_buf()));
+    }
+    if is_saleae_lib_name(path) {
+        return Ok(SaleaeSource::Library(path.to_path_buf()));
+    }
+    // User may have selected the Logic executable itself (e.g. /opt/Logic/Logic).
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if is_appimage_path(&canonical) {
+        return Ok(SaleaeSource::AppImage(canonical));
+    }
+    if let Some(parent) = canonical.parent() {
+        if let Some(lib) = resolve_library_in_dir(parent) {
+            return Ok(SaleaeSource::Library(lib));
+        }
+    }
+    Ok(SaleaeSource::Library(path.to_path_buf()))
 }
 
 fn find_cached_file(fw_dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -434,13 +745,22 @@ fn firmware_imported(fw_dirs: &[PathBuf]) -> bool {
 /// many files it wrote. Those files are Saleae's, so call this only after the
 /// user has explicitly agreed to the copy.
 pub fn import_from_logic2(fw_dirs: &[PathBuf]) -> Result<usize, String> {
+    import_from_logic2_path(fw_dirs, None)
+}
+
+/// Same as [`import_from_logic2`], with an optional user-selected source path
+/// (an `.AppImage`, install directory, or `libgraph_server_shared.*` library).
+pub fn import_from_logic2_path(fw_dirs: &[PathBuf], source_path: Option<&Path>) -> Result<usize, String> {
     let dir = fw_dirs.first().ok_or("No firmware folder to import into")?;
-    let lib = find_saleae_library(fw_dirs).ok_or(
-        "Saleae Logic 2 wasn't found in the standard install location. Install it from saleae.com, or copy its libgraph_server_shared library into Edgewise's firmware folder (File → Open Firmware Folder) and try again.",
-    )?;
-    let blob = std::fs::read(&lib).map_err(|e| format!("Reading {}: {e}", lib.display()))?;
+    let source = match source_path {
+        Some(p) => resolve_explicit_source(p)?,
+        None => find_saleae_source(fw_dirs).ok_or(
+            "Saleae Logic 2 wasn't found in the standard install location. Install it from saleae.com, or select your Saleae Logic 2 AppImage or libgraph_server_shared library.",
+        )?,
+    };
+    let (label, blob) = read_saleae_source_blob(&source)?;
     let hex = extract_fx2_hex_from_library(&blob)
-        .ok_or_else(|| format!("Could not locate Logic 8 FX2 firmware inside {}", lib.display()))?;
+        .ok_or_else(|| format!("Could not locate Logic 8 FX2 firmware inside {label}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Creating {}: {e}", dir.display()))?;
     let mut bitstreams = 0;
     for &rev in IMPORT_REVS {
@@ -451,7 +771,7 @@ pub fn import_from_logic2(fw_dirs: &[PathBuf]) -> Result<usize, String> {
         }
     }
     if bitstreams == 0 {
-        return Err(format!("Could not locate any Logic 8 FPGA bitstream inside {}", lib.display()));
+        return Err(format!("Could not locate any Logic 8 FPGA bitstream inside {label}"));
     }
     write_cache(dir, LOGIC8_FX2_CACHE, hex.as_bytes())?;
     Ok(bitstreams + 1)
@@ -1195,10 +1515,10 @@ mod tests {
     #[test]
     #[ignore]
     fn extracts_from_installed_saleae_app_if_present() {
-        let Some(lib) = find_saleae_library(&[]) else {
+        let Some(src) = find_saleae_source(&[]) else {
             return;
         };
-        let blob = std::fs::read(&lib).unwrap();
+        let (_, blob) = read_saleae_source_blob(&src).unwrap();
         let hex = extract_fx2_hex_from_library(&blob).expect("Logic 8 FX2 hex");
         let segs = parse_ihex(&hex).expect("valid ihex");
         assert!(!segs.is_empty());
@@ -1225,7 +1545,7 @@ mod tests {
     #[test]
     #[ignore]
     fn import_copies_firmware_if_logic2_is_installed() {
-        if find_saleae_library(&[]).is_none() {
+        if find_saleae_source(&[]).is_none() {
             return;
         }
         let dir = std::env::temp_dir().join(format!("edgewise-saleae-import-{}", std::process::id()));
@@ -1235,6 +1555,60 @@ mod tests {
         assert!(firmware_imported(&dirs));
         parse_ihex(&load_fx2_hex(&dirs).unwrap()).expect("valid ihex");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_desktop_exec_paths() {
+        assert_eq!(
+            parse_desktop_exec_path("[Desktop Entry]\nName=Logic 2\nExec=\"/home/user/Applications/Logic-2.4.29-linux-x64.AppImage\" %U\n"),
+            Some(PathBuf::from("/home/user/Applications/Logic-2.4.29-linux-x64.AppImage"))
+        );
+        assert_eq!(
+            parse_desktop_exec_path("Exec=/opt/saleae-logic2/Logic --no-sandbox\n"),
+            Some(PathBuf::from("/opt/saleae-logic2/Logic"))
+        );
+        assert_eq!(
+            parse_desktop_exec_path("Exec='/home/u/My Apps/Logic.AppImage'\n"),
+            Some(PathBuf::from("/home/u/My Apps/Logic.AppImage"))
+        );
+        assert_eq!(parse_desktop_exec_path("[Desktop Entry]\nName=Other\n"), None);
+    }
+
+    #[test]
+    fn resolves_linux_install_dirs_appimages_and_explicit_sources() {
+        let base = std::env::temp_dir().join(format!("edgewise-saleae-linux-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // 1. Install directory with resources/linux-x64/libgraph_server_shared.so and Logic binary.
+        let install_dir = base.join("saleae-logic2");
+        let lib_path = install_dir.join("resources/linux-x64/libgraph_server_shared.so");
+        std::fs::create_dir_all(lib_path.parent().unwrap()).unwrap();
+        std::fs::write(&lib_path, b"fake-so").unwrap();
+        let bin_path = install_dir.join("Logic");
+        std::fs::write(&bin_path, b"fake-bin").unwrap();
+
+        assert_eq!(resolve_library_in_dir(&install_dir), Some(lib_path.clone()));
+        assert_eq!(resolve_explicit_source(&install_dir).unwrap(), SaleaeSource::Library(lib_path.clone()));
+        assert_eq!(
+            resolve_explicit_source(&bin_path).unwrap(),
+            SaleaeSource::Library(std::fs::canonicalize(&lib_path).unwrap())
+        );
+        assert_eq!(resolve_explicit_source(&lib_path).unwrap(), SaleaeSource::Library(lib_path.clone()));
+
+        // 2. Directory with multiple AppImages selects the highest Logic 2 version and ignores unrelated AppImages.
+        let dl_dir = base.join("Downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let other = dl_dir.join("Obsidian-1.7.AppImage");
+        let old_logic = dl_dir.join("Logic-2.4.14-linux-x64.AppImage");
+        let new_logic = dl_dir.join("Logic-2.4.29-linux-x64.AppImage");
+        std::fs::write(&other, b"x").unwrap();
+        std::fs::write(&old_logic, b"x").unwrap();
+        std::fs::write(&new_logic, b"x").unwrap();
+
+        assert_eq!(find_logic_appimage_in_dir(&dl_dir), Some(new_logic.clone()));
+        assert_eq!(resolve_explicit_source(&new_logic).unwrap(), SaleaeSource::AppImage(new_logic));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The hardware tests are run by hand by someone who has Logic 2 installed.
