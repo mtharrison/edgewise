@@ -9,6 +9,7 @@ use logic_core::pipeline::{PipelineSpec, PipelineTraceReport};
 use logic_core::session::{EdgewiseSession, SegmentRuleMode};
 use logic_core::sim::{BusFormat, SimInspectResult};
 use napi::bindgen_prelude::*;
+use napi::ScopedTask;
 use napi_derive::napi;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -45,9 +46,9 @@ pub struct EvaluateTimingContractsTask {
     end_sample: Option<u64>,
 }
 
-impl Task for EvaluateTimingContractsTask {
+impl<'task> ScopedTask<'task> for EvaluateTimingContractsTask {
     type Output = Vec<TimingContractResult>;
-    type JsValue = napi::JsUnknown;
+    type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         Ok(self.engine.evaluate_timing_contracts(
@@ -57,7 +58,7 @@ impl Task for EvaluateTimingContractsTask {
         ))
     }
 
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
         env.to_js_value(&output)
     }
 }
@@ -67,15 +68,15 @@ pub struct TracePipelineTask {
     spec: PipelineSpec,
 }
 
-impl Task for TracePipelineTask {
+impl<'task> ScopedTask<'task> for TracePipelineTask {
     type Output = PipelineTraceReport;
-    type JsValue = napi::JsUnknown;
+    type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         Ok(self.engine.trace_pipeline(self.spec.clone()))
     }
 
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
         env.to_js_value(&output)
     }
 }
@@ -89,15 +90,15 @@ pub struct InspectSimTask {
     path: PathBuf,
 }
 
-impl Task for InspectSimTask {
+impl<'task> ScopedTask<'task> for InspectSimTask {
     type Output = SimInspectResult;
-    type JsValue = napi::JsUnknown;
+    type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         self.engine.inspect_sim(&self.path).map_err(err)
     }
 
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
         env.to_js_value(&output)
     }
 }
@@ -108,9 +109,9 @@ pub struct LoadSimTask {
     selected_vars: Option<Vec<usize>>,
 }
 
-impl Task for LoadSimTask {
+impl<'task> ScopedTask<'task> for LoadSimTask {
     type Output = engine::LoadedCapture;
-    type JsValue = napi::JsUnknown;
+    type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         self.engine
@@ -118,7 +119,7 @@ impl Task for LoadSimTask {
             .map_err(err)
     }
 
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
         env.to_js_value(&output)
     }
 }
@@ -129,9 +130,9 @@ pub struct LoadReferenceTask {
     selected_vars: Option<Vec<usize>>,
 }
 
-impl Task for LoadReferenceTask {
+impl<'task> ScopedTask<'task> for LoadReferenceTask {
     type Output = ReferenceSummary;
-    type JsValue = napi::JsUnknown;
+    type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         self.engine
@@ -139,7 +140,7 @@ impl Task for LoadReferenceTask {
             .map_err(err)
     }
 
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
         env.to_js_value(&output)
     }
 }
@@ -153,9 +154,9 @@ pub struct ComputeDiffTask {
     per_burst_resync: bool,
 }
 
-impl Task for ComputeDiffTask {
+impl<'task> ScopedTask<'task> for ComputeDiffTask {
     type Output = CaptureDiffReport;
-    type JsValue = napi::JsUnknown;
+    type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         self.engine
@@ -169,7 +170,7 @@ impl Task for ComputeDiffTask {
             .map_err(err)
     }
 
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
         env.to_js_value(&output)
     }
 }
@@ -178,15 +179,15 @@ pub struct Rescan {
     engine: Arc<engine::Engine>,
 }
 
-impl Task for Rescan {
+impl<'task> ScopedTask<'task> for Rescan {
     type Output = Vec<logic_core::devices::DeviceInfo>;
-    type JsValue = napi::JsUnknown;
+    type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         Ok(self.engine.rescan_devices())
     }
 
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
         env.to_js_value(&output)
     }
 }
@@ -195,15 +196,15 @@ pub struct AutoDetectTask {
     engine: Arc<engine::Engine>,
 }
 
-impl Task for AutoDetectTask {
+impl<'task> ScopedTask<'task> for AutoDetectTask {
     type Output = AutoDetectResult;
-    type JsValue = napi::JsUnknown;
+    type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
         Ok(self.engine.auto_detect())
     }
 
-    fn resolve(&mut self, env: Env, output: Self::Output) -> Result<Self::JsValue> {
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
         env.to_js_value(&output)
     }
 }

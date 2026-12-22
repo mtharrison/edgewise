@@ -145,11 +145,12 @@ pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option
 
     let mut parts: Vec<(u32, String)> = zip
         .file_names()
+        .filter_map(|n| n.ok())
         .filter_map(|n| {
-            if n == base {
-                Some((0, n.to_string()))
+            if n.as_ref() == base {
+                Some((0, n.into_owned()))
             } else {
-                n.strip_prefix(&format!("{base}-"))?.parse().ok().map(|i| (i, n.to_string()))
+                n.strip_prefix(&format!("{base}-"))?.parse().ok().map(|i| (i, n.into_owned()))
             }
         })
         .collect();
@@ -187,7 +188,7 @@ pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option
             .map(|i| kv.get(&format!("analog{i}")).cloned().unwrap_or_else(|| format!("A{}", i - 1)))
             .collect();
         cap.set_analog_channels(analog_names, "V");
-        let file_names: Vec<String> = zip.file_names().map(String::from).collect();
+        let file_names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|s| s.into_owned())).collect();
         let mut abuf = Vec::new();
         let mut floats = Vec::new();
         for ch_idx in 0..total_analog {
@@ -521,7 +522,7 @@ mod tests {
         {
             let file = std::fs::File::open(&path).unwrap();
             let mut zip = zip::ZipArchive::new(file).unwrap();
-            let entry_names: Vec<String> = zip.file_names().map(String::from).collect();
+            let entry_names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
             assert_eq!(entry_names[0], "version");
             assert_eq!(entry_names[1], "metadata");
             assert!(entry_names.iter().any(|n| n == "logic-1-1"));
