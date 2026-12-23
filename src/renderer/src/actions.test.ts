@@ -9,6 +9,7 @@ vi.mock('./api', () => ({
     confirmClear: vi.fn(),
     copyText: vi.fn(),
     saveDialog: vi.fn(),
+    registerDroppedFile: vi.fn(),
     sigrokListDecoders: vi.fn(),
     sigrokSetDecodersDir: vi.fn(),
     sigrokAddDecoder: vi.fn(),
@@ -31,7 +32,10 @@ vi.mock('./api', () => ({
     diagnosticReport: vi.fn(),
     exportAnnotations: vi.fn(),
     segmentPage: vi.fn(),
-    segmentDetail: vi.fn()
+    segmentDetail: vi.fn(),
+    loadSession: vi.fn(),
+    inspectSim: vi.fn(),
+    loadSim: vi.fn()
   }
 }))
 
@@ -54,11 +58,14 @@ import {
   installLinuxUsbAccess,
   installUsbDriver,
   isLinuxUsbPermissionError,
+  isSupportedCaptureName,
   nextLowerSamplerate,
   retryAtLowerRate,
   jumpToSegment,
   jumpToTrigger,
   moveMarker,
+  openDroppedFile,
+  openDroppedFiles,
   pageBy,
   pollStatus,
   refreshDevices,
@@ -1290,5 +1297,99 @@ describe('Linux udev USB permission banner (#185)', () => {
     expect(useStore.getState().linuxUdevPromptDeviceId).toBeNull()
     expect(useStore.getState().linuxUdevFallbackCmd).toBeNull()
     expect(useStore.getState().toast).toBe(`USB access granted for ${fx2Board.name}`)
+  })
+})
+
+describe('desktop drag-and-drop capture open (#199)', () => {
+  beforeEach(() => {
+    vi.mocked(bridge.registerDroppedFile!).mockReset()
+    vi.mocked(engine.loadSession).mockReset()
+    vi.mocked(engine.inspectSim).mockReset()
+    vi.mocked(engine.loadSim).mockReset()
+    vi.mocked(engine.status).mockResolvedValue(status({ state: 'done', samples: 128, channels: 2, samplerate: 1_000_000 }))
+  })
+
+  it('recognizes supported capture and simulation extensions case-insensitively', () => {
+    expect(isSupportedCaptureName('trace.sr')).toBe(true)
+    expect(isSupportedCaptureName('capture.SR')).toBe(true)
+    expect(isSupportedCaptureName('export.csv')).toBe(true)
+    expect(isSupportedCaptureName('sim.fst')).toBe(true)
+    expect(isSupportedCaptureName('sim.VCD')).toBe(true)
+    expect(isSupportedCaptureName('sim.ghw')).toBe(true)
+    expect(isSupportedCaptureName('notes.txt')).toBe(false)
+    expect(isSupportedCaptureName('image.png')).toBe(false)
+    expect(isSupportedCaptureName('')).toBe(false)
+    expect(isSupportedCaptureName('folder')).toBe(false)
+  })
+
+  it('loads dropped .sr and .csv files through registerDroppedFile and loadSession', async () => {
+    vi.mocked(bridge.registerDroppedFile!).mockResolvedValueOnce('/tmp/trace.sr')
+    vi.mocked(engine.loadSession).mockResolvedValueOnce({ names: ['TX', 'RX'], session: null, sim: null })
+
+    await openDroppedFile({ name: 'trace.sr' } as File)
+    expect(bridge.registerDroppedFile).toHaveBeenCalledTimes(1)
+    expect(engine.loadSession).toHaveBeenCalledWith('/tmp/trace.sr')
+    expect(useStore.getState().channels.map((c) => c.name)).toEqual(['TX', 'RX'])
+    expect(useStore.getState().toast).toBe('Opened trace.sr')
+
+    vi.mocked(bridge.registerDroppedFile!).mockResolvedValueOnce('/tmp/logic.csv')
+    vi.mocked(engine.loadSession).mockResolvedValueOnce({ names: ['uart_tx', 'spi_cs'], session: null, sim: null })
+
+    await openDroppedFile({ name: 'logic.csv' } as File)
+    expect(engine.loadSession).toHaveBeenCalledWith('/tmp/logic.csv')
+    expect(useStore.getState().channels.map((c) => c.name)).toEqual(['uart_tx', 'spi_cs'])
+    expect(useStore.getState().toast).toBe('Opened logic.csv')
+  })
+
+  it('routes dropped simulation files through inspectSim -> loadSim or opens the Signal Picker', async () => {
+    vi.mocked(bridge.registerDroppedFile!).mockResolvedValueOnce('/tmp/small.vcd')
+    vi.mocked(engine.inspectSim).mockResolvedValueOnce({
+      path: '/tmp/small.vcd',
+      format: 'vcd',
+      needsPicker: false,
+      defaultSelection: [0, 1]
+    } as any)
+    vi.mocked(engine.loadSim).mockResolvedValueOnce({
+      names: ['spi_clk', 'spi_mosi'],
+      session: null,
+      sim: { format: 'vcd', timescale: '1ns', channels: [], buses: [] }
+    } as any)
+
+    await openDroppedFile({ name: 'small.vcd' } as File)
+    expect(engine.inspectSim).toHaveBeenCalledWith('/tmp/small.vcd')
+    expect(engine.loadSim).toHaveBeenCalledWith('/tmp/small.vcd', null)
+    expect(useStore.getState().channels.map((c) => c.name)).toEqual(['spi_clk', 'spi_mosi'])
+
+    const bigInspect = {
+      path: '/tmp/large.fst',
+      format: 'fst',
+      needsPicker: true,
+      defaultSelection: [0, 1, 2]
+    } as any
+    vi.mocked(bridge.registerDroppedFile!).mockResolvedValueOnce('/tmp/large.fst')
+    vi.mocked(engine.inspectSim).mockResolvedValueOnce(bigInspect)
+
+    await openDroppedFile({ name: 'large.fst' } as File)
+    expect(useStore.getState().simPicker).toEqual({
+      mode: 'capture',
+      inspect: bigInspect,
+      initialSelection: [0, 1, 2]
+    })
+  })
+
+  it('rejects unsupported files, selects the first supported file on multi-drop, and surfaces resolver errors', async () => {
+    await openDroppedFile({ name: 'notes.txt' } as File)
+    expect(bridge.registerDroppedFile).not.toHaveBeenCalled()
+    expect(engine.loadSession).not.toHaveBeenCalled()
+    expect(useStore.getState().toast).toContain('Unsupported file "notes.txt"')
+
+    vi.mocked(bridge.registerDroppedFile!).mockResolvedValueOnce('/tmp/trace.csv')
+    vi.mocked(engine.loadSession).mockResolvedValueOnce({ names: ['SCL', 'SDA'], session: null, sim: null })
+    await openDroppedFiles([{ name: 'notes.txt' } as File, { name: 'trace.csv' } as File])
+    expect(engine.loadSession).toHaveBeenCalledWith('/tmp/trace.csv')
+
+    vi.mocked(bridge.registerDroppedFile!).mockRejectedValueOnce(new Error('Could not resolve local path for "broken.sr".'))
+    await openDroppedFile({ name: 'broken.sr' } as File)
+    expect(useStore.getState().toast).toContain('Could not resolve local path')
   })
 })

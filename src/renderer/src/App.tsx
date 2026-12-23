@@ -11,7 +11,7 @@ import {
   isBusy,
   jumpToTrigger,
   loadWebDemo,
-  openDroppedFile,
+  openDroppedFiles,
   openFile,
   pageBy,
   panBy,
@@ -199,31 +199,39 @@ export function App() {
     window.addEventListener('keydown', onKey)
 
     let dragDepth = 0
-    const isFileDrag = (e: DragEvent) => Boolean(e.dataTransfer?.types?.includes('Files'))
+    const isFileDrag = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files')
+    const resetDrag = () => {
+      dragDepth = 0
+      setDraggingFile(false)
+    }
     const onDragEnter = (e: DragEvent) => {
-      if (!bridge.readOnly || !isFileDrag(e)) return
+      if (!isFileDrag(e)) return
       e.preventDefault()
       dragDepth += 1
       setDraggingFile(true)
     }
     const onDragOver = (e: DragEvent) => {
-      if (!bridge.readOnly || !isFileDrag(e)) return
+      if (!isFileDrag(e)) return
       e.preventDefault()
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
     }
     const onDragLeave = (e: DragEvent) => {
-      if (!bridge.readOnly || !isFileDrag(e)) return
+      if (!isFileDrag(e)) return
       dragDepth = Math.max(0, dragDepth - 1)
       if (dragDepth === 0) setDraggingFile(false)
     }
     const onDrop = (e: DragEvent) => {
-      if (!bridge.readOnly || !isFileDrag(e)) return
+      if (!isFileDrag(e)) return
       e.preventDefault()
-      dragDepth = 0
-      setDraggingFile(false)
-      const file = e.dataTransfer?.files?.[0]
-      if (file) void openDroppedFile(file)
+      resetDrag()
+      if (e.dataTransfer?.files?.length) void openDroppedFiles(e.dataTransfer.files)
     }
+    window.addEventListener('dragenter', onDragEnter)
+    window.addEventListener('dragover', onDragOver)
+    window.addEventListener('dragleave', onDragLeave)
+    window.addEventListener('drop', onDrop)
+    window.addEventListener('dragend', resetDrag)
+    window.addEventListener('blur', resetDrag)
     // Prevent horizontal trackpad/touch swipes from triggering browser Back/Forward navigation
     // (especially in Safari and when wheel events hit gutter/header/edges outside .plot).
     const onGlobalWheel = (e: WheelEvent) => {
@@ -241,10 +249,6 @@ export function App() {
       e.preventDefault()
     }
     if (bridge.readOnly) {
-      window.addEventListener('dragenter', onDragEnter)
-      window.addEventListener('dragover', onDragOver)
-      window.addEventListener('dragleave', onDragLeave)
-      window.addEventListener('drop', onDrop)
       window.addEventListener('wheel', onGlobalWheel, { passive: false })
     }
 
@@ -267,11 +271,13 @@ export function App() {
       offSave()
       if (timer !== undefined) clearTimeout(timer)
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('dragenter', onDragEnter)
+      window.removeEventListener('dragover', onDragOver)
+      window.removeEventListener('dragleave', onDragLeave)
+      window.removeEventListener('drop', onDrop)
+      window.removeEventListener('dragend', resetDrag)
+      window.removeEventListener('blur', resetDrag)
       if (bridge.readOnly) {
-        window.removeEventListener('dragenter', onDragEnter)
-        window.removeEventListener('dragover', onDragOver)
-        window.removeEventListener('dragleave', onDragLeave)
-        window.removeEventListener('drop', onDrop)
         window.removeEventListener('wheel', onGlobalWheel)
       }
       offMenu()
@@ -296,10 +302,16 @@ export function App() {
       <SignalPickerModal />
       <ScriptsModal />
       {draggingFile && (
-        <div className="web-drop-overlay" aria-hidden="true">
-          <div className="web-drop-card">
-            <div className="web-drop-title">Drop capture to inspect locally</div>
-            <div className="web-drop-sub">.sr, .csv, .fst, .vcd, or .ghw — 100% local in your browser, nothing is uploaded</div>
+        <div className="file-drop-overlay" data-testid="file-drop-overlay" aria-hidden="true">
+          <div className="file-drop-card">
+            <div className="file-drop-title">
+              {bridge.readOnly ? 'Drop capture to inspect locally' : 'Drop capture to open'}
+            </div>
+            <div className="file-drop-sub">
+              {bridge.readOnly
+                ? '.sr, .csv, .fst, .vcd, or .ghw — 100% local in your browser, nothing is uploaded'
+                : '.sr, .csv, .fst, .vcd, or .ghw'}
+            </div>
           </div>
         </div>
       )}

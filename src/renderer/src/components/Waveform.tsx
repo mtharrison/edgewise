@@ -840,9 +840,10 @@ export function Waveform() {
   }, [])
 
   const onTrackDragOver = useCallback((key: string, e: React.DragEvent) => {
+    if (!dragKeyRef.current) return
     e.preventDefault()
     e.dataTransfer.dropEffect = 'move'
-    if (dragKeyRef.current) setDropTarget(key)
+    setDropTarget(key)
   }, [])
 
   const endDrag = useCallback(() => {
@@ -853,6 +854,7 @@ export function Waveform() {
 
   const handleDrop = useCallback(
     (targetKey: string, e: React.DragEvent) => {
+      if (Array.from(e.dataTransfer?.types ?? []).includes('Files') && !dragKeyRef.current) return
       e.preventDefault()
       const from = dragKeyRef.current || e.dataTransfer.getData('text/plain')
       if (from && from !== targetKey) reorderTrack(from, targetKey)
@@ -961,11 +963,7 @@ export function Waveform() {
                 draggable
                 title="Drag to reorder"
                 onDragStart={(e) => beginDrag(key, e)}
-                onDragOver={(e) => {
-                  e.preventDefault()
-                  e.dataTransfer.dropEffect = 'move'
-                  if (dragKeyRef.current) setDropTarget(key)
-                }}
+                onDragOver={(e) => onTrackDragOver(key, e)}
                 onDrop={(e) => handleDrop(key, e)}
                 onDragEnd={endDrag}
               >
@@ -1417,7 +1415,7 @@ function EmptyState() {
     <div className="empty">
       <div className="empty-title">{state === 'waiting' ? 'Waiting for trigger…' : 'No capture yet'}</div>
       <div className="empty-sub">
-        Press <kbd>Space</kbd> to start, <kbd>{MOD_SYM}O</kbd> to open a .sr, .csv, .fst, .vcd, or .ghw file, or <kbd>{MOD_SYM}K</kbd> for commands
+        Press <kbd>Space</kbd> to start, drop or press <kbd>{MOD_SYM}O</kbd> to open a .sr, .csv, .fst, .vcd, or .ghw file, or <kbd>{MOD_SYM}K</kbd> for commands
       </div>
     </div>
   )

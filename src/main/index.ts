@@ -3,6 +3,7 @@ import { createRequire } from 'module'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
+import { pathToFileURL } from 'url'
 import { resolveWinusbHelperPath, runElevatedWinusbInstall, type WinUsbInstallResult } from './winusb'
 import { installLinuxUdevRules, resolveUdevRulesPath, type LinuxUdevInstallResult } from './linux-udev'
 import { SigrokHost, type SigrokDecoderConfig, type SigrokDecoderInfo } from './sigrok-host'
@@ -270,6 +271,13 @@ function createWindow() {
   })
   win.once('ready-to-show', () => win?.show())
   win.on('closed', () => (win = null))
+  win.webContents.on('will-navigate', (event, url) => {
+    const devUrl = process.env.ELECTRON_RENDERER_URL
+    if (devUrl && url.startsWith(devUrl)) return
+    const rendererFile = pathToFileURL(join(__dirname, '../renderer/index.html')).href
+    if (url === rendererFile || url.startsWith(`${rendererFile}#`)) return
+    event.preventDefault()
+  })
   if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else win.loadFile(join(__dirname, '../renderer/index.html'))
 }

@@ -76,3 +76,18 @@ The system SHALL export decoded annotations from one or all active analyzers to 
 #### Scenario: Export decoded CSV
 - **WHEN** the user exports decoded annotations as CSV after decoding a capture
 - **THEN** a CSV file is written with trigger-relative timestamps and all decoded values
+
+### Requirement: Drag-and-drop capture open
+The desktop app SHALL allow users to drag and drop supported capture and simulation files (`.sr`, `.csv`, `.fst`, `.vcd`, `.ghw`) onto the window to open them. While dragging files over the window, the app SHALL display a visual drop overlay. Dropping a supported file SHALL open it using the same loading path as Open (including `.sr` session restore and the Signal Picker for wide or hierarchical simulation files). Dropping an unsupported file SHALL show an error notification, keep any currently loaded capture unchanged, and prevent the window from navigating away from the app. Dragging channel, bus, analog, or decoder tracks in the waveform gutter to reorder SHALL NOT show the file-drop overlay or interfere with OS file drops.
+
+#### Scenario: Drop a supported capture or simulation file
+- **WHEN** a user drags a `.sr`, `.csv`, `.fst`, `.vcd`, or `.ghw` file over the desktop window and drops it
+- **THEN** a drop overlay is visible while hovering, hides on drop, and the file opens in the workspace (showing the Signal Picker first when required for simulation files)
+
+#### Scenario: Drop an unsupported file
+- **WHEN** a user drops a file whose extension is not `.sr`, `.csv`, `.fst`, `.vcd`, or `.ghw` onto the desktop window
+- **THEN** an error notification explains the unsupported file type, the existing capture remains loaded, and the window does not navigate
+
+#### Scenario: Track drag-to-reorder does not conflict with file drop
+- **WHEN** a user drags a channel, bus, analog, or decoder track row in the gutter to reorder it
+- **THEN** the track reorders without showing the file-drop overlay, and dropping an OS file over the gutter still opens the file instead of reordering tracks
