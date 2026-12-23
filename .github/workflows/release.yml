@@ -39,10 +39,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         env:
-          # Option A: Standard Authenticode PFX certificate (base64 .pfx + password).
+          # Option A: Certum Open Source / SimplySign cloud certificate (via Le-Syl21/ssign).
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          CERTUM_CARD: ${{ secrets.CERTUM_CARD }}
+          CERTUM_CERT_SERIAL: ${{ secrets.CERTUM_CERT_SERIAL }}
+          # Option B: Standard Authenticode PFX certificate (base64 .pfx + password).
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          # Option B: Microsoft Azure Trusted Signing (Artifact Signing).
+          # Option C: Microsoft Azure Trusted Signing (Artifact Signing).
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -51,7 +56,40 @@ jobs:
           AZURE_SIGN_PROFILE: ${{ secrets.AZURE_SIGN_PROFILE }}
           AZURE_SIGN_PUBLISHER: ${{ secrets.AZURE_SIGN_PUBLISHER }}
         run: |
-          if [ -n "$AZURE_SIGN_ENDPOINT" ] && [ -n "$AZURE_SIGN_ACCOUNT" ] && [ -n "$AZURE_SIGN_PROFILE" ] && [ -n "$AZURE_SIGN_PUBLISHER" ]; then
+          set -euo pipefail
+          if [ -n "$CERTUM_EMAIL" ] && [ -n "$CERTUM_OTP" ]; then
+            SSIGN_ZIP="$RUNNER_TEMP/ssign.zip"
+            SSIGN_DIR="$RUNNER_TEMP/ssign"
+            SSIGN_URL="https://github.com/Le-Syl21/ssign/releases/download/v0.1.13/ssign-windows-x86_64.zip"
+            SSIGN_SHA256="0a24ab7c4f569c04f04434619606bcaee3aa48b4967828067bf9ff1fedaed69f"
+            curl -fsSL "$SSIGN_URL" -o "$SSIGN_ZIP"
+            node -e "
+              const fs = require('node:fs');
+              const crypto = require('node:crypto');
+              const actual = crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex');
+              if (actual !== process.argv[2]) {
+                console.error('ssign checksum mismatch: expected ' + process.argv[2] + ', got ' + actual);
+                process.exit(1);
+              }
+            " "$SSIGN_ZIP" "$SSIGN_SHA256"
+            pwsh -NoProfile -Command "Expand-Archive -Force -Path '$SSIGN_ZIP' -DestinationPath '$SSIGN_DIR'"
+            SSIGN_BIN="$(pwsh -NoProfile -Command "\$f = Get-ChildItem -Path '$SSIGN_DIR' -Filter 'ssign.exe' -File -Recurse | Select-Object -First 1; if (-not \$f) { exit 1 }; Write-Output \$f.FullName")"
+            SSIGN_BIN="${SSIGN_BIN%$'\r'}"
+            {
+              echo "SSIGN_BIN=$SSIGN_BIN"
+              echo "WINDOWS_SIGN_MODE=certum"
+              echo "WINDOWS_SIGNED=true"
+            } >> "$GITHUB_ENV"
+            export SSIGN_BIN
+            npm run build
+            node scripts/fetch-firmware.mjs
+            npx electron-builder --publish never "-c.win.signtoolOptions.sign=./scripts/sign-windows.cjs"
+            node scripts/check-bundle.mjs
+          elif [ -n "$AZURE_SIGN_ENDPOINT" ] && [ -n "$AZURE_SIGN_ACCOUNT" ] && [ -n "$AZURE_SIGN_PROFILE" ] && [ -n "$AZURE_SIGN_PUBLISHER" ]; then
+            {
+              echo "WINDOWS_SIGN_MODE=azure"
+              echo "WINDOWS_SIGNED=true"
+            } >> "$GITHUB_ENV"
             npm run build
             node scripts/fetch-firmware.mjs
             npx electron-builder --publish never \
@@ -60,6 +98,12 @@ jobs:
               "-c.win.azureSignOptions.certificateProfileName=$AZURE_SIGN_PROFILE" \
               "-c.win.azureSignOptions.publisherName=$AZURE_SIGN_PUBLISHER"
             node scripts/check-bundle.mjs
+          elif [ -n "$WIN_CSC_LINK" ] && [ -n "$WIN_CSC_KEY_PASSWORD" ]; then
+            {
+              echo "WINDOWS_SIGN_MODE=pfx"
+              echo "WINDOWS_SIGNED=true"
+            } >> "$GITHUB_ENV"
+            npm run package
           else
             npm run package
           fi
@@ -95,7 +139,13 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK == '' && 'false' || 'true' }}
       - name: Build standalone CLI
         shell: bash
+        env:
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          CERTUM_CARD: ${{ secrets.CERTUM_CARD }}
+          CERTUM_CERT_SERIAL: ${{ secrets.CERTUM_CERT_SERIAL }}
         run: |
+          set -euo pipefail
           cargo build --release -p edgewise-cli
           mkdir -p dist
           case "${{ matrix.os }}" in
@@ -106,10 +156,46 @@ jobs:
             *)              target="${{ matrix.os }}" ;;
           esac
           if [ "${{ runner.os }}" = "Windows" ]; then
+            if [ "${WINDOWS_SIGN_MODE:-}" = "certum" ]; then
+              node scripts/sign-windows.cjs target/release/edgewise.exe
+            fi
             pwsh -NoProfile -Command "Compress-Archive -Force -Path 'target/release/edgewise.exe' -DestinationPath 'dist/edgewise-cli-${target}.zip'"
           else
             tar -czf "dist/edgewise-cli-${target}.tar.gz" -C target/release edgewise
           fi
+      - name: Verify Windows signatures
+        if: runner.os == 'Windows' && env.WINDOWS_SIGNED == 'true'
+        shell: pwsh
+        run: |
+          $files = @(
+            'dist/win-unpacked/Edgewise.exe',
+            'dist/win-unpacked/resources/native/edgewise-winusb.exe',
+            'dist/win-unpacked/resources/native/logic.node'
+          )
+          $installers = Get-ChildItem -Path 'dist' -Filter 'Edgewise-*.exe' -File | ForEach-Object { $_.FullName }
+          if (-not $installers -or $installers.Count -eq 0) {
+            Write-Error 'No dist/Edgewise-*.exe installer found to verify.'
+            exit 1
+          }
+          $files += $installers
+          if ($env:WINDOWS_SIGN_MODE -eq 'certum') {
+            $files += 'target/release/edgewise.exe'
+          }
+          $failed = $false
+          foreach ($f in $files) {
+            if (-not (Test-Path $f)) {
+              Write-Error "Missing expected signed file: $f"
+              $failed = $true
+              continue
+            }
+            $sig = Get-AuthenticodeSignature -FilePath $f
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '(none)' }
+            Write-Host "$($sig.Status): $f | $subject"
+            if ($sig.Status -ne 'Valid') {
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}
@@ -131,8 +217,21 @@ jobs:
         with:
           path: installers
           merge-multiple: true
-      # Update the notes once Windows signing credentials are configured above.
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "macOS builds are signed and notarized. Windows builds are not code-signed yet, so Windows may warn about an unknown publisher." --generate-notes installers/*
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          AZURE_SIGN_ENDPOINT: ${{ secrets.AZURE_SIGN_ENDPOINT }}
+          AZURE_SIGN_ACCOUNT: ${{ secrets.AZURE_SIGN_ACCOUNT }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if { [ -n "$CERTUM_EMAIL" ] && [ -n "$CERTUM_OTP" ]; } || \
+             { [ -n "$AZURE_SIGN_ENDPOINT" ] && [ -n "$AZURE_SIGN_ACCOUNT" ]; } || \
+             { [ -n "$WIN_CSC_LINK" ] && [ -n "$WIN_CSC_KEY_PASSWORD" ]; }; then
+            NOTES="macOS builds are signed and notarized. Windows builds are code-signed."
+          else
+            NOTES="macOS builds are signed and notarized. Windows builds are not code-signed yet, so Windows may warn about an unknown publisher."
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "$NOTES" --generate-notes installers/*
