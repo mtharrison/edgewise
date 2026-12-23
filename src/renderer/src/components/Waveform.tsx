@@ -1,12 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, FolderTree, GripVertical, Rows3, Zap } from 'lucide-react'
+import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, FolderOpen, FolderTree, GripVertical, Rows3, Sparkles, Zap } from 'lucide-react'
 import { bridge, engine } from '../api'
 import {
   addMarker,
   clearMarkers,
   cycleTrigger,
   frameSpan,
+  loadWebDemo,
   moveMarker,
+  openFile,
   panBy,
   reopenSimPicker,
   reorderTrack,
@@ -1391,6 +1393,24 @@ function EmptyState() {
   const samples = useStore((s) => s.status.samples)
   const state = useStore((s) => s.status.state)
   if (samples > 0 || state === 'running') return null
+  if (bridge.readOnly) {
+    return (
+      <div className="empty">
+        <div className="empty-title">Drop a .sr, .fst, .vcd, or .ghw capture here</div>
+        <div className="empty-sub">Processed 100% locally in your browser — nothing is uploaded.</div>
+        <div className="empty-actions">
+          <button className="web-cta-btn" data-testid="empty-import-btn" onClick={openFile}>
+            <FolderOpen size={14} />
+            Import Capture…
+          </button>
+          <button className="web-ghost-btn" data-testid="empty-demo-btn" onClick={() => void loadWebDemo()}>
+            <Sparkles size={14} />
+            Load Mixed-Signal Demo
+          </button>
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="empty">
       <div className="empty-title">{state === 'waiting' ? 'Waiting for trigger…' : 'No capture yet'}</div>

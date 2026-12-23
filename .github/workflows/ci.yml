@@ -37,3 +37,34 @@ jobs:
           name: ui-checks
           path: ui-checks/
           if-no-files-found: ignore
+
+  web-viewer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          electron: 'false'
+      - name: Add wasm32 target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Install wasm-bindgen CLI (pinned 0.2.130)
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL -o /tmp/wasm-bindgen.tar.gz \
+            https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  /tmp/wasm-bindgen.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/wasm-bindgen.tar.gz -C /tmp
+          cp /tmp/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen "$HOME/.cargo/bin/"
+          rm -rf /tmp/wasm-bindgen.tar.gz /tmp/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+          wasm-bindgen --version
+      - name: Build WASM web viewer
+        run: npm run build:viewer
+      - name: Smoke test web viewer
+        run: node scripts/checks/web-viewer.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: web-viewer-checks
+          path: ui-checks/web-viewer.png
+          if-no-files-found: ignore

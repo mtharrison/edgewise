@@ -8,7 +8,9 @@ use crate::bursts::{self, SegmentDetail, SegmentPage};
 use crate::capture::{channel_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::contracts::{self, TimingContractResult, TimingContractRule};
 use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, ProtocolFrame, TerminalLine};
-use crate::devices::{self, sigrok};
+use crate::devices;
+#[cfg(feature = "hardware")]
+use crate::devices::sigrok;
 use crate::diff::{
     self, CaptureDiffReport, DiffAnchor, ReferenceCapture, ReferenceDecoder, ReferenceSummary,
 };
@@ -22,6 +24,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread::JoinHandle;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -123,6 +126,7 @@ pub struct DecoderFrames {
     pub frames: Vec<ProtocolFrame>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Acquisition {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
@@ -172,14 +176,18 @@ struct Decoder {
 
 pub struct Engine {
     fw_dirs: Mutex<Vec<PathBuf>>,
+    #[cfg(feature = "hardware")]
     sigrok_path: Mutex<Option<PathBuf>>,
+    #[cfg(feature = "hardware")]
     sigrok_cli: Mutex<Option<sigrok::Cli>>,
     /// Result of the last rescan, reused by every listing.
+    #[cfg(feature = "hardware")]
     sigrok_devices: Mutex<Vec<sigrok::SigrokDevice>>,
     raw_capture: Mutex<Arc<Capture>>,
     capture: Mutex<Arc<Capture>>,
     glitch_filter_samples: AtomicU64,
     capture_id: AtomicU64,
+    #[cfg(not(target_arch = "wasm32"))]
     acq: Mutex<Option<Acquisition>>,
     status: Arc<Mutex<Status>>,
     decoders: Mutex<HashMap<u32, Decoder>>,
@@ -200,13 +208,17 @@ impl Engine {
         let initial = Arc::new(Capture::new(1_000_000, 8));
         Engine {
             fw_dirs: Mutex::new(Vec::new()),
+            #[cfg(feature = "hardware")]
             sigrok_path: Mutex::new(None),
+            #[cfg(feature = "hardware")]
             sigrok_cli: Mutex::new(None),
+            #[cfg(feature = "hardware")]
             sigrok_devices: Mutex::new(Vec::new()),
             raw_capture: Mutex::new(initial.clone()),
             capture: Mutex::new(initial),
             glitch_filter_samples: AtomicU64::new(0),
             capture_id: AtomicU64::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
             acq: Mutex::new(None),
             status: Arc::new(Mutex::new(Status::default())),
             decoders: Mutex::new(HashMap::new()),
@@ -223,26 +235,42 @@ impl Engine {
 
     /// Copies Saleae Logic 8 firmware out of an installed Saleae Logic 2 into the
     /// first firmware folder. Call only after the user has agreed to the copy.
+    #[cfg(feature = "hardware")]
     pub fn import_saleae_firmware(&self, source_path: Option<PathBuf>) -> Result<usize, String> {
         devices::saleae::import_from_logic2_path(&self.fw_dirs.lock(), source_path.as_deref())
     }
 
     /// Path to use for `sigrok-cli` instead of searching for it.
+    #[cfg(feature = "hardware")]
     pub fn set_sigrok_path(&self, path: Option<PathBuf>) {
         *self.sigrok_path.lock() = path;
     }
 
     /// Cheap: never runs `sigrok-cli`; sigrok devices come from the last rescan.
     pub fn list_devices(&self) -> Vec<devices::DeviceInfo> {
-        devices::list(&self.fw_dirs.lock(), &self.sigrok_devices.lock())
+        #[cfg(feature = "hardware")]
+        {
+            devices::list(&self.fw_dirs.lock(), &self.sigrok_devices.lock())
+        }
+        #[cfg(not(feature = "hardware"))]
+        {
+            devices::list_demo_only()
+        }
     }
 
     /// Slow (up to ~10 s): locates `sigrok-cli`, scans for its devices, then lists.
+    #[cfg(feature = "hardware")]
     pub fn rescan_devices(&self) -> Vec<devices::DeviceInfo> {
         self.rescan_with(std::env::var("EDGEWISE_SIGROK_DRIVERS").ok().as_deref(), &sigrok::TIMEOUTS);
         self.list_devices()
     }
 
+    #[cfg(not(feature = "hardware"))]
+    pub fn rescan_devices(&self) -> Vec<devices::DeviceInfo> {
+        self.list_devices()
+    }
+
+    #[cfg(feature = "hardware")]
     fn rescan_with(&self, extra: Option<&str>, t: &sigrok::Timeouts) {
         let given = self.sigrok_path.lock().clone();
         let candidates = sigrok::candidates(std::env::var_os("PATH").as_deref());
@@ -257,6 +285,7 @@ impl Engine {
     }
 
     /// The `sigrok-cli` found by the last rescan, or where to download it.
+    #[cfg(feature = "hardware")]
     pub fn sigrok_status(&self) -> sigrok::Status {
         sigrok::Status::of(self.sigrok_cli.lock().as_ref())
     }
@@ -298,8 +327,13 @@ impl Engine {
 
     pub fn start(&self, opts: StartOptions) -> Result<(), String> {
         self.stop();
-        let fw = self.fw_dirs.lock().clone();
-        let mut driver = devices::open(&opts.device_id, &fw, &self.sigrok_devices.lock())?;
+        #[cfg(feature = "hardware")]
+        let mut driver = {
+            let fw = self.fw_dirs.lock().clone();
+            devices::open(&opts.device_id, &fw, &self.sigrok_devices.lock())?
+        };
+        #[cfg(not(feature = "hardware"))]
+        let mut driver = devices::open_demo_only(&opts.device_id)?;
         if let Some(v) = opts.voltage_threshold {
             driver.set_voltage_threshold(v);
         }
@@ -319,63 +353,73 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let status = self.status.clone();
         let stop2 = stop.clone();
-        let thread = std::thread::Builder::new()
-            .name("acquisition".into())
-            .spawn(move || {
-                let unit = unitsize_for_channels(channels);
-                let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit);
-                let capped = capped && opts.sample_limit == 0;
-                let feeder = std::cell::RefCell::new(Feeder::with_pulse(
-                    cap,
-                    unit,
-                    opts.sample_limit,
-                    &opts.trigger,
-                    opts.pulse_trigger.as_ref(),
-                    opts.pretrigger,
-                    pre_samples,
-                ));
-                let mut announced = false;
-                let mut analog_sink = |ch: usize, samples: &[f32]| {
-                    feeder.borrow_mut().stage_analog(ch, samples);
-                };
-                let mut sink = |d: &[u8]| {
-                    let mut f = feeder.borrow_mut();
-                    if !announced {
-                        status.lock().state = if f.armed() { AcqState::Waiting } else { AcqState::Running };
-                        announced = true;
-                    }
-                    let was_armed = f.armed();
-                    let more = f.push(d);
-                    if was_armed && !f.armed() {
-                        let mut st = status.lock();
-                        st.state = AcqState::Running;
-                        // Only a full ring was cut by the cap; a shorter one holds all there was.
-                        if capped && f.trigger_at() == Some(pre_samples) {
-                            st.pretrigger_kept = Some(pre_samples as f64 / opts.samplerate as f64);
-                        }
-                    }
-                    more
-                };
-                let progress = |m: &str| status.lock().message = m.to_string();
-                let res = driver.acquire_mixed(opts.samplerate, &mut sink, &mut analog_sink, &stop2, &progress);
-                let mut st = status.lock();
-                match res {
-                    Ok(()) => {
-                        st.state = AcqState::Done;
-                        st.message.clear();
-                    }
-                    Err(e) => {
-                        st.state = AcqState::Error;
-                        st.message = e;
+        let run_acq = move || {
+            let unit = unitsize_for_channels(channels);
+            let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit);
+            let capped = capped && opts.sample_limit == 0;
+            let feeder = std::cell::RefCell::new(Feeder::with_pulse(
+                cap,
+                unit,
+                opts.sample_limit,
+                &opts.trigger,
+                opts.pulse_trigger.as_ref(),
+                opts.pretrigger,
+                pre_samples,
+            ));
+            let mut announced = false;
+            let mut analog_sink = |ch: usize, samples: &[f32]| {
+                feeder.borrow_mut().stage_analog(ch, samples);
+            };
+            let mut sink = |d: &[u8]| {
+                let mut f = feeder.borrow_mut();
+                if !announced {
+                    status.lock().state = if f.armed() { AcqState::Waiting } else { AcqState::Running };
+                    announced = true;
+                }
+                let was_armed = f.armed();
+                let more = f.push(d);
+                if was_armed && !f.armed() {
+                    let mut st = status.lock();
+                    st.state = AcqState::Running;
+                    // Only a full ring was cut by the cap; a shorter one holds all there was.
+                    if capped && f.trigger_at() == Some(pre_samples) {
+                        st.pretrigger_kept = Some(pre_samples as f64 / opts.samplerate as f64);
                     }
                 }
-            })
-            .map_err(|e| e.to_string())?;
-        *self.acq.lock() = Some(Acquisition { stop, thread });
+                more
+            };
+            let progress = |m: &str| status.lock().message = m.to_string();
+            let res = driver.acquire_mixed(opts.samplerate, &mut sink, &mut analog_sink, &stop2, &progress);
+            let mut st = status.lock();
+            match res {
+                Ok(()) => {
+                    st.state = AcqState::Done;
+                    st.message.clear();
+                }
+                Err(e) => {
+                    st.state = AcqState::Error;
+                    st.message = e;
+                }
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let thread = std::thread::Builder::new()
+                .name("acquisition".into())
+                .spawn(run_acq)
+                .map_err(|e| e.to_string())?;
+            *self.acq.lock() = Some(Acquisition { stop, thread });
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = stop;
+            run_acq();
+        }
         Ok(())
     }
 
     pub fn stop(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(a) = self.acq.lock().take() {
             a.stop.store(true, Ordering::Relaxed);
             let _ = a.thread.join();
@@ -466,11 +510,63 @@ impl Engine {
         Ok(LoadedCapture { names, session, sim: None })
     }
 
+    /// Load a `.sr`, `.fst`, `.vcd`, or `.ghw` capture from raw bytes (used by the web viewer).
+    pub fn load_session_bytes(&self, bytes: &[u8], label: &str) -> Result<LoadedCapture, String> {
+        if sim::is_sim_filename(label) {
+            return self.load_sim_bytes(bytes, label, None);
+        }
+        self.stop();
+        let (cap, names, session) = crate::formats::load_sr_bytes(bytes, label)?;
+        self.replace_capture(Arc::new(cap));
+        {
+            let mut st = self.status.lock();
+            st.state = AcqState::Done;
+            st.message.clear();
+            st.pretrigger_kept = None;
+        }
+        if let Some(ref s) = session {
+            if s.glitch_filter > 1 {
+                self.set_glitch_filter(s.glitch_filter);
+            }
+        }
+        Ok(LoadedCapture { names, session, sim: None })
+    }
+
     // ---- simulation waveforms (wellen: FST, VCD, GHW) ----
 
     /// Fast header-only inspection of a `.fst`, `.vcd`, or `.ghw` file for the Signal Picker.
     pub fn inspect_sim(&self, path: &std::path::Path) -> Result<SimInspectResult, String> {
         sim::inspect_sim_file(path)
+    }
+
+    /// Fast header-only inspection of a `.fst`, `.vcd`, or `.ghw` buffer in memory.
+    pub fn inspect_sim_bytes(&self, bytes: &[u8], label: &str) -> Result<SimInspectResult, String> {
+        sim::inspect_sim_bytes(bytes, label)
+    }
+
+    /// Lazily load selected (or smart-default) scalar pins and multi-bit bus tracks
+    /// from a `.fst`, `.vcd`, or `.ghw` simulation buffer in memory.
+    pub fn load_sim_bytes(
+        &self,
+        bytes: &[u8],
+        label: &str,
+        selected_vars: Option<&[usize]>,
+    ) -> Result<LoadedCapture, String> {
+        self.stop();
+        let loaded = sim::load_sim_bytes(bytes, label, selected_vars)?;
+        let sim_meta = loaded.sim_data.meta();
+        self.replace_capture_with_sim(Arc::new(loaded.capture), Some(Arc::new(loaded.sim_data)));
+        {
+            let mut st = self.status.lock();
+            st.state = AcqState::Done;
+            st.message.clear();
+            st.pretrigger_kept = None;
+        }
+        Ok(LoadedCapture {
+            names: loaded.channel_names,
+            session: None,
+            sim: Some(sim_meta),
+        })
     }
 
     /// Lazily load selected (or smart-default) scalar pins and multi-bit bus tracks
@@ -665,6 +761,41 @@ impl Engine {
             channels,
             decoders: Vec::new(),
             source_label,
+            from_file: true,
+        };
+        let summary = diff::build_summary(&ref_cap);
+        *self.reference.lock() = Some(ref_cap);
+        Ok(summary)
+    }
+
+    pub fn load_reference_bytes(
+        &self,
+        bytes: &[u8],
+        label: &str,
+        selected_vars: Option<&[usize]>,
+    ) -> Result<ReferenceSummary, String> {
+        let (cap, channels) = if sim::is_sim_filename(label) {
+            let loaded = sim::load_sim_bytes(bytes, label, selected_vars)?;
+            (loaded.capture, loaded.channel_names)
+        } else {
+            let (cap, names, _) = crate::formats::load_sr_bytes(bytes, label)?;
+            (cap, names)
+        };
+        let snap = cap.snapshot();
+        if snap.len == 0 {
+            return Err("Reference file contains 0 samples".into());
+        }
+        if snap.meta.channels == 0 {
+            return Err("Reference simulation contains 0 scalar channels to compare".into());
+        }
+        let ref_cap = ReferenceCapture {
+            capture: Arc::new(cap),
+            samplerate: snap.meta.samplerate,
+            trigger: snap.meta.trigger,
+            marker_a: None,
+            channels,
+            decoders: Vec::new(),
+            source_label: label.to_string(),
             from_file: true,
         };
         let summary = diff::build_summary(&ref_cap);
@@ -997,7 +1128,7 @@ impl Engine {
             d.busy.clone(),
             self.decode_gen.clone(),
         );
-        std::thread::spawn(move || {
+        let run_decode = move || {
             let (result, new_frames) = config.decode_with_frames(&snap, &cancel);
             if !cancel.load(Ordering::Relaxed) {
                 *rows.write() = result;
@@ -1005,7 +1136,11 @@ impl Engine {
                 busy.store(false, Ordering::Release);
                 gen.fetch_add(1, Ordering::Release);
             }
-        });
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(run_decode);
+        #[cfg(target_arch = "wasm32")]
+        run_decode();
     }
 
     pub fn annotations(&self, id: u32, row: usize, start: u64, end: u64, min_w: f64, limit: usize) -> Vec<Annotation> {
@@ -1500,5 +1635,64 @@ esac"#,
             ts64.transitions,
             vec![(10, bit63 | bit55), (25, bit55), (40, 0)]
         );
+    }
+
+    #[test]
+    fn byte_loaders_round_trip_sr_vcd_reference_and_reject_malformed() {
+        // 1. Round-trip an .sr archive via raw bytes.
+        let e = Engine::new();
+        let cap = Capture::new(1_000_000, 4);
+        let samples = vec![0x00u8, 0x01, 0x03, 0x02, 0x00, 0x05, 0x07, 0x04];
+        cap.append(&samples);
+        e.replace_capture(Arc::new(cap));
+        let names = vec!["TX".to_string(), "SCL".to_string(), "SDA".to_string(), "CS".to_string()];
+        let sr_path = std::env::temp_dir().join(format!("edgewise-byte-loader-{}.sr", std::process::id()));
+        crate::formats::save_sr(&e.snapshot(), &names, &sr_path).unwrap();
+        let sr_bytes = std::fs::read(&sr_path).unwrap();
+        let _ = std::fs::remove_file(&sr_path);
+
+        let e2 = Engine::new();
+        let loaded_sr = e2.load_session_bytes(&sr_bytes, "capture.sr").unwrap();
+        assert_eq!(loaded_sr.names, names);
+        assert!(loaded_sr.sim.is_none());
+        assert_eq!(e2.status().samples, samples.len() as u64);
+        assert_eq!(e2.status().samplerate, 1_000_000);
+
+        // 2. Inspect and load VCD simulation from bytes.
+        let vcd = b"$timescale 1ns $end\n\
+$scope module top $end\n\
+$var wire 1 ! clk $end\n\
+$var wire 1 \" rst $end\n\
+$upscope $end\n\
+$enddefinitions $end\n\
+#0\n0!\n1\"\n\
+#10\n1!\n\
+#20\n0!\n0\"\n\
+#30\n1!\n";
+        let info = e2.inspect_sim_bytes(vcd, "tb.vcd").unwrap();
+        assert_eq!(info.format, "vcd");
+        assert_eq!(info.total_signals, 2);
+
+        let loaded_vcd = e2.load_sim_bytes(vcd, "tb.vcd", None).unwrap();
+        assert_eq!(loaded_vcd.names, vec!["clk", "rst"]);
+        assert!(loaded_vcd.sim.is_some());
+        assert!(e2.status().samples > 0);
+
+        // load_session_bytes also auto-dispatches simulation filenames.
+        let loaded_vcd2 = e2.load_session_bytes(vcd, "tb.vcd").unwrap();
+        assert_eq!(loaded_vcd2.names, vec!["clk", "rst"]);
+        assert!(loaded_vcd2.sim.is_some());
+
+        // 3. Load reference from both .sr and .vcd bytes.
+        let ref_sr = e2.load_reference_bytes(&sr_bytes, "golden.sr", None).unwrap();
+        assert_eq!(ref_sr.channels, names);
+        let ref_vcd = e2.load_reference_bytes(vcd, "golden.vcd", None).unwrap();
+        assert_eq!(ref_vcd.channels, vec!["clk", "rst"]);
+
+        // 4. Malformed bytes return clean errors instead of panicking.
+        assert!(e2.load_session_bytes(b"not a valid zip", "bad.sr").is_err());
+        assert!(e2.inspect_sim_bytes(b"not a valid vcd", "bad.vcd").is_err());
+        assert!(e2.load_sim_bytes(b"not a valid fst", "bad.fst", None).is_err());
+        assert!(e2.load_reference_bytes(b"garbage", "bad.sr", None).is_err());
     }
 }

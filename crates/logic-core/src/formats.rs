@@ -113,9 +113,23 @@ pub fn load_sr(path: &Path) -> Result<(Capture, Vec<String>), String> {
 /// session metadata. Plain PulseView / `sigrok-cli` files without `edgewise.json`
 /// return `None` for the session with zero errors.
 pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option<EdgewiseSession>), String> {
-    let e = |err: &dyn std::fmt::Display| format!("Opening {}: {err}", path.display());
-    let file = std::fs::File::open(path).map_err(|x| e(&x))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|x| e(&x))?;
+    let label = path.display().to_string();
+    let file = std::fs::File::open(path).map_err(|x| format!("Opening {label}: {x}"))?;
+    load_sr_from_reader(file, &label)
+}
+
+/// Load a sigrok `.sr` archive from raw bytes (used by the in-browser WebAssembly viewer).
+pub fn load_sr_bytes(bytes: &[u8], label: &str) -> Result<(Capture, Vec<String>, Option<EdgewiseSession>), String> {
+    load_sr_from_reader(std::io::Cursor::new(bytes), label)
+}
+
+/// Load a sigrok `.sr` archive from any seekable reader along with optional `edgewise.json`.
+pub fn load_sr_from_reader<R: Read + std::io::Seek>(
+    reader: R,
+    label: &str,
+) -> Result<(Capture, Vec<String>, Option<EdgewiseSession>), String> {
+    let e = |err: &dyn std::fmt::Display| format!("Opening {label}: {err}");
+    let mut zip = zip::ZipArchive::new(reader).map_err(|x| e(&x))?;
     let mut meta = String::new();
     zip.by_name("metadata").map_err(|x| e(&x))?.read_to_string(&mut meta).map_err(|x| e(&x))?;
 
@@ -134,7 +148,7 @@ pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option
     let probes: usize = kv.get("total probes").and_then(|v| v.parse().ok()).unwrap_or(8);
     let unitsize: usize = kv.get("unitsize").and_then(|v| v.parse().ok()).unwrap_or(1);
     if unitsize == 0 {
-        return Err(format!("Opening {}: invalid unitsize 0", path.display()));
+        return Err(format!("Opening {label}: invalid unitsize 0"));
     }
     let rate = kv.get("samplerate").and_then(|v| parse_rate(v)).unwrap_or(1_000_000);
     let base = kv.get("capturefile").cloned().unwrap_or_else(|| "logic-1".into());

@@ -1854,9 +1854,7 @@ export async function loadSimSelection(
   }
 }
 
-export async function openFile() {
-  const path = await bridge.openDialog()
-  if (!path) return
+async function openPath(path: string) {
   if (isSimPath(path) && typeof engine.inspectSim === 'function') {
     try {
       const inspect = await engine.inspectSim(path)
@@ -1888,6 +1886,66 @@ export async function openFile() {
     toast(String((e as Error).message ?? e))
   } finally {
     loadingFile = false
+  }
+}
+
+export async function openFile() {
+  const path = await bridge.openDialog()
+  if (!path) return
+  await openPath(path)
+}
+
+export async function openDroppedFile(file: File) {
+  if (!bridge.registerDroppedFile) return
+  const path = await bridge.registerDroppedFile(file)
+  await openPath(path)
+}
+
+/** Loads the built-in mixed-signal demo synchronously and auto-decodes its protocols (web viewer). */
+export async function loadWebDemo() {
+  const existing = get().decoders
+  for (const d of existing) {
+    engine.removeDecoder(d.id)
+  }
+  const samplerate = 20_000_000
+  const sampleLimit = 400_000 // 20 ms — one complete UART, I²C, SPI, PWM + analog loop
+  set({
+    overrunRetry: null,
+    simMeta: null,
+    buses: [],
+    simPicker: null,
+    busHover: null,
+    decoders: [],
+    autoDetect: null,
+    markers: [],
+    markerRange: null,
+    segmentRules: [],
+    deviceId: 'demo',
+    deviceConnected: true,
+    samplerate,
+    channels: makeChannels(8),
+    follow: true,
+    contracts: resetContractEvaluationState(get().contracts),
+    pipeline: resetPipelineReportState(get().pipeline)
+  })
+  try {
+    await engine.start({
+      deviceId: 'demo',
+      samplerate,
+      sampleLimit,
+      trigger: [],
+      pulseTrigger: null,
+      pretrigger: 0,
+      pretriggerTime: 0
+    })
+    await pollStatus()
+    await runAutoDetect()
+    await applyAllDetected(true)
+    set({ autoDetect: null })
+    fit()
+    toast('Loaded mixed-signal demo (UART · I²C · SPI · PWM + Analog)')
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
   }
 }
 

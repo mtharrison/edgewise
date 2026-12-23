@@ -37,6 +37,8 @@ import type {
 } from './types'
 
 interface Bridge {
+  readOnly?: boolean
+  registerDroppedFile?: (file: File) => Promise<string>
   call: (method: string, ...args: unknown[]) => Promise<any>
   openDialog: () => Promise<string | null>
   saveDialog: (kind: 'sr' | 'vcd' | 'csv' | 'json') => Promise<string | null>

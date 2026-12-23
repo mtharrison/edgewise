@@ -2,6 +2,7 @@
 
 use super::{DeviceInfo, Driver};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
 pub const ID: &str = "demo";
@@ -190,7 +191,9 @@ impl Driver for Demo {
         let buf = pattern(rate);
         let analog = analog_pattern(rate);
         let chunk = ((rate / 100) as usize).max(1); // 10 ms
+        #[cfg(not(target_arch = "wasm32"))]
         let t0 = Instant::now();
+        #[cfg(not(target_arch = "wasm32"))]
         let mut sent = 0u64;
         let mut pos = 0usize;
         let mut tmp = Vec::with_capacity(chunk);
@@ -212,10 +215,13 @@ impl Driver for Demo {
             if !sink(&tmp) {
                 break;
             }
-            sent += chunk as u64;
-            let due = Duration::from_secs_f64(sent as f64 / rate as f64);
-            if let Some(wait) = due.checked_sub(t0.elapsed()) {
-                std::thread::sleep(wait);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                sent += chunk as u64;
+                let due = Duration::from_secs_f64(sent as f64 / rate as f64);
+                if let Some(wait) = due.checked_sub(t0.elapsed()) {
+                    std::thread::sleep(wait);
+                }
             }
         }
         Ok(())

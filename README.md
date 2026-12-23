@@ -7,7 +7,7 @@
 <p align="center">
   <strong>A modern, open-source logic analyzer and PulseView alternative.</strong><br>
   Rust core + Electron/React UI · Native FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware · 64ch + analog · 9 built-in decoders, plus sigrok's 130+ if installed · FST/VCD/GHW simulation · Standalone CLI.<br>
-  <a href="#edgewise-vs-pulseview-saleae-logic-2--gtkwave">Comparison</a> · <a href="#switching-from-pulseview">Switching from PulseView</a> · <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Decoders</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
+  <a href="https://edgewiselogic.dev/viewer/">Web Viewer</a> · <a href="#edgewise-vs-pulseview-saleae-logic-2--gtkwave">Comparison</a> · <a href="#switching-from-pulseview">Switching from PulseView</a> · <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Decoders</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
 </p>
 
 ![Edgewise 60 fps glide-zoom demo diving from a full mixed-signal capture into decoded UART, I²C, SPI, and PWM frames with synchronized analog voltage tracks](docs/media/hero-glide.gif)
@@ -19,6 +19,8 @@ Saleae's Logic 2 sets the bar for logic analyzer software: fast, polished, a ple
 PulseView is the open alternative, and the sigrok project behind it is a huge achievement. It supports a vast range of hardware, and Edgewise builds on its work, including the open `fx2lafw` firmware and out-of-process Python decoders. But the interface shows its age, and it can struggle with large captures.
 
 Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scales to **64 digital channels + mixed-signal analog tracks**, speaks natively to **$5 FX2 boards, genuine Saleae Logic 8, Raspberry Pi Pico (`sigrok-pico` / `gusmanb`), Sipeed SLogic (up to 800 MS/s), and `sigrok-cli` analyzers**, opens **RTL simulations (`.fst`, `.vcd`, `.ghw`)**, and ships a **standalone Rust CLI** for CI gating and Hardware-in-the-Loop (HIL) bench testing.
+
+Want to test an existing capture before installing? Open the read-only [**Edgewise Web Viewer**](https://edgewiselogic.dev/viewer/) — it runs `logic-core` compiled to WebAssembly 100% locally in your browser (nothing is uploaded) with drag-and-drop import for `.sr`, `.fst`, `.vcd`, and `.ghw` files plus a built-in mixed-signal demo.
 
 ## Edgewise vs. PulseView, Saleae Logic 2 & GTKWave
 

@@ -1,13 +1,19 @@
 //! Capture sources.
 
 pub mod demo;
+#[cfg(feature = "hardware")]
 pub mod fx2lafw;
+#[cfg(feature = "hardware")]
 pub mod pico;
+#[cfg(feature = "hardware")]
 pub mod saleae;
+#[cfg(feature = "hardware")]
 pub mod sigrok;
+#[cfg(feature = "hardware")]
 pub mod slogic;
 
 use serde::Serialize;
+#[cfg(feature = "hardware")]
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
@@ -71,6 +77,7 @@ pub trait Driver: Send {
 }
 
 /// A device that went quiet mid-capture; `why` is an optional " (reason)".
+#[cfg(feature = "hardware")]
 pub(crate) fn stall_message(samples: u64, why: &str) -> String {
     format!(
         "Device stopped sending after {samples} samples{why}. Captured data was kept. \
@@ -79,6 +86,7 @@ pub(crate) fn stall_message(samples: u64, why: &str) -> String {
 }
 
 /// Deterministic FNV-1a 64-bit hash of USB bus identifier and physical port chain.
+#[cfg(feature = "hardware")]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn port_key_from_parts(bus_id: &str, port_chain: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -96,6 +104,7 @@ pub(crate) fn port_key_from_parts(bus_id: &str, port_chain: &[u8]) -> u64 {
 }
 
 /// Stable-ish physical USB port identity, unchanged across device re-enumeration.
+#[cfg(feature = "hardware")]
 pub(crate) fn usb_port_key(d: &nusb::DeviceInfo) -> u64 {
     #[cfg(target_os = "macos")]
     {
@@ -119,6 +128,7 @@ pub(crate) fn usb_port_key(d: &nusb::DeviceInfo) -> u64 {
 /// child interface may be bound to WinUSB. Anything else (no driver, `CyUSB3`,
 /// `libusbK`, `libusb0`, vendor drivers) cannot be opened by `nusb` until WinUSB
 /// is installed.
+#[cfg(feature = "hardware")]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn driver_is_winusb_compatible(driver: Option<&str>) -> bool {
     matches!(
@@ -128,6 +138,7 @@ pub(crate) fn driver_is_winusb_compatible(driver: Option<&str>) -> bool {
 }
 
 /// On Windows, true when `d` is bound to a non-WinUSB driver (or has no driver).
+#[cfg(feature = "hardware")]
 pub(crate) fn usb_needs_winusb_driver(d: &nusb::DeviceInfo) -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -141,6 +152,7 @@ pub(crate) fn usb_needs_winusb_driver(d: &nusb::DeviceInfo) -> bool {
 }
 
 /// True when a `nusb::Error` indicates that Windows lacks a WinUSB driver binding.
+#[cfg(feature = "hardware")]
 pub(crate) fn is_missing_winusb_error(err: &nusb::Error) -> bool {
     if err.kind() == nusb::ErrorKind::Unsupported {
         return true;
@@ -150,6 +162,7 @@ pub(crate) fn is_missing_winusb_error(err: &nusb::Error) -> bool {
 }
 
 /// Clear user-facing message when a Windows board lacks a WinUSB driver binding.
+#[cfg(feature = "hardware")]
 pub(crate) fn missing_winusb_message(name: &str) -> String {
     format!(
         "{name} needs the Windows WinUSB driver before Edgewise can capture from it. \
@@ -158,6 +171,7 @@ pub(crate) fn missing_winusb_message(name: &str) -> String {
 }
 
 /// Native USB/serial boards (FX2, Saleae, Sipeed SLogic, Pico), then devices from the last sigrok scan, then Demo.
+#[cfg(feature = "hardware")]
 pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceInfo> {
     let mut v = fx2lafw::scan(fw_dirs);
     v.extend(saleae::scan(fw_dirs));
@@ -168,6 +182,12 @@ pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceI
     v
 }
 
+#[cfg(not(feature = "hardware"))]
+pub fn list_demo_only() -> Vec<DeviceInfo> {
+    vec![demo::info()]
+}
+
+#[cfg(feature = "hardware")]
 pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Result<Box<dyn Driver>, String> {
     if id == demo::ID {
         return Ok(Box::new(demo::Demo));
@@ -191,7 +211,15 @@ pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> R
     Err(format!("Unknown device {id}"))
 }
 
-#[cfg(test)]
+#[cfg(not(feature = "hardware"))]
+pub fn open_demo_only(id: &str) -> Result<Box<dyn Driver>, String> {
+    if id == demo::ID {
+        return Ok(Box::new(demo::Demo));
+    }
+    Err(format!("Device {id} is not available in the read-only web viewer"))
+}
+
+#[cfg(all(test, feature = "hardware"))]
 mod tests {
     use super::*;
 
