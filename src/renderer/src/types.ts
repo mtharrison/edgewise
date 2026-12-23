@@ -35,6 +35,14 @@ export interface WinUsbInstallResult {
   message: string
 }
 
+export type LinuxUdevInstallStatus = 'installed' | 'cancelled' | 'no_pkexec' | 'unsupported' | 'error'
+
+export interface LinuxUdevInstallResult {
+  status: LinuxUdevInstallStatus
+  message: string
+  fallbackCommand?: string
+}
+
 /** The `sigrok-cli` found by the last full scan, or where to download one. */
 export interface SigrokStatus {
   found: boolean

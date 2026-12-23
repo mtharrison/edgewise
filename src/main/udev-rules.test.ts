@@ -53,4 +53,15 @@ describe('Linux udev rules', () => {
     const target = read('electron-builder.yml').match(/build\/linux\/60-edgewise\.rules=\/usr\/lib\/udev\/rules\.d\/(\d+)-/)
     expect(Number(target?.[1])).toBeLessThan(73)
   })
+
+  it('reloads udev rules in deb.afterInstall and bundles the rules file for AppImage setup', () => {
+    const yml = read('electron-builder.yml')
+    expect(yml).toMatch(/afterInstall:\s*build\/linux\/after-install\.sh/)
+    expect(yml).toMatch(/from:\s*build\/linux[\s\S]*to:\s*linux[\s\S]*60-edgewise\.rules/)
+
+    const postinst = read('build/linux/after-install.sh').trim()
+    expect(postinst.startsWith('#!/bin/sh')).toBe(true)
+    expect(postinst).toContain('udevadm control --reload-rules')
+    expect(postinst).toContain('udevadm trigger')
+  })
 })

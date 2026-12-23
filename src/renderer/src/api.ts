@@ -11,6 +11,7 @@ import type {
   DiffAnchor,
   EdgewiseSession,
   FilteredPage,
+  LinuxUdevInstallResult,
   LoadedCapture,
   Measurement,
   PipelineSpec,
@@ -43,6 +44,7 @@ interface Bridge {
   openFirmwareFolder: () => Promise<void>
   chooseFirmware: (file: string) => Promise<boolean>
   installUsbDriver: (deviceId: string, deviceName: string, confirm?: boolean) => Promise<WinUsbInstallResult>
+  installLinuxUdevRules: (deviceName: string, confirm?: boolean) => Promise<LinuxUdevInstallResult>
   sigrokListDecoders?: (forceRefresh?: boolean) => Promise<SigrokHostStatus>
   sigrokSetDecodersDir?: (dir: string | null) => Promise<SigrokHostStatus>
   sigrokChooseDecodersDir?: () => Promise<SigrokHostStatus | null>

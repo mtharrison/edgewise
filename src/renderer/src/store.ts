@@ -170,6 +170,12 @@ export interface State {
   installingDriver: boolean
   /** Device id that failed to open due to a missing Windows WinUSB driver. */
   driverPromptDeviceId: string | null
+  /** True while installing Linux udev rules via pkexec. */
+  installingUdev: boolean
+  /** Device id that failed to open due to Linux USB/serial permission denied. */
+  linuxUdevPromptDeviceId: string | null
+  /** Manual udev command shown only if pkexec is unavailable. */
+  linuxUdevFallbackCmd: string | null
   samplerate: number
   duration: number
   /** Fraction of a timed capture kept before the trigger. */
@@ -226,6 +232,9 @@ export const useStore = create<State>(() => ({
   scanning: false,
   installingDriver: false,
   driverPromptDeviceId: null,
+  installingUdev: false,
+  linuxUdevPromptDeviceId: null,
+  linuxUdevFallbackCmd: null,
   samplerate: 20_000_000,
   duration: 0.1,
   pretrigger: 0.1,

@@ -167,7 +167,10 @@ export function selectDevice(id: string) {
   // A disconnected selection is only remembered so the picker can show it; once the
   // user picks something else it must not be reselected if it reappears.
   const nextDevices = !deviceConnected && prevId && prevId !== id ? devices.filter((d) => d.id !== prevId) : devices
-  const clearPrompt = prevId !== id ? { driverPromptDeviceId: null, overrunRetry: null } : {}
+  const clearPrompt =
+    prevId !== id
+      ? { driverPromptDeviceId: null, linuxUdevPromptDeviceId: null, linuxUdevFallbackCmd: null, overrunRetry: null }
+      : {}
   const thresholdPatch = dev.voltageThreshold
     ? {
         voltageThreshold: clampThreshold(
@@ -243,6 +246,21 @@ export function isMissingWinusbError(message: string): boolean {
   )
 }
 
+export function isLinuxUsbPermissionError(message: string): boolean {
+  const low = message.toLowerCase()
+  return (
+    low.includes('permission denied') ||
+    low.includes('eacces') ||
+    low.includes('insufficient permissions') ||
+    low.includes('operation not permitted') ||
+    low.includes('access denied')
+  )
+}
+
+export function dismissLinuxUdevPrompt() {
+  set({ linuxUdevPromptDeviceId: null, linuxUdevFallbackCmd: null })
+}
+
 export function isFx2Device(dev: DeviceInfo | undefined): boolean {
   return Boolean(dev && (dev.driver === 'fx2lafw' || dev.id.startsWith('fx2:')))
 }
@@ -316,9 +334,61 @@ export async function installUsbDriver(
   }
 }
 
+/**
+ * Installs Linux udev rules via `pkexec` (piped over stdin from the bundled
+ * `60-edgewise.rules`), then rescans devices automatically so the analyzer can
+ * be opened immediately without a terminal or reboot.
+ */
+export async function installLinuxUsbAccess(
+  device?: DeviceInfo,
+  opts: { confirm?: boolean; maxRescanAttempts?: number; rescanDelayMs?: number } = {}
+): Promise<boolean> {
+  if (get().installingUdev) return false
+  const dev = device ?? get().devices.find((d) => d.id === get().deviceId)
+  if (!dev) return false
+
+  set({ installingUdev: true })
+  try {
+    const res = await bridge.installLinuxUdevRules(dev.name, opts.confirm ?? false)
+    if (res.status === 'cancelled') return false
+    if (res.status !== 'installed') {
+      if (res.fallbackCommand) set({ linuxUdevFallbackCmd: res.fallbackCommand })
+      toast(res.message)
+      return false
+    }
+
+    const attempts = opts.maxRescanAttempts ?? 6
+    const delayMs = opts.rescanDelayMs ?? 300
+    for (let i = 0; i < attempts; i++) {
+      await refreshDevices()
+      if (get().deviceConnected && get().devices.some((d) => d.id === get().deviceId)) break
+      if (i + 1 < attempts && delayMs > 0) await sleep(delayMs)
+    }
+
+    set({ linuxUdevPromptDeviceId: null, linuxUdevFallbackCmd: null })
+    toast(`USB access granted for ${dev.name}`)
+    return true
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return false
+  } finally {
+    set({ installingUdev: false })
+  }
+}
+
 export async function startCapture() {
-  const { deviceId, deviceConnected, duration, channels, pretrigger, pretriggerTime, pulseTrigger, driverPromptDeviceId } =
-    get()
+  const {
+    deviceId,
+    deviceConnected,
+    duration,
+    channels,
+    pretrigger,
+    pretriggerTime,
+    pulseTrigger,
+    driverPromptDeviceId,
+    linuxUdevPromptDeviceId,
+    linuxUdevFallbackCmd
+  } = get()
   if (!deviceId) return toast('No device selected')
   if (!deviceConnected) return toast("Device isn't connected")
   let activeId = deviceId
@@ -328,6 +398,12 @@ export async function startCapture() {
     activeId = get().deviceId ?? activeId
     dev = get().devices.find((d) => d.id === activeId)
     if (!get().deviceConnected || !dev || dev.needsWinusbDriver) return
+  }
+  if (dev && linuxUdevPromptDeviceId === dev.id && !linuxUdevFallbackCmd) {
+    if (!(await installLinuxUsbAccess(dev, { confirm: true }))) return
+    activeId = get().deviceId ?? activeId
+    dev = get().devices.find((d) => d.id === activeId)
+    if (!get().deviceConnected || !dev) return
   }
   if (dev?.missingFirmware) {
     if (!(await bridge.chooseFirmware(dev.missingFirmware))) return
@@ -363,7 +439,11 @@ export async function startCapture() {
     })
     await pollStatus()
   } catch (e) {
-    toast(String((e as Error).message ?? e))
+    const msg = String((e as Error).message ?? e)
+    if (bridge.platform === 'linux' && dev && !dev.id.startsWith('demo') && isLinuxUsbPermissionError(msg)) {
+      set({ linuxUdevPromptDeviceId: dev.id })
+    }
+    toast(msg)
   }
 }
 
@@ -460,11 +540,19 @@ export async function pollStatus() {
     lastDecodeAt = performance.now()
     void runDecoderCascade(get().decoders.map((d) => d.id))
   }
+  if (s.state === 'running' || s.state === 'done') {
+    if (get().linuxUdevPromptDeviceId !== null || get().linuxUdevFallbackCmd !== null) {
+      set({ linuxUdevPromptDeviceId: null, linuxUdevFallbackCmd: null })
+    }
+  }
   if (finished && s.state === 'error' && s.message) {
+    const dev = get().devices.find((d) => d.id === get().deviceId)
     if (isMissingWinusbError(s.message)) {
       set({ driverPromptDeviceId: get().deviceId })
     }
-    const dev = get().devices.find((d) => d.id === get().deviceId)
+    if (bridge.platform === 'linux' && dev && !dev.id.startsWith('demo') && isLinuxUsbPermissionError(s.message)) {
+      set({ linuxUdevPromptDeviceId: dev.id })
+    }
     const failedRate = s.samplerate > 0 ? s.samplerate : get().samplerate
     const nextRate =
       isFx2Device(dev) && isStoppedSendingError(s.message) ? nextLowerSamplerate(dev!.samplerates, failedRate) : null
