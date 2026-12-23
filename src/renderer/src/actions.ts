@@ -1585,6 +1585,12 @@ export async function autoDetectUartBaud(decoderId: number) {
 
 // ---- files, simulation waveforms & exports ----
 
+export const SUPPORTED_CAPTURE_EXTS = ['.sr', '.csv', '.fst', '.vcd', '.ghw'] as const
+
+export function isSupportedCaptureName(name: string): boolean {
+  return /\.(sr|csv|fst|vcd|ghw)$/i.test(name)
+}
+
 export function isSimPath(path: string): boolean {
   return /\.(fst|vcd|ghw)$/i.test(path)
 }
@@ -1900,8 +1906,27 @@ export async function openFile() {
 
 export async function openDroppedFile(file: File) {
   if (!bridge.registerDroppedFile) return
-  const path = await bridge.registerDroppedFile(file)
-  await openPath(path)
+  if (!isSupportedCaptureName(file.name)) {
+    toast(`Unsupported file "${file.name || 'dropped item'}" — drop a .sr, .csv, .fst, .vcd, or .ghw file`)
+    return
+  }
+  try {
+    const path = await bridge.registerDroppedFile(file)
+    if (!path) {
+      toast(`Could not resolve local path for "${file.name}".`)
+      return
+    }
+    await openPath(path)
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+  }
+}
+
+export async function openDroppedFiles(files: ArrayLike<File>) {
+  const list = Array.from(files)
+  if (list.length === 0) return
+  const match = list.find((f) => isSupportedCaptureName(f.name)) ?? list[0]
+  await openDroppedFile(match)
 }
 
 /** Loads the built-in mixed-signal demo synchronously and auto-decodes its protocols (web viewer). */

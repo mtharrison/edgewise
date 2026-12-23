@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 const bridge = {
   // Electron prefixes errors with "Error invoking remote method 'engine': Error: ". These messages are
@@ -8,6 +8,13 @@ const bridge = {
       throw new Error(e.message.replace(/^Error invoking remote method '\w+': (\w*Error: )?/, ''))
     }),
   openDialog: (): Promise<string | null> => ipcRenderer.invoke('dialog:open'),
+  registerDroppedFile: async (file: File): Promise<string> => {
+    const filePath = webUtils.getPathForFile(file)
+    if (!filePath) {
+      throw new Error(`Could not resolve local path for "${file.name || 'dropped file'}".`)
+    }
+    return filePath
+  },
   saveDialog: (kind: 'sr' | 'vcd' | 'csv' | 'json'): Promise<string | null> => ipcRenderer.invoke('dialog:save', kind),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),
   openFirmwareFolder: () => ipcRenderer.invoke('firmware:open'),
