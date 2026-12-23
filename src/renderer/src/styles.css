@@ -135,6 +135,7 @@ body,
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 button,
@@ -631,6 +632,7 @@ input[type='checkbox'] {
   position: relative;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-x: none;
   background: var(--panel);
   border-right: 1px solid var(--border);
   scrollbar-width: thin;
@@ -889,6 +891,8 @@ input[type='checkbox'] {
   position: relative;
   min-width: 0;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
   cursor: crosshair;
 }
 
@@ -973,6 +977,7 @@ input[type='checkbox'] {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overscroll-behavior-x: none;
   background: var(--panel);
   border-left: 1px solid var(--border);
 }
