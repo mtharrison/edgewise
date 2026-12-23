@@ -168,7 +168,13 @@ impl DecoderConfig {
 
     pub fn rows(&self) -> Vec<&'static str> {
         match self {
-            DecoderConfig::Uart(_) => vec!["Data", "Errors"],
+            DecoderConfig::Uart(c) => {
+                if c.tx.is_some() {
+                    vec!["RX Data", "RX Errors", "TX Data", "TX Errors"]
+                } else {
+                    vec!["Data", "Errors"]
+                }
+            }
             DecoderConfig::I2c(_) => vec!["Data", "Events"],
             DecoderConfig::Spi(_) => vec!["MOSI", "MISO"],
             DecoderConfig::Can(_) => vec!["Frames", "Fields", "Errors"],
@@ -187,6 +193,7 @@ impl DecoderConfig {
             DecoderConfig::Uart(_) => Some("uart"),
             DecoderConfig::OneWire(_) => Some("onewire_link"),
             DecoderConfig::Can(_) => Some("can"),
+            DecoderConfig::I2s(_) => Some("i2s"),
             _ => None,
         }
     }
@@ -216,7 +223,7 @@ impl DecoderConfig {
             DecoderConfig::Spi(c) => spi::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::Can(c) => can::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::OneWire(c) => onewire::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
-            DecoderConfig::I2s(c) => i2s::decode(c, snap, cancel, &mut out),
+            DecoderConfig::I2s(c) => i2s::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::Parallel(c) => parallel::decode(c, snap, cancel, &mut out),
             DecoderConfig::Ws2812(c) => ws2812::decode(c, snap, cancel, &mut out),
             DecoderConfig::Pwm(c) => pwm::decode(c, snap, cancel, &mut out),
@@ -233,7 +240,7 @@ pub(crate) fn bit(snap: &Snapshot, ch: u8, i: u64) -> bool {
     (snap.get(i) & crate::capture::channel_mask(ch)) != 0
 }
 
-/// Annotations visible in [start, end), merging ones narrower than `min_w`
+/// Annotations visible in [start, end], merging ones narrower than `min_w`
 /// samples into DENSE blocks so the renderer never draws millions of boxes.
 pub fn query(row: &[Annotation], start: u64, end: u64, min_w: f64, limit: usize) -> Vec<Annotation> {
     let first = row.partition_point(|a| a.end < start);
@@ -242,11 +249,17 @@ pub fn query(row: &[Annotation], start: u64, end: u64, min_w: f64, limit: usize)
         if a.start > end || out.len() >= limit {
             break;
         }
-        let narrow = ((a.end - a.start) as f64) < min_w;
+        if a.end < start {
+            continue;
+        }
+        // Treat zero-width (start == end) annotations as 1-sample points so they
+        // remain visible with labels when zoomed in (min_w <= 1.0) and never underflow.
+        let width = a.end.saturating_sub(a.start).max(1) as f64;
+        let narrow = width < min_w;
         if narrow {
             if let Some(last) = out.last_mut() {
                 if last.class == class::DENSE && (a.start as f64 - last.end as f64) < min_w {
-                    last.end = a.end;
+                    last.end = last.end.max(a.end);
                     continue;
                 }
             }
@@ -683,15 +696,18 @@ mod tests {
         cap_spi.append(&spi_samples);
         let (_rows, spi_frames) = spi_cfg.decode_with_frames(&cap_spi.snapshot(), &cancel);
         assert!(spi_frames.iter().any(|f| f.data.get(0).and_then(|v| v.as_str()) == Some("CS-CHANGE")));
+        assert!(spi_frames.iter().any(|f| f.data.get(0).and_then(|v| v.as_str()) == Some("BITS")));
         assert!(spi_frames.iter().any(|f| {
             f.data.get(0).and_then(|v| v.as_str()) == Some("DATA")
                 && f.data.get(1).and_then(|v| v.as_u64()) == Some(0xA5)
                 && f.data.get(2).and_then(|v| v.as_u64()) == Some(0x3C)
         }));
+        assert!(spi_frames.iter().any(|f| f.data.get(0).and_then(|v| v.as_str()) == Some("TRANSFER")));
 
         // UART: 8N1 byte 'H' (0x48) at 100kbaud / 1MHz
         let uart_cfg = DecoderConfig::Uart(uart::UartConfig {
             channel: 0,
+            tx: None,
             baud: 100_000.0,
             data_bits: 8,
             parity: uart::Parity::None,
@@ -732,8 +748,34 @@ mod tests {
                 && f.data.get(1).and_then(|v| v.as_bool()) == Some(true)
         }));
 
-        // CAN output protocol declared
+        // CAN and I2S output protocols declared
         let can_cfg = DecoderConfig::Can(can::CanConfig::default());
         assert_eq!(can_cfg.output_protocol(), Some("can"));
+        let i2s_cfg = DecoderConfig::I2s(i2s::I2sConfig::default());
+        assert_eq!(i2s_cfg.output_protocol(), Some("i2s"));
+    }
+
+    #[test]
+    fn query_handles_zero_width_annotations_safely() {
+        let row = vec![
+            Annotation { start: 100, end: 100, row: 0, class: class::CONTROL, text: "Start".into() },
+            Annotation { start: 100, end: 200, row: 0, class: class::DATA, text: "0x50".into() },
+            Annotation { start: 250, end: 250, row: 0, class: class::CONTROL, text: "Stop".into() },
+        ];
+        // Zoomed in (min_w = 0.0 and min_w = 0.5): zero-width annotations stay visible with labels.
+        let q0 = query(&row, 100, 250, 0.0, 100);
+        assert_eq!(q0.iter().map(|a| a.text.as_str()).collect::<Vec<_>>(), ["Start", "0x50", "Stop"]);
+        let q_zoom = query(&row, 100, 250, 0.5, 100);
+        assert_eq!(q_zoom.iter().map(|a| a.text.as_str()).collect::<Vec<_>>(), ["Start", "0x50", "Stop"]);
+        // Querying exact point [250, 250] returns the zero-width Stop annotation.
+        let q_pt = query(&row, 250, 250, 0.0, 100);
+        assert_eq!(q_pt.len(), 1);
+        assert_eq!(q_pt[0].text, "Stop");
+        // Zoomed far out (min_w = 10.0): zero-width annotations safely collapse to DENSE without panic.
+        let q_out = query(&row, 0, 500, 10.0, 100);
+        assert_eq!(q_out.len(), 3);
+        assert_eq!(q_out[0].class, class::DENSE);
+        assert_eq!(q_out[1].text, "0x50");
+        assert_eq!(q_out[2].class, class::DENSE);
     }
 }
