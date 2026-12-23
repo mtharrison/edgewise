@@ -465,8 +465,22 @@ impl Engine {
     }
 
     #[napi]
+    pub fn set_external_annotations_json(&self, id: u32, rows_json: String) -> Result<()> {
+        let parsed: Vec<Vec<Annotation>> = serde_json::from_str(&rows_json).map_err(err)?;
+        self.inner.set_external_annotations(id, parsed);
+        Ok(())
+    }
+
+    #[napi]
     pub fn set_external_frames(&self, id: u32, frames: Value) -> Result<()> {
         let parsed: Vec<ProtocolFrame> = from_json(frames)?;
+        self.inner.set_external_frames(id, parsed);
+        Ok(())
+    }
+
+    #[napi]
+    pub fn set_external_frames_json(&self, id: u32, frames_json: String) -> Result<()> {
+        let parsed: Vec<ProtocolFrame> = serde_json::from_str(&frames_json).map_err(err)?;
         self.inner.set_external_frames(id, parsed);
         Ok(())
     }
@@ -482,8 +496,17 @@ impl Engine {
     }
 
     #[napi]
+    pub fn decoder_frames_json(&self, id: u32) -> Result<String> {
+        serde_json::to_string(&self.inner.decoder_frames(id)).map_err(err)
+    }
+
+    #[napi]
     pub fn extract_transitions(&self, channel_mask: BigInt, max_transitions: Option<u32>) -> PackedTransitions {
-        let max_t = max_transitions.unwrap_or(500_000) as usize;
+        let max_t = match max_transitions {
+            Some(0) => usize::MAX,
+            Some(n) => n as usize,
+            None => 5_000_000,
+        };
         let (sign, mask, _) = channel_mask.get_u64();
         let mask = if sign { 0 } else { mask };
         let stream = self.inner.extract_transitions(mask, max_t);
