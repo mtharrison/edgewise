@@ -13,7 +13,7 @@ function createHiddenFileInput(): HTMLInputElement {
   if (existing) return existing
   const input = document.createElement('input')
   input.type = 'file'
-  input.accept = '.sr,.fst,.vcd,.ghw'
+  input.accept = '.sr,.csv,.fst,.vcd,.ghw'
   input.setAttribute('data-testid', 'web-file-input')
   input.style.position = 'fixed'
   input.style.width = '1px'

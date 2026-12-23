@@ -17,14 +17,533 @@ fn rate_string(hz: u64) -> String {
 }
 
 fn parse_rate(s: &str) -> Option<u64> {
-    let s = s.trim().trim_end_matches("Hz").trim_end_matches("hz").trim();
+    let trimmed = s.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let base = if lower.ends_with("hz") {
+        &trimmed[..trimmed.len() - 2]
+    } else if lower.ends_with("s/s") {
+        &trimmed[..trimmed.len() - 3]
+    } else if lower.ends_with("sps") {
+        &trimmed[..trimmed.len() - 3]
+    } else {
+        trimmed
+    };
+    let s = base.trim();
     let (num, mult) = match s.chars().last()? {
         'k' | 'K' => (&s[..s.len() - 1], 1e3),
         'M' | 'm' => (&s[..s.len() - 1], 1e6),
         'G' | 'g' => (&s[..s.len() - 1], 1e9),
         _ => (s, 1.0),
     };
-    Some((num.trim().parse::<f64>().ok()? * mult).round() as u64)
+    let v = num.trim().parse::<f64>().ok()?;
+    if !v.is_finite() || v <= 0.0 {
+        return None;
+    }
+    Some((v * mult).round().clamp(1.0, 10_000_000_000.0) as u64)
+}
+
+const MAX_CSV_RESAMPLED: usize = 5_000_000;
+
+pub fn is_csv_filename(name: &str) -> bool {
+    name.rsplit_once('.')
+        .map(|(_, ext)| ext.eq_ignore_ascii_case("csv"))
+        .unwrap_or(false)
+}
+
+pub fn is_csv_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("csv"))
+        .unwrap_or(false)
+}
+
+fn detect_csv_delimiter(line: &str) -> char {
+    let mut in_quotes = false;
+    let (mut commas, mut semis, mut tabs) = (0usize, 0usize, 0usize);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                if in_quotes && chars.peek() == Some(&'"') {
+                    chars.next();
+                } else {
+                    in_quotes = !in_quotes;
+                }
+            }
+            ',' if !in_quotes => commas += 1,
+            ';' if !in_quotes => semis += 1,
+            '\t' if !in_quotes => tabs += 1,
+            _ => {}
+        }
+    }
+    if commas > 0 {
+        ','
+    } else if semis > 0 {
+        ';'
+    } else if tabs > 0 {
+        '\t'
+    } else {
+        ','
+    }
+}
+
+fn parse_csv_line(line: &str, delim: char) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    cur.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' && cur.trim().is_empty() {
+            cur.clear();
+            in_quotes = true;
+        } else if c == delim {
+            fields.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    fields.push(cur.trim().to_string());
+    fields
+}
+
+fn parse_csv_bool(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "0" | "0.0" | "false" | "l" | "low" => Some(false),
+        "1" | "1.0" | "true" | "h" | "high" => Some(true),
+        _ => None,
+    }
+}
+
+fn parse_csv_comment_rate(line: &str) -> Option<u64> {
+    let body = line.trim_start_matches(|c| c == ';' || c == '#' || c == ' ' || c == '\t');
+    let low = body.to_ascii_lowercase();
+    for key in ["samplerate", "sample rate", "sample_rate", "rate"] {
+        if let Some(rest) = low.strip_prefix(key) {
+            let trimmed_rest = rest.trim_start();
+            if let Some(after_sep) = trimmed_rest.strip_prefix(':').or_else(|| trimmed_rest.strip_prefix('=')) {
+                let offset = body.len() - after_sep.len();
+                let val = body[offset..].split([',', ';', '(']).next()?.trim();
+                if let Some(rate) = parse_rate(val) {
+                    return Some(rate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn time_unit_scale(text: &str) -> Option<f64> {
+    let low = text.to_ascii_lowercase();
+    if low.contains("[ns]") || low.contains("(ns)") || low == "ns" || low.contains("nanosecond") {
+        Some(1e-9)
+    } else if low.contains("[us]")
+        || low.contains("(us)")
+        || low.contains("[µs]")
+        || low.contains("(µs)")
+        || low.contains("[μs]")
+        || low.contains("(μs)")
+        || low == "us"
+        || low == "µs"
+        || low == "μs"
+        || low.contains("microsecond")
+    {
+        Some(1e-6)
+    } else if low.contains("[ms]") || low.contains("(ms)") || low == "ms" || low.contains("millisecond") {
+        Some(1e-3)
+    } else if low.contains("[s]") || low.contains("(s)") || low == "s" || low == "sec" || low.contains("second") {
+        Some(1.0)
+    } else {
+        None
+    }
+}
+
+fn is_time_header(h: &str) -> bool {
+    let low = h.trim().to_ascii_lowercase();
+    low.starts_with("time")
+        || matches!(low.as_str(), "t" | "timestamp" | "second" | "seconds" | "sec" | "s")
+        || time_unit_scale(&low).is_some()
+}
+
+fn is_index_header(h: &str) -> bool {
+    matches!(
+        h.trim().to_ascii_lowercase().as_str(),
+        "sample" | "index" | "n" | "sample index" | "sample_index" | "idx"
+    )
+}
+
+fn is_csv_data_cell(s: &str) -> bool {
+    let t = s.trim();
+    t.is_empty() || parse_csv_bool(t).is_some() || t.parse::<f64>().map(|v| v.is_finite()).unwrap_or(false)
+}
+
+fn is_units_row(cells: &[String]) -> bool {
+    let mut saw_unit = false;
+    for c in cells {
+        let t = c.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.parse::<f64>().map(|v| v.is_finite()).unwrap_or(false) {
+            return false;
+        }
+        let low = t.to_ascii_lowercase();
+        let cleaned = low.trim_matches(|ch| ch == '(' || ch == ')' || ch == '[' || ch == ']');
+        let known = matches!(
+            cleaned,
+            "s" | "sec"
+                | "second"
+                | "seconds"
+                | "ms"
+                | "millisecond"
+                | "milliseconds"
+                | "us"
+                | "µs"
+                | "μs"
+                | "microsecond"
+                | "microseconds"
+                | "ns"
+                | "nanosecond"
+                | "nanoseconds"
+                | "v"
+                | "volt"
+                | "volts"
+                | "mv"
+                | "a"
+                | "amp"
+                | "amps"
+                | "ma"
+                | "digital"
+                | "logic"
+                | "bit"
+        );
+        if !known {
+            return false;
+        }
+        saw_unit = true;
+    }
+    saw_unit
+}
+
+pub fn load_csv(path: &Path) -> Result<(Capture, Vec<String>), String> {
+    let bytes = std::fs::read(path).map_err(|err| format!("Opening {}: {err}", path.display()))?;
+    load_csv_bytes(&bytes, &path.display().to_string())
+}
+
+/// Load a CSV waveform export (Saleae Logic 2 transition-based, sigrok/PulseView uniform,
+/// DSView, KingstVIS, or oscilloscope analog CSV) from raw UTF-8 bytes.
+pub fn load_csv_bytes(bytes: &[u8], label: &str) -> Result<(Capture, Vec<String>), String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| format!("Loading {label}: file is not valid UTF-8 text"))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+
+    let mut header_rate: Option<u64> = None;
+    let mut non_comment_lines: Vec<&str> = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with(';') || trimmed.starts_with('#') {
+            if header_rate.is_none() {
+                header_rate = parse_csv_comment_rate(trimmed);
+            }
+            continue;
+        }
+        non_comment_lines.push(line);
+    }
+
+    if non_comment_lines.is_empty() {
+        return Err(format!("Loading {label}: CSV file contains no data rows"));
+    }
+
+    let delim = detect_csv_delimiter(non_comment_lines[0]);
+    let first_cells = parse_csv_line(non_comment_lines[0], delim);
+    if first_cells.is_empty() {
+        return Err(format!("Loading {label}: CSV file has no columns"));
+    }
+
+    let has_header = first_cells.iter().any(|c| !is_csv_data_cell(c));
+    let mut data_start = if has_header { 1 } else { 0 };
+    let headers: Vec<String> = if has_header {
+        first_cells
+    } else {
+        (0..first_cells.len()).map(|i| format!("D{i}")).collect()
+    };
+
+    let mut time_scale = 1.0f64;
+    if has_header && non_comment_lines.len() > data_start {
+        let maybe_units = parse_csv_line(non_comment_lines[data_start], delim);
+        if is_units_row(&maybe_units) {
+            if let Some(u0) = maybe_units.first().and_then(|u| time_unit_scale(u)) {
+                time_scale = u0;
+            }
+            data_start += 1;
+        }
+    }
+
+    let col0_is_time = has_header && headers.first().map(|h| is_time_header(h)).unwrap_or(false);
+    let col0_is_index = !col0_is_time && has_header && headers.first().map(|h| is_index_header(h)).unwrap_or(false);
+    if col0_is_time {
+        if let Some(scale) = headers.first().and_then(|h| time_unit_scale(h)) {
+            time_scale = scale;
+        }
+    }
+
+    let sig_start = if col0_is_time || col0_is_index { 1 } else { 0 };
+    if headers.len() <= sig_start {
+        return Err(format!("Loading {label}: CSV file has no signal columns"));
+    }
+    let sig_names: Vec<String> = headers[sig_start..]
+        .iter()
+        .enumerate()
+        .map(|(i, h)| if h.is_empty() { format!("D{i}") } else { h.clone() })
+        .collect();
+    let num_sig = sig_names.len();
+
+    let mut times: Vec<f64> = Vec::new();
+    let mut cols_f64: Vec<Vec<f64>> = (0..num_sig).map(|_| Vec::new()).collect();
+    let mut col_is_digital: Vec<bool> = vec![true; num_sig];
+    let mut col_saw_value: Vec<bool> = vec![false; num_sig];
+    let mut last_vals: Vec<f64> = vec![0.0; num_sig];
+
+    for line in &non_comment_lines[data_start..] {
+        let cells = parse_csv_line(line, delim);
+        if cells.len() <= sig_start {
+            continue;
+        }
+        if col0_is_time {
+            let t_raw = match cells[0].parse::<f64>() {
+                Ok(v) if v.is_finite() => v * time_scale,
+                _ => continue,
+            };
+            times.push(t_raw);
+        }
+        for i in 0..num_sig {
+            let raw = cells.get(sig_start + i).map(String::as_str).unwrap_or("");
+            let v = if raw.is_empty() {
+                last_vals[i]
+            } else if let Some(b) = parse_csv_bool(raw) {
+                col_saw_value[i] = true;
+                if b { 1.0 } else { 0.0 }
+            } else if let Ok(f) = raw.parse::<f64>() {
+                if f.is_finite() {
+                    col_saw_value[i] = true;
+                    col_is_digital[i] = false;
+                    f
+                } else {
+                    last_vals[i]
+                }
+            } else {
+                last_vals[i]
+            };
+            last_vals[i] = v;
+            cols_f64[i].push(v);
+        }
+    }
+
+    let row_count = cols_f64[0].len();
+    if row_count == 0 {
+        return Err(format!("Loading {label}: CSV file contains no valid numeric rows"));
+    }
+
+    // Partition signal columns into digital and analog.
+    let mut digital_indices: Vec<usize> = Vec::new();
+    let mut analog_indices: Vec<usize> = Vec::new();
+    for i in 0..num_sig {
+        if col_is_digital[i] && digital_indices.len() < MAX_CHANNELS {
+            digital_indices.push(i);
+        } else {
+            analog_indices.push(i);
+        }
+    }
+
+    let analog_only = digital_indices.is_empty() && !analog_indices.is_empty();
+    let mut digital_names: Vec<String> = Vec::new();
+    let mut digital_thresholds: Vec<f64> = Vec::new();
+    let mut digital_sources: Vec<usize> = Vec::new();
+
+    if analog_only {
+        // Synthesize midpoint-thresholded digital tracks so Auto-Detect and decoders work on scope CSVs.
+        for &idx in &analog_indices {
+            if digital_sources.len() >= MAX_CHANNELS {
+                break;
+            }
+            let (mut mn, mut mx) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &v in &cols_f64[idx] {
+                if v < mn {
+                    mn = v;
+                }
+                if v > mx {
+                    mx = v;
+                }
+            }
+            let thr = if mn.is_finite() && mx.is_finite() { (mn + mx) * 0.5 } else { 0.0 };
+            digital_names.push(sig_names[idx].clone());
+            digital_thresholds.push(thr);
+            digital_sources.push(idx);
+        }
+    } else {
+        for &idx in &digital_indices {
+            digital_names.push(sig_names[idx].clone());
+            digital_thresholds.push(0.5);
+            digital_sources.push(idx);
+        }
+    }
+
+    let analog_names: Vec<String> = analog_indices.iter().map(|&idx| sig_names[idx].clone()).collect();
+
+    // Determine samplerate and whether zero-order hold resampling is needed.
+    let mut resample = false;
+    let mut samplerate = header_rate.unwrap_or(1_000_000);
+    let mut t0 = 0.0f64;
+    let mut total_samples = row_count;
+
+    if col0_is_time && times.len() == row_count && row_count >= 2 {
+        let mut min_dt = f64::INFINITY;
+        let mut max_dt = 0.0f64;
+        let mut sum_dt = 0.0f64;
+        let mut pos_count = 0usize;
+        for w in times.windows(2) {
+            let dt = w[1] - w[0];
+            if dt > 0.0 && dt.is_finite() {
+                if dt < min_dt {
+                    min_dt = dt;
+                }
+                if dt > max_dt {
+                    max_dt = dt;
+                }
+                sum_dt += dt;
+                pos_count += 1;
+            }
+        }
+        if pos_count > 0 && min_dt.is_finite() {
+            let uniform = max_dt <= min_dt * 1.05;
+            if uniform {
+                if header_rate.is_none() {
+                    let mean_dt = sum_dt / pos_count as f64;
+                    samplerate = (1.0 / mean_dt).round().clamp(1.0, 10_000_000_000.0) as u64;
+                }
+            } else {
+                resample = true;
+                t0 = times[0];
+                let span = (times[row_count - 1] - t0).max(min_dt);
+                let mut rate_f = header_rate
+                    .map(|r| r as f64)
+                    .unwrap_or_else(|| (1.0 / min_dt).round().clamp(1.0, 10_000_000_000.0));
+                if span * rate_f > (MAX_CSV_RESAMPLED - 1) as f64 {
+                    rate_f = ((MAX_CSV_RESAMPLED - 1) as f64 / span).max(1.0);
+                }
+                samplerate = rate_f.round().clamp(1.0, 10_000_000_000.0) as u64;
+                total_samples = ((span * samplerate as f64).round() as usize + 1).clamp(row_count.min(MAX_CSV_RESAMPLED), MAX_CSV_RESAMPLED);
+            }
+        }
+    }
+
+    let n_dig = digital_sources.len();
+    let unitsize = unitsize_for_channels(n_dig);
+    let cap = Capture::new(samplerate, n_dig);
+    if !analog_names.is_empty() {
+        cap.set_analog_channels(analog_names, "V");
+    }
+
+    let pack_word = |row: usize| -> u64 {
+        let mut word = 0u64;
+        for (bit, (&src_col, &thr)) in digital_sources.iter().zip(digital_thresholds.iter()).enumerate() {
+            if cols_f64[src_col][row] > thr {
+                word |= 1u64 << bit;
+            }
+        }
+        word
+    };
+
+    const FLUSH_SAMPLES: usize = 65_536;
+    if !resample {
+        let mut dig_buf = Vec::with_capacity(row_count.min(FLUSH_SAMPLES) * unitsize);
+        for r in 0..row_count {
+            let word = pack_word(r);
+            dig_buf.extend_from_slice(&word.to_le_bytes()[..unitsize]);
+            if dig_buf.len() >= FLUSH_SAMPLES * unitsize {
+                cap.append(&dig_buf);
+                dig_buf.clear();
+            }
+        }
+        if !dig_buf.is_empty() {
+            cap.append(&dig_buf);
+        }
+        for (a_idx, &src_col) in analog_indices.iter().enumerate() {
+            let vals: Vec<f32> = cols_f64[src_col].iter().map(|&v| v as f32).collect();
+            cap.append_analog(a_idx, &vals);
+        }
+    } else {
+        let rate_f = samplerate as f64;
+        let mut dig_buf = Vec::with_capacity(total_samples.min(FLUSH_SAMPLES) * unitsize);
+        let mut analog_bufs: Vec<Vec<f32>> = (0..analog_indices.len())
+            .map(|_| Vec::with_capacity(total_samples.min(FLUSH_SAMPLES)))
+            .collect();
+        let mut cur_word = pack_word(0);
+        let mut cur_analog: Vec<f32> = analog_indices.iter().map(|&c| cols_f64[c][0] as f32).collect();
+        let mut cursor = 0usize;
+
+        for r in 0..row_count {
+            let target = ((times[r] - t0) * rate_f).round().max(0.0) as usize;
+            let fill_end = target.min(total_samples - 1);
+            while cursor < fill_end {
+                dig_buf.extend_from_slice(&cur_word.to_le_bytes()[..unitsize]);
+                for (a_idx, &val) in cur_analog.iter().enumerate() {
+                    analog_bufs[a_idx].push(val);
+                }
+                cursor += 1;
+                if dig_buf.len() >= FLUSH_SAMPLES * unitsize {
+                    cap.append(&dig_buf);
+                    dig_buf.clear();
+                    for (a_idx, buf) in analog_bufs.iter_mut().enumerate() {
+                        cap.append_analog(a_idx, buf);
+                        buf.clear();
+                    }
+                }
+            }
+            cur_word = pack_word(r);
+            for (a_idx, &src_col) in analog_indices.iter().enumerate() {
+                cur_analog[a_idx] = cols_f64[src_col][r] as f32;
+            }
+        }
+        while cursor < total_samples {
+            dig_buf.extend_from_slice(&cur_word.to_le_bytes()[..unitsize]);
+            for (a_idx, &val) in cur_analog.iter().enumerate() {
+                analog_bufs[a_idx].push(val);
+            }
+            cursor += 1;
+            if dig_buf.len() >= FLUSH_SAMPLES * unitsize {
+                cap.append(&dig_buf);
+                dig_buf.clear();
+                for (a_idx, buf) in analog_bufs.iter_mut().enumerate() {
+                    cap.append_analog(a_idx, buf);
+                    buf.clear();
+                }
+            }
+        }
+        if !dig_buf.is_empty() {
+            cap.append(&dig_buf);
+            for (a_idx, buf) in analog_bufs.iter().enumerate() {
+                cap.append_analog(a_idx, buf);
+            }
+        }
+    }
+
+    Ok((cap, digital_names))
 }
 
 pub fn save_sr(snap: &Snapshot, names: &[String], path: &Path) -> Result<(), String> {
@@ -890,5 +1409,94 @@ mod tests {
         let s = back.snapshot();
         assert_eq!(s.len as usize, data.len() - origin);
         assert_eq!(s.samples(0, s.len), data[origin..].iter().map(|&v| v as u64).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn csv_import_saleae_transition_based() {
+        let csv = b"Time [s],Channel 0,Channel 1\n\
+0.000000000,0,1\n\
+0.000001000,1,1\n\
+0.000003000,0,0\n\
+0.000006000,1,0\n";
+        let (cap, names) = load_csv_bytes(csv, "digital.csv").unwrap();
+        let s = cap.snapshot();
+        assert_eq!(names, vec!["Channel 0", "Channel 1"]);
+        assert_eq!(s.meta.channels, 2);
+        assert_eq!(s.meta.samplerate, 1_000_000);
+        assert_eq!(s.len, 7);
+        assert_eq!(s.get(0), 0b10);
+        assert_eq!(s.get(1), 0b11);
+        assert_eq!(s.get(2), 0b11);
+        assert_eq!(s.get(3), 0b00);
+        assert_eq!(s.get(5), 0b00);
+        assert_eq!(s.get(6), 0b01);
+    }
+
+    #[test]
+    fn csv_import_sigrok_no_time_column() {
+        let csv = b"; Samplerate: 20 MHz\n\
+TX,SCL,SDA\n\
+1,1,1\n\
+0,1,0\n\
+0,0,0\n\
+1,1,1\n";
+        let (cap, names) = load_csv_bytes(csv, "sigrok.csv").unwrap();
+        let s = cap.snapshot();
+        assert_eq!(names, vec!["TX", "SCL", "SDA"]);
+        assert_eq!(s.meta.samplerate, 20_000_000);
+        assert_eq!(s.len, 4);
+        assert_eq!(s.get(0), 0b111);
+        assert_eq!(s.get(1), 0b010);
+        assert_eq!(s.get(2), 0b000);
+        assert_eq!(s.get(3), 0b111);
+    }
+
+    #[test]
+    fn csv_import_dsview_uniform_time() {
+        let csv = b"; Sample rate: 10 MS/s\n\
+Time(s),CLK,DATA\n\
+0.0,0,1\n\
+0.0000001,1,1\n\
+0.0000002,0,0\n\
+0.0000003,1,0\n";
+        let (cap, names) = load_csv_bytes(csv, "dsview.csv").unwrap();
+        let s = cap.snapshot();
+        assert_eq!(names, vec!["CLK", "DATA"]);
+        assert_eq!(s.meta.samplerate, 10_000_000);
+        assert_eq!(s.len, 4);
+        assert_eq!(s.get(0), 0b10);
+        assert_eq!(s.get(1), 0b11);
+        assert_eq!(s.get(2), 0b00);
+        assert_eq!(s.get(3), 0b01);
+    }
+
+    #[test]
+    fn csv_import_oscilloscope_analog_only() {
+        let csv = b"Time (us),CH1\n\
+0,0.0\n\
+1,0.1\n\
+2,3.2\n\
+3,3.3\n";
+        let (cap, names) = load_csv_bytes(csv, "scope.csv").unwrap();
+        let s = cap.snapshot();
+        assert_eq!(names, vec!["CH1"]);
+        assert_eq!(s.meta.samplerate, 1_000_000);
+        assert_eq!(s.len, 4);
+        assert_eq!(s.get(0), 0);
+        assert_eq!(s.get(1), 0);
+        assert_eq!(s.get(2), 1);
+        assert_eq!(s.get(3), 1);
+        let ameta = s.analog.meta();
+        assert_eq!(ameta.len(), 1);
+        assert_eq!(ameta[0].name, "CH1");
+        assert_eq!(s.analog.samples(0, 0, 4), vec![0.0, 0.1, 3.2, 3.3]);
+    }
+
+    #[test]
+    fn csv_import_rejects_empty_and_malformed() {
+        assert!(load_csv_bytes(b"", "empty.csv").is_err());
+        assert!(load_csv_bytes(b"; only comments\n\n", "comments.csv").is_err());
+        assert!(load_csv_bytes(b"Time [s]\n0\n1\n", "nocols.csv").is_err());
+        assert!(load_csv_bytes(&[0xff, 0xfe, 0x00], "binary.csv").is_err());
     }
 }

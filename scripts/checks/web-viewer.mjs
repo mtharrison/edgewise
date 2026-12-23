@@ -12,6 +12,7 @@ const siteDir = join(root, 'site')
 const viewerDir = join(siteDir, 'viewer')
 const outDir = join(root, 'ui-checks')
 const shotPath = join(outDir, 'web-viewer.png')
+const siteShotPath = join(outDir, 'site-will-it-work.png')
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -22,7 +23,9 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
-  '.json': 'application/json; charset=utf-8'
+  '.json': 'application/json; charset=utf-8',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm'
 }
 
 function findChrome() {
@@ -47,13 +50,13 @@ function startStaticServer(dir) {
       const rel = cleaned === '' || cleaned.endsWith('/') ? `${cleaned}index.html` : cleaned
       const full = normalize(join(dir, rel))
       if (!full.startsWith(dir)) {
-        res.writeHead(403)
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
         res.end('Forbidden')
         return
       }
       if (!existsSync(full)) {
-        res.writeHead(404)
-        res.end(`Not found: ${rel}`)
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Not found')
         return
       }
       const ext = extname(full).toLowerCase()
@@ -78,6 +81,7 @@ async function main() {
   const executablePath = findChrome()
   let browser
   const tmpVcd = join(tmpdir(), `edgewise-web-smoke-${process.pid}.vcd`)
+  const tmpCsv = join(tmpdir(), `edgewise-web-smoke-${process.pid}.csv`)
 
   try {
     browser = await chromium.launch({
@@ -136,6 +140,42 @@ async function main() {
     await page.screenshot({ path: shotPath })
     console.log('Saved screenshot:', shotPath)
 
+    // Regression check: editing a decoder in read-only mode refreshes status.decodeGen and table rows.
+    const beforeGen = await page.evaluate(async () => (await window.edgewise.call('status')).decodeGen)
+    const baudInput = page.locator('.right .card', { hasText: 'UART' }).locator('input').first()
+    await baudInput.fill('9600')
+    await baudInput.press('Enter')
+    await baudInput.blur()
+    await page.waitForFunction(
+      async (prev) => (await window.edgewise.call('status')).decodeGen > prev,
+      beforeGen,
+      { timeout: 10_000 }
+    )
+    const afterGen = await page.evaluate(async () => (await window.edgewise.call('status')).decodeGen)
+    console.log(`Decoder update verified: decodeGen ${beforeGen} -> ${afterGen}`)
+
+    // Regression check: WasmEngine::computeDiff unwraps Result (returns report directly, rejects on error).
+    const diffResult = await page.evaluate(async () => {
+      const chs = ['TX', 'SCL', 'SDA', 'SCK', 'MOSI', 'MISO', 'CS', 'PWM']
+      await window.edgewise.call('pinReference', null, chs)
+      const report = await window.edgewise.call('computeDiff', 'firstEdge', null, 50, chs, false)
+      await window.edgewise.call('clearReference')
+      let errMsg = null
+      try {
+        await window.edgewise.call('computeDiff', 'firstEdge', null, 50, chs, false)
+      } catch (e) {
+        errMsg = String(e?.message ?? e)
+      }
+      return { hasOkWrapper: 'Ok' in report, hasErrWrapper: 'Err' in report, keys: Object.keys(report), errMsg }
+    })
+    if (diffResult.hasOkWrapper || diffResult.hasErrWrapper || !diffResult.keys.length) {
+      throw new Error(`computeDiff returned wrapped Result instead of report: ${JSON.stringify(diffResult)}`)
+    }
+    if (!diffResult.errMsg) {
+      throw new Error('Expected computeDiff without reference to reject with an error')
+    }
+    console.log('computeDiff unwrap verified:', diffResult.errMsg)
+
     // Test importing a local VCD file via file chooser.
     const vcdContent = [
       '$timescale 1ns $end',
@@ -177,17 +217,52 @@ async function main() {
     )
     console.log('VCD import verified: spi_clk, spi_mosi visible')
 
+    // Test importing a Saleae Logic 2-style transition-based CSV file.
+    const csvContent = [
+      'Time [s],uart_tx,spi_cs',
+      '0.000000000,1,1',
+      '0.000001000,0,0',
+      '0.000003000,1,0',
+      '0.000006000,1,1',
+      ''
+    ].join('\n')
+    writeFileSync(tmpCsv, csvContent, 'utf8')
+
+    const [csvChooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.locator('[data-testid="web-import-btn"]').click()
+    ])
+    await csvChooser.setFiles(tmpCsv)
+
+    await page.waitForFunction(
+      () => {
+        const text = document.body.textContent || ''
+        return text.includes('uart_tx') && text.includes('spi_cs')
+      },
+      null,
+      { timeout: 15_000 }
+    )
+    console.log('CSV import verified: uart_tx, spi_cs visible')
+
     // Reload demo via Demo button.
     await page.locator('[data-testid="web-demo-btn"]').click()
     await page.waitForFunction(
       () => {
         const text = document.body.textContent || ''
-        return !text.includes('spi_clk') && (document.querySelector('.statusbar')?.textContent || '').includes('400k')
+        return !text.includes('uart_tx') && (document.querySelector('.statusbar')?.textContent || '').includes('400k')
       },
       null,
       { timeout: 15_000 }
     )
     console.log('Demo reload verified')
+
+    // Capture the landing page "Will this work with my board?" section for visual review.
+    await page.goto(url, { waitUntil: 'networkidle' })
+    await page.locator('#will-it-work').waitFor({ timeout: 10_000 })
+    await page.locator('#will-it-work').scrollIntoViewIfNeeded()
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: siteShotPath })
+    console.log('Saved screenshot:', siteShotPath)
 
     if (errors.length > 0) {
       throw new Error(`Console/page errors:\n${errors.join('\n')}`)
@@ -198,6 +273,7 @@ async function main() {
     console.log('PASS: web viewer smoke check')
   } finally {
     rmSync(tmpVcd, { force: true })
+    rmSync(tmpCsv, { force: true })
     if (browser) await browser.close()
     server.close()
   }

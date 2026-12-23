@@ -4295,10 +4295,18 @@ input[type='checkbox'] {
   color: var(--accent-text);
 }
 
-.web-local-note {
+.web-local-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
   font-size: 11px;
-  color: var(--muted);
+  font-weight: 550;
   white-space: nowrap;
+  color: var(--ok-text, #8ce9b0);
+  background: var(--ok-soft, rgba(47, 191, 113, 0.12));
+  border: 1px solid rgba(47, 191, 113, 0.32);
 }
 
 .web-cta-btn,

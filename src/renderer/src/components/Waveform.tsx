@@ -1396,8 +1396,10 @@ function EmptyState() {
   if (bridge.readOnly) {
     return (
       <div className="empty">
-        <div className="empty-title">Drop a .sr, .fst, .vcd, or .ghw capture here</div>
-        <div className="empty-sub">Processed 100% locally in your browser — nothing is uploaded.</div>
+        <div className="empty-title">Drop a .sr, .csv, .fst, .vcd, or .ghw capture here</div>
+        <div className="empty-sub">
+          100% local in WebAssembly — your files never leave your browser (no uploads, no servers).
+        </div>
         <div className="empty-actions">
           <button className="web-cta-btn" data-testid="empty-import-btn" onClick={openFile}>
             <FolderOpen size={14} />
@@ -1415,7 +1417,7 @@ function EmptyState() {
     <div className="empty">
       <div className="empty-title">{state === 'waiting' ? 'Waiting for trigger…' : 'No capture yet'}</div>
       <div className="empty-sub">
-        Press <kbd>Space</kbd> to start, <kbd>{MOD_SYM}O</kbd> to open a .sr, .fst, .vcd, or .ghw file, or <kbd>{MOD_SYM}K</kbd> for commands
+        Press <kbd>Space</kbd> to start, <kbd>{MOD_SYM}O</kbd> to open a .sr, .csv, .fst, .vcd, or .ghw file, or <kbd>{MOD_SYM}K</kbd> for commands
       </div>
     </div>
   )

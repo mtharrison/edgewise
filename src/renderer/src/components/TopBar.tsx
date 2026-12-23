@@ -95,7 +95,7 @@ export function TopBar() {
             className="web-cta-btn"
             data-testid="web-import-btn"
             onClick={openFile}
-            title={`Import a local capture or simulation (.sr / .fst / .vcd / .ghw) (${MOD}O)`}
+            title={`Import a local capture or simulation (.sr / .csv / .fst / .vcd / .ghw) (${MOD}O)`}
           >
             <FolderOpen size={14} />
             Import Capture…
@@ -112,8 +112,12 @@ export function TopBar() {
         </div>
 
         <div className="spacer" />
-        <span className="web-local-note" title="Files are parsed by WebAssembly directly in your browser and never leave your machine">
-          100% local · read-only
+        <span
+          className="web-local-badge"
+          title="Your captures are parsed locally by WebAssembly in your browser — zero uploads, zero servers, zero telemetry"
+        >
+          <ShieldCheck size={13} />
+          Local only · never uploaded
         </span>
         <ThemeMenu />
         <button className="icon-btn ghost" title={`Command palette (${MOD}K)`} onClick={() => set({ paletteOpen: true })}>
@@ -247,7 +251,7 @@ export function TopBar() {
       >
         <ClipboardCheck size={15} />
       </button>
-      <button className="icon-btn ghost" title={`Open capture or simulation (.sr / .fst / .vcd / .ghw) (${MOD}O)`} onClick={openFile}>
+      <button className="icon-btn ghost" title={`Open capture or simulation (.sr / .csv / .fst / .vcd / .ghw) (${MOD}O)`} onClick={openFile}>
         <FolderOpen size={16} />
       </button>
       <button className="icon-btn ghost" title="Clear capture" onClick={clearCapture} disabled={busy || status.samples === 0}>

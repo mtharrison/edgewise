@@ -494,7 +494,12 @@ impl Engine {
             return self.load_sim(path, None);
         }
         self.stop();
-        let (cap, names, session) = crate::formats::load_sr_with_session(path)?;
+        let (cap, names, session) = if crate::formats::is_csv_path(path) {
+            let (c, n) = crate::formats::load_csv(path)?;
+            (c, n, None)
+        } else {
+            crate::formats::load_sr_with_session(path)?
+        };
         self.replace_capture(Arc::new(cap));
         {
             let mut st = self.status.lock();
@@ -510,13 +515,18 @@ impl Engine {
         Ok(LoadedCapture { names, session, sim: None })
     }
 
-    /// Load a `.sr`, `.fst`, `.vcd`, or `.ghw` capture from raw bytes (used by the web viewer).
+    /// Load a `.sr`, `.csv`, `.fst`, `.vcd`, or `.ghw` capture from raw bytes (used by the web viewer).
     pub fn load_session_bytes(&self, bytes: &[u8], label: &str) -> Result<LoadedCapture, String> {
         if sim::is_sim_filename(label) {
             return self.load_sim_bytes(bytes, label, None);
         }
         self.stop();
-        let (cap, names, session) = crate::formats::load_sr_bytes(bytes, label)?;
+        let (cap, names, session) = if crate::formats::is_csv_filename(label) {
+            let (c, n) = crate::formats::load_csv_bytes(bytes, label)?;
+            (c, n, None)
+        } else {
+            crate::formats::load_sr_bytes(bytes, label)?
+        };
         self.replace_capture(Arc::new(cap));
         {
             let mut st = self.status.lock();
@@ -738,6 +748,8 @@ impl Engine {
         let (cap, channels) = if sim::is_sim_file(path) {
             let loaded = sim::load_sim_file(path, selected_vars)?;
             (loaded.capture, loaded.channel_names)
+        } else if crate::formats::is_csv_path(path) {
+            crate::formats::load_csv(path)?
         } else {
             crate::formats::load_sr(path)?
         };
@@ -777,6 +789,8 @@ impl Engine {
         let (cap, channels) = if sim::is_sim_filename(label) {
             let loaded = sim::load_sim_bytes(bytes, label, selected_vars)?;
             (loaded.capture, loaded.channel_names)
+        } else if crate::formats::is_csv_filename(label) {
+            crate::formats::load_csv_bytes(bytes, label)?
         } else {
             let (cap, names, _) = crate::formats::load_sr_bytes(bytes, label)?;
             (cap, names)
@@ -1683,14 +1697,21 @@ $enddefinitions $end\n\
         assert_eq!(loaded_vcd2.names, vec!["clk", "rst"]);
         assert!(loaded_vcd2.sim.is_some());
 
-        // 3. Load reference from both .sr and .vcd bytes.
+        // 3. Load reference from .sr, .vcd, and .csv bytes.
         let ref_sr = e2.load_reference_bytes(&sr_bytes, "golden.sr", None).unwrap();
         assert_eq!(ref_sr.channels, names);
         let ref_vcd = e2.load_reference_bytes(vcd, "golden.vcd", None).unwrap();
         assert_eq!(ref_vcd.channels, vec!["clk", "rst"]);
+        let csv = b"Time [s],uart_tx,spi_cs\n0,1,1\n0.000001,0,0\n0.000002,1,1\n";
+        let loaded_csv = e2.load_session_bytes(csv, "saleae.csv").unwrap();
+        assert_eq!(loaded_csv.names, vec!["uart_tx", "spi_cs"]);
+        assert!(loaded_csv.sim.is_none());
+        let ref_csv = e2.load_reference_bytes(csv, "golden.csv", None).unwrap();
+        assert_eq!(ref_csv.channels, vec!["uart_tx", "spi_cs"]);
 
         // 4. Malformed bytes return clean errors instead of panicking.
         assert!(e2.load_session_bytes(b"not a valid zip", "bad.sr").is_err());
+        assert!(e2.load_session_bytes(b"", "bad.csv").is_err());
         assert!(e2.inspect_sim_bytes(b"not a valid vcd", "bad.vcd").is_err());
         assert!(e2.load_sim_bytes(b"not a valid fst", "bad.fst", None).is_err());
         assert!(e2.load_reference_bytes(b"garbage", "bad.sr", None).is_err());

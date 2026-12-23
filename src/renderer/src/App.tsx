@@ -281,7 +281,7 @@ export function App() {
         <div className="web-drop-overlay" aria-hidden="true">
           <div className="web-drop-card">
             <div className="web-drop-title">Drop capture to inspect locally</div>
-            <div className="web-drop-sub">.sr, .fst, .vcd, or .ghw — nothing is uploaded</div>
+            <div className="web-drop-sub">.sr, .csv, .fst, .vcd, or .ghw — 100% local in your browser, nothing is uploaded</div>
           </div>
         </div>
       )}

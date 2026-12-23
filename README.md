@@ -12,6 +12,21 @@
 
 ![Edgewise 60 fps glide-zoom demo diving from a full mixed-signal capture into decoded UART, I²C, SPI, and PWM frames with synchronized analog voltage tracks](docs/media/hero-glide.gif)
 
+## Will this work with my board?
+
+**Test a real capture right now — no install required:** open the read-only [**Edgewise Web Viewer**](https://edgewiselogic.dev/viewer/) and drop in a file exported from your current tool (or explore the preloaded mixed-signal demo):
+
+- **`.sr`** — PulseView, `sigrok-cli`, Edgewise
+- **`.csv`** — Saleae Logic 2, DSView, KingstVIS, oscilloscopes (transition-based, uniform digital, and analog voltage exports)
+- **`.vcd` / `.fst` / `.ghw`** — Saleae export, Verilator, Icarus Verilog, GHDL, cocotb
+
+> **100% local — nothing leaves your browser.**  
+> The Web Viewer runs Edgewise's Rust engine locally via WebAssembly. **Zero uploads, zero servers, zero telemetry** — safe for proprietary hardware, NDA firmware, and offline captures.
+
+**Live USB board support (Desktop App):**
+- **Native (plug-and-play):** `$5` FX2 / Saleae clones (`fx2lafw` bundled + auto WinUSB on Windows, no Zadig), genuine Saleae Logic 8, Raspberry Pi Pico (`sigrok-pico` / `gusmanb`), Sipeed SLogic (up to 800 MS/s)
+- **Via `sigrok-cli`:** DreamSourceLab DSLogic, Kingst LA series, OpenBench Logic Sniffer & other `libsigrok` boards
+
 ## Why
 
 Saleae's Logic 2 sets the bar for logic analyzer software: fast, polished, a pleasure to use. It only works with Saleae hardware.
@@ -19,8 +34,6 @@ Saleae's Logic 2 sets the bar for logic analyzer software: fast, polished, a ple
 PulseView is the open alternative, and the sigrok project behind it is a huge achievement. It supports a vast range of hardware, and Edgewise builds on its work, including the open `fx2lafw` firmware and out-of-process Python decoders. But the interface shows its age, and it can struggle with large captures.
 
 Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scales to **64 digital channels + mixed-signal analog tracks**, speaks natively to **$5 FX2 boards, genuine Saleae Logic 8, Raspberry Pi Pico (`sigrok-pico` / `gusmanb`), Sipeed SLogic (up to 800 MS/s), and `sigrok-cli` analyzers**, opens **RTL simulations (`.fst`, `.vcd`, `.ghw`)**, and ships a **standalone Rust CLI** for CI gating and Hardware-in-the-Loop (HIL) bench testing.
-
-Want to test an existing capture before installing? Open the read-only [**Edgewise Web Viewer**](https://edgewiselogic.dev/viewer/) — it runs `logic-core` compiled to WebAssembly 100% locally in your browser (nothing is uploaded) with drag-and-drop import for `.sr`, `.fst`, `.vcd`, and `.ghw` files plus a built-in mixed-signal demo.
 
 ## Edgewise vs. PulseView, Saleae Logic 2 & GTKWave
 
@@ -31,7 +44,7 @@ Want to test an existing capture before installing? Open the read-only [**Edgewi
 | **Windows / macOS / Linux setup** | Prebuilt installers (Apple Silicon + Intel macOS, Windows, Linux); bundled `fx2lafw` + automated `libwdi` WinUSB (no Zadig) | Manual Zadig driver setup on Windows; older macOS builds | Polished installers with bundled drivers | Package managers / manual macOS builds |
 | **Large-capture performance** | 60 fps Rust 32-ary mipmap summary trees + smooth camera glide | Qt software canvas; can slow down on deep captures | Fast GPU-accelerated canvas | Fast native C/GTK for large RTL dumps |
 | **Channels** | Up to 64 digital channels + synchronized analog tracks | Digital + analog via `libsigrok` | Digital + analog on Saleae devices | Arbitrary RTL signals & multi-bit buses |
-| **Simulation & files** | `.sr` (PulseView/sigrok), `.fst`, `.vcd`, `.ghw` (4-state `X`/`Z`, bus diamonds, `$scope` picker) | `.sr`, `.vcd`, CSV/raw | `.sal`, CSV/VCD export | `.fst`, `.vcd`, `.ghw`, `.lxt2` |
+| **Simulation & files** | `.sr` (PulseView/sigrok), `.csv` (Saleae/DSView/Kingst/scopes), `.fst`, `.vcd`, `.ghw` (4-state `X`/`Z`, bus diamonds, `$scope` picker) | `.sr`, `.vcd`, CSV/raw | `.sal`, CSV/VCD export | `.fst`, `.vcd`, `.ghw`, `.lxt2` |
 | **Engineering verification** | Capture Diff (incl. Sim-vs-Hardware), Timing Contracts, Pipeline Tracer, standalone Rust CLI for CI/HIL | Manual inspection + separate `sigrok-cli` | Python gRPC automation API | Visual inspection / Tcl scripts |
 | **Themes** | Dark, Light & System (WCAG-AA canvas) | OS / Qt theme | Dark / Light | Configurable classic palette |
 | **License** | MIT | GPL-3.0+ | Proprietary | GPL-2.0+ |

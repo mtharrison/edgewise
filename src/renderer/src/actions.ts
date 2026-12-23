@@ -1073,6 +1073,9 @@ export async function runDecoderCascade(rootIds: number[]): Promise<void> {
       })
     )
   }
+  if (bridge.readOnly) {
+    await pollStatus()
+  }
 }
 
 export async function runSigrokDecode(id: number) {

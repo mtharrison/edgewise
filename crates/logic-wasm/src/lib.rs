@@ -562,13 +562,17 @@ impl WasmEngine {
     ) -> Result<String, JsValue> {
         let anc = parse_anchor(anchor)?;
         let names: Vec<String> = from_json_str(cur_channels_json)?;
-        to_json_str(self.inner.compute_diff(
-            anc,
-            opt_sample(cur_marker_a),
-            tol_ns,
-            names,
-            per_burst_resync.unwrap_or(false),
-        ))
+        to_json_str(
+            self.inner
+                .compute_diff(
+                    anc,
+                    opt_sample(cur_marker_a),
+                    tol_ns,
+                    names,
+                    per_burst_resync.unwrap_or(false),
+                )
+                .map_err(js_err)?,
+        )
     }
 
     // ---- timing contracts ----

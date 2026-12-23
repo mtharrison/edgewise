@@ -103,9 +103,8 @@
           </p>
           <div class="actions">
             <a class="btn btn-primary" data-os-download href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Download v1.0.0-beta.1</a>
-            <a class="btn" href="./viewer/">Try in Browser</a>
-            <a class="btn" href="https://github.com/mtharrison/edgewise">View on GitHub</a>
-            <a class="btn" href="./pulseview-alternative.html">Switching from PulseView</a>
+            <a class="btn" href="./viewer/">Try Your Capture in Browser</a>
+            <a class="btn" href="#will-it-work">Will it work with my board?</a>
           </div>
           <div class="downloads-strip" aria-label="Direct v1.0.0-beta.1 downloads">
             <span data-downloads-label>Direct:</span>
@@ -143,6 +142,56 @@
             <button type="button" class="hero-play-toggle" id="hero-play-toggle" aria-label="Pause demo video" aria-pressed="false">Pause</button>
           </figcaption>
         </figure>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="will-it-work">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">Test Before You Install</p>
+          <h2>Will this work with my board?</h2>
+          <p class="section-lead">Check live USB board support below, or drop a real capture from your current tool straight into the browser to test 60&nbsp;fps glide-zoom and protocol decoding right now.</p>
+        </div>
+
+        <div class="compat-grid">
+          <article class="compat-card compat-card-featured">
+            <span class="card-tag">No Install · WebAssembly</span>
+            <h3>Try your captures in the Web Viewer</h3>
+            <p>Drop a file exported from your existing logic analyzer, scope, or RTL simulator — or explore the preloaded mixed-signal demo (UART, I²C, SPI, PWM + Analog):</p>
+            <ul class="compat-formats">
+              <li><code>.sr</code> — PulseView, <code>sigrok-cli</code>, Edgewise</li>
+              <li><code>.csv</code> — Saleae Logic&nbsp;2, DSView, KingstVIS, oscilloscopes</li>
+              <li><code>.vcd</code> / <code>.fst</code> / <code>.ghw</code> — Saleae export, Verilator, Icarus, GHDL, cocotb</li>
+            </ul>
+            <div class="privacy-callout" role="note">
+              <svg class="privacy-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="m9 12 2 2 4-4"/>
+              </svg>
+              <div>
+                <strong>100% local — nothing leaves your browser.</strong>
+                <span>Edgewise's Rust engine runs locally via WebAssembly. Zero uploads, zero servers, zero telemetry — safe for proprietary hardware, NDA firmware, and offline captures.</span>
+              </div>
+            </div>
+            <div class="compat-actions">
+              <a class="btn btn-primary" href="./viewer/">Open Web Viewer &rarr;</a>
+            </div>
+          </article>
+
+          <article class="compat-card">
+            <span class="card-tag">Desktop App · Live USB</span>
+            <h3>Live hardware support</h3>
+            <p>Browsers can't run native USB drivers, so live capture happens in the free MIT-licensed desktop app:</p>
+            <ul class="compat-formats">
+              <li><strong>Native (plug-and-play):</strong> $5 FX2 / Saleae clones (bundled <code>fx2lafw</code> + auto WinUSB on Windows, no Zadig), genuine Saleae Logic&nbsp;8, Raspberry Pi Pico (<code>sigrok-pico</code> / <code>gusmanb</code>), Sipeed SLogic (up to 800&nbsp;MS/s)</li>
+              <li><strong>Via <code>sigrok-cli</code>:</strong> DreamSourceLab DSLogic, Kingst LA series, OpenBench Logic Sniffer &amp; other <code>libsigrok</code> boards</li>
+            </ul>
+            <div class="compat-actions">
+              <a class="btn" data-os-download href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Download Desktop App</a>
+              <a class="btn" href="./pulseview-alternative.html">PulseView Migration Guide</a>
+            </div>
+          </article>
+        </div>
       </div>
     </section>
 
@@ -251,7 +300,7 @@
               </tr>
               <tr>
                 <td>Simulation &amp; files</td>
-                <td class="col-edgewise"><code>.sr</code> (PulseView/sigrok), <code>.fst</code>, <code>.vcd</code>, <code>.ghw</code> (4-state <code>X</code>/<code>Z</code>, bus diamonds, <code>$scope</code> picker)</td>
+                <td class="col-edgewise"><code>.sr</code> (PulseView/sigrok), <code>.csv</code> (Saleae/DSView/Kingst/scopes), <code>.fst</code>, <code>.vcd</code>, <code>.ghw</code> (4-state <code>X</code>/<code>Z</code>, bus diamonds, <code>$scope</code> picker)</td>
                 <td><code>.sr</code>, <code>.vcd</code>, CSV/raw</td>
                 <td><code>.sal</code>, CSV/VCD export</td>
                 <td><code>.fst</code>, <code>.vcd</code>, <code>.ghw</code>, <code>.lxt2</code></td>
