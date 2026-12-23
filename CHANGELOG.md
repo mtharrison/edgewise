@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.0-beta.5 — Linux Packaging & Simulation Hardening
+
+### Linux
+- **AppImage Opens Without `libfuse2` (#188)**: Switched to the `1.0.3` AppImage launcher with FUSE built in so the Linux AppImage opens cleanly on Ubuntu 22.04, 24.04, and 26.04 desktops without installing `libfuse2`.
+- **Out-of-the-Box USB Permissions (#181, #185 / #190)**: The `.deb` package installs `60-edgewise.rules` (covering FX2, Saleae Logic 8, Sipeed SLogic, and Raspberry Pi Pico analyzers) and reloads/triggers `udevadm` in its post-install hook so connected boards work immediately. AppImage builds bundle the same rules file and show a one-click **Grant USB access** banner (`pkexec` over stdin, offline) whenever opening a board fails with `Permission denied`.
+
+### Reliability
+- **Damaged Simulation Files (#183)**: Pre-validates FST section sizes and catches parser panics so damaged `.fst`, `.vcd`, and `.ghw` files show a clean error instead of crashing or clearing the current capture; strips Electron's IPC wrapper prefix from engine error notifications.
+
+### Docs & Website
+- **Signing, Decoder & Site Cleanup (#181, #182)**: Aligned README, site, and release notes with current Windows signing and sigrok Python decoder setup, and removed the Google Ads tag and cookie banner from `edgewiselogic.dev`.
+
 ## v1.0.0-beta.4 — Windows Installer Stall Fix
 
 ### Windows
