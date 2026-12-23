@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import bisect
+import collections
 import importlib.util
 import json
 import os
@@ -79,6 +80,12 @@ class _SignalRunner:
         self.num_transitions = len(t_pos)
         self.pin_hw = pin_hw
         self.num_pins = len(pin_hw)
+        self.pin_bit = tuple((1 << hw) if hw is not None else 0 for hw in pin_hw)
+        used = 0
+        for b in self.pin_bit:
+            used |= b
+        self.used_mask = used
+        self._pins_cache: dict[int, tuple[int, ...]] = {}
         self.cur_sample = -1
         self.next_idx = 0
         self.cur_val = self.init_val
@@ -89,85 +96,116 @@ class _SignalRunner:
         k = bisect.bisect_right(self.t_pos, sample) - 1
         return self.t_val[k] if k >= 0 else self.init_val
 
+    def _val_at_fast(self, sample: int) -> int:
+        if sample <= 0 or self.num_transitions == 0:
+            return self.init_val
+        nxt = self.next_idx
+        t_pos = self.t_pos
+        n_trans = self.num_transitions
+        if sample >= self.cur_sample:
+            if nxt >= n_trans or sample < t_pos[nxt]:
+                return self.cur_val
+            if nxt + 1 >= n_trans or sample < t_pos[nxt + 1]:
+                return self.t_val[nxt]
+            k = bisect.bisect_right(t_pos, sample, lo=nxt) - 1
+            return self.t_val[k] if k >= 0 else self.init_val
+        k = bisect.bisect_right(t_pos, sample) - 1
+        return self.t_val[k] if k >= 0 else self.init_val
+
     def pins_from_val(self, v: int) -> tuple[int, ...]:
-        return tuple(((v >> hw) & 1) if hw is not None else 0 for hw in self.pin_hw)
+        key = v & self.used_mask
+        cached = self._pins_cache.get(key)
+        if cached is not None:
+            return cached
+        res = tuple(((key >> hw) & 1) if hw is not None else 0xFF for hw in self.pin_hw)
+        self._pins_cache[key] = res
+        return res
 
     def _compile_cond(
-        self, cond: dict[Any, Any], search_start: int
+        self, cond: dict[Any, Any], base_sample: int
     ) -> tuple[bool, int | None, bool, int, int, int, int, int, int]:
         """Compile a single condition dict into bitmasks.
 
         Returns:
-            (possible, skip_target, has_edge, req_high, req_low, req_rise, req_fall, req_edge, req_stable)
+            (possible, skip_target, has_edge, req_high, req_low, req_rise, req_fall, req_edge, req_no_edge)
         """
         skip_target: int | None = None
         if "skip" in cond:
-            base = 0 if self.cur_sample < 0 else self.cur_sample
             skip_n = int(cond["skip"])
-            skip_target = max(search_start, base + skip_n)
+            if skip_n < 0:
+                # libsigrokdecode SRD_TERM_ALWAYS_FALSE for negative skip counts.
+                return (False, None, False, 0, 0, 0, 0, 0, 0)
+            skip_target = base_sample + skip_n
 
         req_high = 0
         req_low = 0
         req_rise = 0
         req_fall = 0
         req_edge = 0
-        req_stable = 0
+        req_no_edge = 0
         has_edge = False
+        pin_bit = self.pin_bit
+        num_pins = self.num_pins
 
         for k, op in cond.items():
             if k == "skip":
                 continue
-            ch = int(k)
-            if ch < 0 or ch >= self.num_pins:
+            ch = k if type(k) is int else int(k)
+            if ch < 0 or ch >= num_pins:
                 return (False, skip_target, False, 0, 0, 0, 0, 0, 0)
-            hw = self.pin_hw[ch]
-            if hw is None:
-                # Unassigned optional channel is constantly 0 and never transitions.
-                if op in ("r", "f", "e", "h"):
-                    return (False, skip_target, False, 0, 0, 0, 0, 0, 0)
+            bit = pin_bit[ch]
+            if bit == 0:
+                # Unassigned optional channel: never matches any pin condition (including 'l').
+                return (False, skip_target, False, 0, 0, 0, 0, 0, 0)
+            if op is None:
                 continue
-            bit = 1 << hw
-            if op == "h":
+            op_s = op if type(op) is str else str(op)
+            if not op_s:
+                continue
+            c0 = op_s[0].lower()
+            if c0 == "h" or c0 == "1":
                 req_high |= bit
-            elif op == "l":
+            elif c0 == "l" or c0 == "0":
                 req_low |= bit
-            elif op == "r":
+            elif c0 == "r":
                 req_rise |= bit
                 has_edge = True
-            elif op == "f":
+            elif c0 == "f":
                 req_fall |= bit
                 has_edge = True
-            elif op == "e":
+            elif c0 == "e":
                 req_edge |= bit
                 has_edge = True
-            elif op == "s":
-                req_stable |= bit
+            elif c0 == "n":
+                req_no_edge |= bit
+            else:
+                return (False, skip_target, False, 0, 0, 0, 0, 0, 0)
 
         # Contradictory requirements on the same bit can never match.
         if (req_high & req_low) or (req_rise & req_fall) or (req_rise & req_low) or (req_fall & req_high):
             return (False, skip_target, False, 0, 0, 0, 0, 0, 0)
-        if (req_stable & (req_rise | req_fall | req_edge)):
+        if req_no_edge & (req_rise | req_fall | req_edge):
             return (False, skip_target, False, 0, 0, 0, 0, 0, 0)
 
-        return (True, skip_target, has_edge, req_high, req_low, req_rise, req_fall, req_edge, req_stable)
+        return (True, skip_target, has_edge, req_high, req_low, req_rise, req_fall, req_edge, req_no_edge)
 
     @staticmethod
     def _masks_match(
         prev_v: int,
         cur_v: int,
-        is_sample_zero: bool,
+        is_base: bool,
         req_high: int,
         req_low: int,
         req_rise: int,
         req_fall: int,
         req_edge: int,
-        req_stable: int,
+        req_no_edge: int,
     ) -> bool:
         if (cur_v & req_high) != req_high:
             return False
         if (cur_v & req_low) != 0:
             return False
-        if is_sample_zero:
+        if is_base:
             return (req_rise | req_fall | req_edge) == 0
         changed = prev_v ^ cur_v
         if (changed & req_edge) != req_edge:
@@ -176,143 +214,157 @@ class _SignalRunner:
             return False
         if ((prev_v & ~cur_v) & req_fall) != req_fall:
             return False
-        if (changed & req_stable) != 0:
+        if (changed & req_no_edge) != 0:
             return False
         return True
 
-    def _earliest_for_cond(self, compiled: tuple[Any, ...], search_start: int, upper_bound: int) -> int | None:
-        (possible, skip_target, has_edge, req_high, req_low, req_rise, req_fall, req_edge, req_stable) = compiled
+    def _earliest_for_cond(self, compiled: tuple[Any, ...], base_sample: int, upper_bound: int) -> int | None:
+        (possible, skip_target, has_edge, req_high, req_low, req_rise, req_fall, req_edge, req_no_edge) = compiled
         if not possible:
             return None
 
-        base_t = skip_target if skip_target is not None else search_start
-        if base_t >= upper_bound:
+        start_t = skip_target if skip_target is not None else base_sample
+        if start_t >= upper_bound:
             return None
 
-        any_pin = (req_high | req_low | req_rise | req_fall | req_edge | req_stable) != 0
-        if not any_pin:
-            return base_t
+        if (req_high | req_low | req_rise | req_fall | req_edge | req_no_edge) == 0:
+            return start_t
 
         t_pos = self.t_pos
         t_val = self.t_val
         n_trans = self.num_transitions
+        init_val = self.init_val
 
         if has_edge:
-            # Edges can only happen at transition points t >= max(1, base_t).
-            min_edge_t = 1 if base_t < 1 else base_t
-            if skip_target is not None:
-                # If both skip and edge are present in one dict, check only base_t.
-                k = bisect.bisect_left(t_pos, base_t, lo=self.next_idx)
-                if k < n_trans and t_pos[k] == base_t:
-                    prev_v = t_val[k - 1] if k > 0 else self.init_val
-                    if self._masks_match(
-                        prev_v, t_val[k], False, req_high, req_low, req_rise, req_fall, req_edge, req_stable
-                    ):
-                        return base_t
+            # Edges cannot match at base_sample (old_pins == cur_pins) and require t >= max(base_sample + 1, start_t).
+            min_edge_t = base_sample + 1
+            if start_t > min_edge_t:
+                min_edge_t = start_t
+            if min_edge_t >= upper_bound:
                 return None
 
-            k = bisect.bisect_left(t_pos, min_edge_t, lo=self.next_idx)
+            k = self.next_idx
+            if k < n_trans and t_pos[k] < min_edge_t:
+                if k + 1 < n_trans and t_pos[k + 1] >= min_edge_t:
+                    k += 1
+                else:
+                    k = bisect.bisect_left(t_pos, min_edge_t, lo=k + 1)
+
             while k < n_trans:
                 t = t_pos[k]
                 if t >= upper_bound:
                     return None
-                prev_v = t_val[k - 1] if k > 0 else self.init_val
-                if self._masks_match(
-                    prev_v, t_val[k], False, req_high, req_low, req_rise, req_fall, req_edge, req_stable
-                ):
-                    return t
+                prev_v = t_val[k - 1] if k > 0 else init_val
+                cur_v = t_val[k]
+                if (cur_v & req_high) == req_high and (cur_v & req_low) == 0:
+                    changed = prev_v ^ cur_v
+                    if (
+                        (changed & req_edge) == req_edge
+                        and ((~prev_v & cur_v) & req_rise) == req_rise
+                        and ((prev_v & ~cur_v) & req_fall) == req_fall
+                        and (changed & req_no_edge) == 0
+                    ):
+                        return t
                 k += 1
             return None
 
-        # Level / stable-only condition: test base_t first.
-        cur_v = self.val_at(base_t)
-        prev_v = self.init_val if base_t == 0 else self.val_at(base_t - 1)
-        if self._masks_match(
-            prev_v, cur_v, base_t == 0, req_high, req_low, req_rise, req_fall, req_edge, req_stable
-        ):
-            return base_t
+        # Level / no-edge-only condition: test start_t first.
+        is_base = start_t == base_sample
+        cur_v = self._val_at_fast(start_t)
+        prev_v = cur_v if is_base else self._val_at_fast(start_t - 1)
+        if self._masks_match(prev_v, cur_v, is_base, req_high, req_low, 0, 0, 0, req_no_edge):
+            return start_t
 
-        if skip_target is not None:
-            return None
-
-        # If base_t was a transition that broke req_stable while levels already hold,
-        # the very next sample base_t + 1 might be stable.
-        if req_stable and base_t + 1 < upper_bound:
-            nxt_t = base_t + 1
-            nxt_v = self.val_at(nxt_t)
-            if self._masks_match(
-                cur_v, nxt_v, False, req_high, req_low, req_rise, req_fall, req_edge, req_stable
-            ):
+        # If start_t was a transition that broke req_no_edge while levels already hold,
+        # the very next sample start_t + 1 might have no edge.
+        if req_no_edge and start_t + 1 < upper_bound:
+            nxt_t = start_t + 1
+            nxt_v = self._val_at_fast(nxt_t)
+            if self._masks_match(cur_v, nxt_v, False, req_high, req_low, 0, 0, 0, req_no_edge):
                 return nxt_t
 
-        # Otherwise level state can only change at subsequent transitions.
-        k = bisect.bisect_right(t_pos, base_t, lo=self.next_idx)
+        # Otherwise level state can only change at subsequent transitions > start_t.
+        k = self.next_idx
+        if k < n_trans and t_pos[k] <= start_t:
+            if k + 1 < n_trans and t_pos[k + 1] > start_t:
+                k += 1
+            else:
+                k = bisect.bisect_right(t_pos, start_t, lo=k + 1)
         while k < n_trans:
             t = t_pos[k]
             if t >= upper_bound:
                 return None
-            prev_v = t_val[k - 1] if k > 0 else self.init_val
+            prev_v = t_val[k - 1] if k > 0 else init_val
             cur_v = t_val[k]
-            if self._masks_match(
-                prev_v, cur_v, False, req_high, req_low, req_rise, req_fall, req_edge, req_stable
-            ):
+            if self._masks_match(prev_v, cur_v, False, req_high, req_low, 0, 0, 0, req_no_edge):
                 return t
-            if req_stable and t + 1 < upper_bound:
-                after_v = self.val_at(t + 1)
-                if self._masks_match(
-                    cur_v, after_v, False, req_high, req_low, req_rise, req_fall, req_edge, req_stable
-                ):
+            if req_no_edge and t + 1 < upper_bound:
+                after_v = t_val[k + 1] if (k + 1 < n_trans and t_pos[k + 1] == t + 1) else cur_v
+                if self._masks_match(cur_v, after_v, False, req_high, req_low, 0, 0, 0, req_no_edge):
                     return t + 1
             k += 1
         return None
 
-    def _matches_at(self, compiled: tuple[Any, ...], sample: int, prev_v: int, cur_v: int) -> bool:
-        (possible, skip_target, _has_edge, req_high, req_low, req_rise, req_fall, req_edge, req_stable) = compiled
+    def _matches_at(
+        self, compiled: tuple[Any, ...], sample: int, prev_v: int, cur_v: int, is_base: bool
+    ) -> bool:
+        (possible, skip_target, _has_edge, req_high, req_low, req_rise, req_fall, req_edge, req_no_edge) = compiled
         if not possible:
             return False
-        if skip_target is not None and sample != skip_target:
+        if skip_target is not None and sample < skip_target:
             return False
-        return self._masks_match(
-            prev_v, cur_v, sample == 0, req_high, req_low, req_rise, req_fall, req_edge, req_stable
-        )
+        return self._masks_match(prev_v, cur_v, is_base, req_high, req_low, req_rise, req_fall, req_edge, req_no_edge)
+
+    def _advance_to(self, best_t: int, cur_v: int) -> None:
+        self.cur_sample = best_t
+        self.cur_val = cur_v
+        nxt = self.next_idx
+        n_trans = self.num_transitions
+        if nxt < n_trans and self.t_pos[nxt] <= best_t:
+            if nxt + 1 >= n_trans or self.t_pos[nxt + 1] > best_t:
+                self.next_idx = nxt + 1
+            else:
+                self.next_idx = bisect.bisect_right(self.t_pos, best_t, lo=nxt + 1)
 
     def wait(self, conds: Any = None) -> tuple[int, tuple[bool, ...], tuple[int, ...]]:
-        if self.total_samples <= 0:
+        total = self.total_samples
+        if total <= 0:
             raise _EndOfStream()
 
-        search_start = 0 if self.cur_sample < 0 else self.cur_sample + 1
-        if search_start >= self.total_samples:
+        # Condition-less wait() / wait({}) / wait([]) advances by 1 after sample 0.
+        if conds is None or (type(conds) is dict and not conds) or (isinstance(conds, (list, tuple)) and not conds):
+            best_t = 0 if self.cur_sample < 0 else self.cur_sample + 1
+            if best_t >= total:
+                raise _EndOfStream()
+            cur_v = self._val_at_fast(best_t)
+            self._advance_to(best_t, cur_v)
+            return best_t, (True,), self.pins_from_val(cur_v)
+
+        base_sample = 0 if self.cur_sample < 0 else self.cur_sample
+        if base_sample >= total:
             raise _EndOfStream()
 
-        if conds is None:
-            cond_list: list[dict[Any, Any]] = [{}]
-        elif isinstance(conds, dict):
-            cond_list = [conds]
-        else:
-            cond_list = list(conds)
-            if not cond_list:
-                cond_list = [{}]
+        cond_list: list[dict[Any, Any]] = [conds] if type(conds) is dict else list(conds)
+        compiled_list = [self._compile_cond(c, base_sample) for c in cond_list]
 
-        compiled_list = [self._compile_cond(c, search_start) for c in cond_list]
-
-        best_t = self.total_samples
+        best_t = total
         found = False
         for comp in compiled_list:
-            cand = self._earliest_for_cond(comp, search_start, best_t)
+            cand = self._earliest_for_cond(comp, base_sample, best_t)
             if cand is not None and cand < best_t:
                 best_t = cand
                 found = True
 
-        if not found or best_t >= self.total_samples:
+        if not found or best_t >= total:
             raise _EndOfStream()
 
-        cur_v = self.val_at(best_t)
-        prev_v = self.init_val if best_t == 0 else self.val_at(best_t - 1)
-        matched = tuple(self._matches_at(comp, best_t, prev_v, cur_v) for comp in compiled_list)
+        is_base = best_t == base_sample
+        cur_v = self._val_at_fast(best_t)
+        prev_v = cur_v if is_base else self._val_at_fast(best_t - 1)
+        matched = tuple(self._matches_at(comp, best_t, prev_v, cur_v, is_base) for comp in compiled_list)
 
-        self.cur_sample = best_t
-        self.cur_val = cur_v
-        self.next_idx = bisect.bisect_right(self.t_pos, best_t, lo=self.next_idx)
+        if best_t != self.cur_sample:
+            self._advance_to(best_t, cur_v)
         return best_t, matched, self.pins_from_val(cur_v)
 
 
@@ -422,6 +474,7 @@ def _classify_annotation(ann_id: str, ann_desc: str) -> int:
 
 def _row_definitions(cls: type) -> tuple[list[str], dict[int, int]]:
     ann_rows = getattr(cls, "annotation_rows", ()) or ()
+    annotations_def = getattr(cls, "annotations", ()) or ()
     if ann_rows:
         row_names: list[str] = []
         cls_to_row: dict[int, int] = {}
@@ -431,6 +484,16 @@ def _row_definitions(cls: type) -> tuple[list[str], dict[int, int]]:
             if len(row) > 2:
                 for ann_idx in row[2]:
                     cls_to_row[int(ann_idx)] = r_idx
+        for ann_idx, ann in enumerate(annotations_def):
+            if ann_idx not in cls_to_row:
+                r_idx = len(row_names)
+                r_name = str(ann[1]) if len(ann) > 1 else str(ann[0])
+                row_names.append(r_name)
+                cls_to_row[ann_idx] = r_idx
+        return row_names, cls_to_row
+    if annotations_def:
+        row_names = [str(a[1]) if len(a) > 1 else str(a[0]) for a in annotations_def]
+        cls_to_row = {i: i for i in range(len(annotations_def))}
         return row_names, cls_to_row
     return ["Annotations"], {}
 
@@ -570,16 +633,67 @@ def _find_decoder_class(dirs: list[str], decoder_id: str) -> type | None:
     return None
 
 
+def _parse_int(val: Any) -> int:
+    if isinstance(val, bool):
+        return int(val)
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        if val.is_integer():
+            return int(val)
+        raise ValueError("non-integer float")
+    if isinstance(val, str):
+        s = val.strip()
+        if s.startswith(("0x", "0X", "+0x", "+0X", "-0x", "-0X", "0b", "0B", "0o", "0O")):
+            return int(s, 0)
+        return int(s, 10)
+    return int(val)
+
+
 def _coerce_option(val: Any, default: Any, values: Any) -> Any:
     if val is None:
         return default
-    if values:
-        for allowed in values:
-            if val == allowed or str(val) == str(allowed):
-                return allowed
+
+    coerced: Any = val
     if isinstance(default, int) and not isinstance(default, bool):
         try:
-            return int(val)
+            coerced = _parse_int(val)
+        except (ValueError, TypeError):
+            coerced = val
+    elif isinstance(default, float):
+        try:
+            coerced = float(val)
+        except (ValueError, TypeError):
+            coerced = val
+    elif isinstance(default, str):
+        coerced = str(val)
+
+    if values:
+        for allowed in values:
+            if coerced == allowed and (isinstance(coerced, bool) == isinstance(allowed, bool)):
+                return allowed
+            if val == allowed and (isinstance(val, bool) == isinstance(allowed, bool)):
+                return allowed
+        for allowed in values:
+            if isinstance(allowed, float):
+                try:
+                    if float(val) == allowed:
+                        return allowed
+                except (ValueError, TypeError):
+                    pass
+            elif isinstance(allowed, int) and not isinstance(allowed, bool):
+                try:
+                    if _parse_int(val) == allowed:
+                        return allowed
+                except (ValueError, TypeError):
+                    pass
+            elif str(val) == str(allowed):
+                return allowed
+        return default
+
+    if isinstance(default, int) and not isinstance(default, bool):
+        try:
+            return _parse_int(val)
         except (ValueError, TypeError):
             return default
     if isinstance(default, float):
@@ -625,23 +739,87 @@ def _handle_list(req: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "decoders": decoders, "errors": errors[:20]}
 
 
+_NAMEDTUPLE_CACHE: dict[tuple[str, tuple[str, ...]], type] = {}
+
+
+def _get_namedtuple_type(name: str, fields: list[str]) -> type:
+    key = (name, tuple(fields))
+    cls = _NAMEDTUPLE_CACHE.get(key)
+    if cls is None:
+        cls = collections.namedtuple(name, fields)
+        _NAMEDTUPLE_CACHE[key] = cls
+    return cls
+
+
 def _json_safe(obj: Any, depth: int = 0) -> Any:
-    """Convert arbitrary Python OUTPUT_PYTHON payloads into JSON-serializable values."""
+    """Convert arbitrary Python OUTPUT_PYTHON payloads into lossless JSON-serializable values."""
+    t = type(obj)
+    if obj is None or t is bool or t is int or t is str:
+        return obj
     if depth > 12:
         return repr(obj)
-    if obj is None or isinstance(obj, (bool, int, str)):
-        return obj
-    if isinstance(obj, float):
-        return obj if (obj == obj and obj != float("inf") and obj != float("-inf")) else None
-    if isinstance(obj, (bytes, bytearray)):
-        return list(obj)
-    if isinstance(obj, (list, tuple)):
+    if t is list:
         return [_json_safe(item, depth + 1) for item in obj]
+    if t is float:
+        return obj if (obj == obj and obj != float("inf") and obj != float("-inf")) else None
+    if t is tuple:
+        return {"__ew_py__": "tuple", "v": [_json_safe(item, depth + 1) for item in obj]}
+    if isinstance(obj, tuple):
+        fields = getattr(obj, "_fields", None)
+        if fields is not None:
+            return {
+                "__ew_py__": "namedtuple",
+                "n": t.__name__,
+                "f": list(fields),
+                "v": [_json_safe(item, depth + 1) for item in obj],
+            }
+        return {"__ew_py__": "tuple", "v": [_json_safe(item, depth + 1) for item in obj]}
+    if t is bytes:
+        return {"__ew_py__": "bytes", "b64": base64.b64encode(obj).decode("ascii")}
+    if t is bytearray:
+        return {"__ew_py__": "bytearray", "b64": base64.b64encode(bytes(obj)).decode("ascii")}
+    if t is dict:
+        if all(type(k) is str for k in obj) and "__ew_py__" not in obj:
+            return {k: _json_safe(v, depth + 1) for k, v in obj.items()}
+        return {
+            "__ew_py__": "dict",
+            "items": [[_json_safe(k, depth + 1), _json_safe(v, depth + 1)] for k, v in obj.items()],
+        }
     if isinstance(obj, (set, frozenset)):
         return [_json_safe(item, depth + 1) for item in obj]
-    if isinstance(obj, dict):
-        return {str(k): _json_safe(v, depth + 1) for k, v in obj.items()}
+    if isinstance(obj, bool):
+        return bool(obj)
+    if isinstance(obj, int):
+        return int(obj)
+    if isinstance(obj, float):
+        return float(obj) if (obj == obj and obj != float("inf") and obj != float("-inf")) else None
+    if isinstance(obj, str):
+        return str(obj)
     return str(obj)
+
+
+def _restore_py(obj: Any) -> Any:
+    """Restore typed Python objects encoded by `_json_safe` while leaving plain JSON intact."""
+    t = type(obj)
+    if obj is None or t is bool or t is int or t is float or t is str:
+        return obj
+    if t is list:
+        return [_restore_py(item) for item in obj]
+    if t is dict:
+        tag = obj.get("__ew_py__")
+        if tag == "tuple":
+            return tuple(_restore_py(item) for item in obj.get("v", ()))
+        if tag == "namedtuple":
+            nt_cls = _get_namedtuple_type(str(obj.get("n", "Data")), [str(f) for f in obj.get("f", ())])
+            return nt_cls(*(_restore_py(item) for item in obj.get("v", ())))
+        if tag == "bytes":
+            return base64.b64decode(obj.get("b64", ""))
+        if tag == "bytearray":
+            return bytearray(base64.b64decode(obj.get("b64", "")))
+        if tag == "dict":
+            return {_restore_py(k): _restore_py(v) for k, v in obj.get("items", ())}
+        return {k: _restore_py(v) for k, v in obj.items()}
+    return obj
 
 
 def _prepare_decoder_run(
@@ -662,51 +840,74 @@ def _prepare_decoder_run(
     ann_class_map: list[int] = [
         _classify_annotation(str(a[0]), str(a[1]) if len(a) > 1 else "") for a in annotations_def
     ]
+    num_rows = max(1, len(row_names))
+    num_classes = max(len(ann_class_map), (max(cls_to_row.keys()) + 1) if cls_to_row else 0)
+    cls_to_row_list: list[int] = [
+        cls_to_row.get(i, 0) if 0 <= cls_to_row.get(i, 0) < num_rows else 0 for i in range(num_classes)
+    ]
 
-    rows: list[list[dict[str, Any]]] = [[] for _ in range(max(1, len(row_names)))]
+    rows: list[list[dict[str, Any]]] = [[] for _ in range(num_rows)]
     python_outputs: list[list[Any]] = []
     stats: dict[str, Any] = {"ann_count": 0, "truncated": False}
+    ann_len = len(ann_class_map)
+    row_map_len = len(cls_to_row_list)
+    out_ann_kind = OUTPUT_ANN
+    out_py_kind = OUTPUT_PYTHON
+    ann_data_default = ANN_DATA
+    json_safe = _json_safe
+    py_append = python_outputs.append
 
     def sink(ss: int, es: int, output_id: Any, data: Any) -> None:
-        if not isinstance(output_id, _OutputHandle):
+        if type(output_id) is not _OutputHandle:
             return
-        if output_id.kind == OUTPUT_ANN:
-            if stats["ann_count"] >= max_annotations:
+        kind = output_id.kind
+        if kind == out_ann_kind:
+            ann_count = stats["ann_count"]
+            if ann_count >= max_annotations:
                 stats["truncated"] = True
                 return
             if not isinstance(data, (list, tuple)) or len(data) < 2:
                 return
-            ann_idx = int(data[0])
+            ann_idx = data[0]
+            if type(ann_idx) is not int:
+                ann_idx = int(ann_idx)
             texts = data[1]
-            if isinstance(texts, str):
+            if type(texts) is str:
                 text = texts
-            elif isinstance(texts, (list, tuple)) and len(texts) > 0:
-                text = str(texts[0])
+            elif isinstance(texts, (list, tuple)) and texts:
+                t0 = texts[0]
+                text = t0 if type(t0) is str else str(t0)
             else:
                 return
-            row_idx = cls_to_row.get(ann_idx, 0)
-            if row_idx < 0 or row_idx >= len(rows):
-                row_idx = 0
-            vis_class = ann_class_map[ann_idx] if 0 <= ann_idx < len(ann_class_map) else ANN_DATA
-            s_clamped = max(0, min(int(ss), total_samples))
-            e_clamped = max(s_clamped, min(int(es), total_samples))
-            if e_clamped == s_clamped and s_clamped < total_samples:
-                e_clamped = s_clamped + 1
+            row_idx = cls_to_row_list[ann_idx] if 0 <= ann_idx < row_map_len else 0
+            vis_class = ann_class_map[ann_idx] if 0 <= ann_idx < ann_len else ann_data_default
+            s_val = ss if type(ss) is int else int(ss)
+            e_val = es if type(es) is int else int(es)
+            if s_val < 0:
+                s_val = 0
+            if e_val < s_val:
+                e_val = s_val
             rows[row_idx].append(
                 {
-                    "start": s_clamped,
-                    "end": e_clamped,
+                    "start": s_val,
+                    "end": e_val,
                     "row": row_idx,
                     "class": vis_class,
                     "text": text,
                 }
             )
-            stats["ann_count"] += 1
-        elif output_id.kind == OUTPUT_PYTHON and capture_python:
-            if len(python_outputs) < max_python_outputs:
-                s_clamped = max(0, int(ss))
-                e_clamped = max(s_clamped, int(es))
-                python_outputs.append([s_clamped, e_clamped, _json_safe(data)])
+            stats["ann_count"] = ann_count + 1
+        elif kind == out_py_kind and capture_python:
+            if len(python_outputs) >= max_python_outputs:
+                stats["truncated"] = True
+                return
+            s_val = ss if type(ss) is int else int(ss)
+            e_val = es if type(es) is int else int(es)
+            if s_val < 0:
+                s_val = 0
+            if e_val < s_val:
+                e_val = s_val
+            py_append([s_val, e_val, json_safe(data)])
 
     return merged_options, row_names, rows, python_outputs, stats, sink
 
@@ -720,9 +921,9 @@ def _handle_decode(req: dict[str, Any]) -> dict[str, Any]:
     transitions_b64 = req.get("transitionsB64", "")
     channel_map = req.get("channels", {}) or {}
     user_options = req.get("options", {}) or {}
-    max_annotations = max(1, int(req.get("maxAnnotations", 250_000)))
+    max_annotations = max(1, int(req.get("maxAnnotations", 2_500_000)))
     capture_python = bool(req.get("capturePython", False))
-    max_python_outputs = max(1, int(req.get("maxPythonOutputs", 250_000)))
+    max_python_outputs = max(1, int(req.get("maxPythonOutputs", 2_500_000)))
 
     cls = _find_decoder_class(dirs, decoder_id)
     if cls is None:
@@ -745,9 +946,11 @@ def _handle_decode(req: dict[str, Any]) -> dict[str, Any]:
     t_val: list[int] = []
     if raw:
         usable = len(raw) - (len(raw) % 16)
+        pos_append = t_pos.append
+        val_append = t_val.append
         for sample_idx, val in struct.iter_unpack("<QQ", memoryview(raw)[:usable]):
-            t_pos.append(sample_idx)
-            t_val.append(val)
+            pos_append(sample_idx)
+            val_append(val)
 
     merged_options, row_names, rows, python_outputs, stats, sink = _prepare_decoder_run(
         cls, user_options, total_samples, max_annotations, capture_python, max_python_outputs
@@ -760,9 +963,9 @@ def _handle_decode(req: dict[str, Any]) -> dict[str, Any]:
     setattr(dec, "_ew_sink", sink)
 
     try:
-        dec.start()
         if samplerate > 0:
             dec.metadata(SRD_CONF_SAMPLERATE, samplerate)
+        dec.start()
         if total_samples > 0:
             dec.decode()
     except _EndOfStream:
@@ -793,9 +996,9 @@ def _handle_decode_stacked(req: dict[str, Any]) -> dict[str, Any]:
     total_samples = int(req.get("totalSamples", 0))
     frames = req.get("frames", []) or []
     user_options = req.get("options", {}) or {}
-    max_annotations = max(1, int(req.get("maxAnnotations", 250_000)))
+    max_annotations = max(1, int(req.get("maxAnnotations", 2_500_000)))
     capture_python = bool(req.get("capturePython", False))
-    max_python_outputs = max(1, int(req.get("maxPythonOutputs", 250_000)))
+    max_python_outputs = max(1, int(req.get("maxPythonOutputs", 2_500_000)))
 
     cls = _find_decoder_class(dirs, decoder_id)
     if cls is None:
@@ -811,21 +1014,27 @@ def _handle_decode_stacked(req: dict[str, Any]) -> dict[str, Any]:
     setattr(dec, "_ew_sink", sink)
 
     try:
-        dec.start()
         if samplerate > 0:
             dec.metadata(SRD_CONF_SAMPLERATE, samplerate)
+        dec.start()
+        restore = _restore_py
+        decode_fn = dec.decode
         for frame in frames:
-            if isinstance(frame, dict):
-                ss = int(frame.get("start", 0))
-                es = int(frame.get("end", ss))
-                data = frame.get("data")
-            elif isinstance(frame, (list, tuple)) and len(frame) >= 3:
+            if type(frame) is list and len(frame) >= 3:
                 ss = int(frame[0])
                 es = int(frame[1])
-                data = frame[2]
+                data = restore(frame[2])
+            elif isinstance(frame, dict):
+                ss = int(frame.get("start", 0))
+                es = int(frame.get("end", ss))
+                data = restore(frame.get("data"))
+            elif isinstance(frame, tuple) and len(frame) >= 3:
+                ss = int(frame[0])
+                es = int(frame[1])
+                data = restore(frame[2])
             else:
                 continue
-            dec.decode(ss, es, data)
+            decode_fn(ss, es, data)
     except _EndOfStream:
         pass
     except Exception as exc:

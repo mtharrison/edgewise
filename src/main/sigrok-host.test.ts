@@ -1,7 +1,12 @@
-import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  DEFAULT_DECODE_TIMEOUT_MS,
+  DEFAULT_MAX_ANNOTATIONS,
+  DEFAULT_MAX_PYTHON_OUTPUTS,
+  DEFAULT_MAX_TRANSITIONS,
   SIGROK_IPC_VERSION,
   SigrokHost,
   pythonWorkerArgs,
@@ -144,14 +149,27 @@ function synthJtagIrShift(): number[] {
 
 describe('SigrokHost out-of-process Python decoder host', () => {
   const hosts: SigrokHost[] = []
+  const tempDirs: string[] = []
   const makeHost = (dirs: string[]) => {
     const h = new SigrokHost({ workerScript: WORKER_SCRIPT, dirs, includeSystemDirs: false })
     hosts.push(h)
     return h
   }
+  const makeTempDecoderDir = (decoders: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'edgewise-srd-test-'))
+    tempDirs.push(dir)
+    for (const [id, source] of Object.entries(decoders)) {
+      const sub = join(dir, id)
+      mkdirSync(sub, { recursive: true })
+      writeFileSync(join(sub, '__init__.py'), 'from .pd import Decoder\n')
+      writeFileSync(join(sub, 'pd.py'), source)
+    }
+    return dir
+  }
 
   afterEach(() => {
     while (hosts.length) hosts.pop()!.dispose()
+    while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true })
   })
 
   it('speaks versioned IPC v1 and lists decoder metadata dynamically', async () => {
@@ -721,4 +739,269 @@ describe('SigrokHost out-of-process Python decoder host', () => {
       }
     }
   )
+
+  it('uses *Json engine bridge methods, clears busy on exception, and propagates truncation (SH-1/SH-2/SH-3)', async () => {
+    expect(DEFAULT_MAX_TRANSITIONS).toBeGreaterThanOrEqual(5_000_000)
+    expect(DEFAULT_MAX_ANNOTATIONS).toBeGreaterThanOrEqual(2_500_000)
+    expect(DEFAULT_MAX_PYTHON_OUTPUTS).toBeGreaterThanOrEqual(2_500_000)
+    expect(DEFAULT_DECODE_TIMEOUT_MS).toBeGreaterThanOrEqual(120_000)
+
+    const host = makeHost([FIXTURE_DIR])
+    const status = await host.listDecoders()
+    const i2cMeta = status.decoders.find((d) => d.id === 'i2c')!
+    const stream = packTransitions(synthI2cWrite(0x50, 0x42))
+
+    let busy = false
+    let storedAnnJson = ''
+    let storedFramesJson = ''
+    const jsonEngine: EngineExternalBridge = {
+      addExternalDecoder: vi.fn(() => 90),
+      updateExternalDecoder: vi.fn(),
+      setExternalDecoderBusy: vi.fn((_id, b) => {
+        busy = b
+      }),
+      setExternalAnnotations: vi.fn(),
+      setExternalAnnotationsJson: vi.fn((_id, json) => {
+        storedAnnJson = json
+        busy = false
+      }),
+      setExternalFrames: vi.fn(),
+      setExternalFramesJson: vi.fn((_id, json) => {
+        storedFramesJson = json
+      }),
+      removeDecoder: vi.fn(),
+      extractTransitions: vi.fn(() => ({
+        captureId: 1,
+        samplerate: 1_000_000,
+        totalSamples: stream.totalSamples,
+        channels: 4,
+        initialValue: stream.initialValue,
+        truncated: true,
+        transitionCount: stream.data.length / 16,
+        data: stream.data
+      }))
+    }
+
+    const id = host.addEngineInstance(
+      jsonEngine,
+      { kind: 'sigrok', decoderId: 'i2c', channels: { scl: 0, sda: 1 }, options: { address_format: 'shifted' } },
+      i2cMeta
+    )
+    const out = await host.decodeEngineInstance(jsonEngine, id)
+    expect(out.ok).toBe(true)
+    expect(out.truncated).toBe(true)
+    expect(jsonEngine.setExternalAnnotationsJson).toHaveBeenCalledTimes(1)
+    expect(jsonEngine.setExternalFramesJson).toHaveBeenCalledTimes(1)
+    expect(jsonEngine.setExternalAnnotations).not.toHaveBeenCalled()
+    expect(jsonEngine.setExternalFrames).not.toHaveBeenCalled()
+    expect(JSON.parse(storedAnnJson).flat().map((a: SigrokAnnotation) => a.text)).toContain('Data write: 42')
+    expect(JSON.parse(storedFramesJson).length).toBeGreaterThan(0)
+    expect(busy).toBe(false)
+
+    // Throwing inside setExternalFramesJson must NEVER leave decoder stuck busy=true.
+    const throwingEngine: EngineExternalBridge = {
+      ...jsonEngine,
+      addExternalDecoder: vi.fn(() => 91),
+      setExternalFramesJson: vi.fn(() => {
+        throw new Error('simulated bridge failure')
+      })
+    }
+    const id2 = host.addEngineInstance(
+      throwingEngine,
+      { kind: 'sigrok', decoderId: 'i2c', channels: { scl: 0, sda: 1 }, options: { address_format: 'shifted' } },
+      i2cMeta
+    )
+    await expect(host.decodeEngineInstance(throwingEngine, id2)).rejects.toThrow('simulated bridge failure')
+    expect(busy).toBe(false)
+
+    // Hitting maxPythonOutputs must set truncated=true (SH-3).
+    const truncRes = await host.decodeDirect(92, {
+      decoderId: 'i2c',
+      samplerate: 1_000_000,
+      totalSamples: stream.totalSamples,
+      initialValue: stream.initialValue,
+      transitions: stream.data,
+      channels: { scl: 0, sda: 1 },
+      options: { address_format: 'shifted' },
+      capturePython: true,
+      maxPythonOutputs: 2
+    })
+    expect(truncRes.ok).toBe(true)
+    expect(truncRes.truncated).toBe(true)
+    expect(truncRes.pythonOutputs?.length).toBe(2)
+  })
+
+  it('implements libsigrokdecode v3 wait() semantics, raw spans, rows, lifecycle, optional pins, options, and typed OUTPUT_PYTHON (SH-4..SH-11)', async () => {
+    const dir = makeTempDecoderDir({
+      sem_probe: `
+import collections
+import sigrokdecode as srd
+
+Item = collections.namedtuple('Item', ['ss', 'es', 'val'])
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'sem_probe'
+    name = 'SemProbe'
+    longname = 'Semantics Probe'
+    desc = 'Tests SH-4..SH-11'
+    license = 'mit'
+    inputs = ['logic']
+    outputs = ['sem_probe']
+    channels = ({'id': 'd0', 'name': 'D0', 'desc': 'Data 0'},)
+    optional_channels = ({'id': 'opt', 'name': 'OPT', 'desc': 'Optional'},)
+    options = (
+        {'id': 'addr', 'desc': 'Address', 'default': 0},
+        {'id': 'stop', 'desc': 'Stop', 'default': 1.0, 'values': (0.5, 1.0, 1.5, 2.0)},
+        {'id': 'mode', 'desc': 'Mode', 'default': 'a', 'values': ('a', 'b')},
+    )
+    annotations = (
+        ('r0', 'Row Zero'),
+        ('r1', 'Row One'),
+    )
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.samplerate = None
+        self.sr_in_start = None
+
+    def metadata(self, key, value):
+        if key == srd.SRD_CONF_SAMPLERATE:
+            self.samplerate = value
+
+    def start(self):
+        self.sr_in_start = self.samplerate
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+        self.out_py = self.register(srd.OUTPUT_PYTHON)
+
+    def decode(self):
+        # SH-9 + SH-11 check
+        self.put(0, 0, self.out_ann, [0, [f"sr={self.sr_in_start} addr={self.options['addr']} stop={self.options['stop']!r} mode={self.options['mode']}"]])
+        # Samples: 0:0, 1:1, 2:1, 3:1, 4:0, 5:0, 6:1, 7:1, 8:0, 9:0, 10:1, 11:1
+        p0 = self.wait()
+        self.put(self.samplenum, self.samplenum, self.out_ann, [1, [f"init@{self.samplenum} opt={p0[1]}"]])
+        p1 = self.wait() # 1 (D0=1)
+        p_skip0 = self.wait([{'skip': 0}]) # stays at 1!
+        self.put(self.samplenum, self.samplenum, self.out_ann, [1, [f"skip0@{self.samplenum} p={p_skip0[0]}"]])
+        p_h = self.wait({0: 'high'}) # already high -> stays at 1!
+        self.put(self.samplenum, self.samplenum, self.out_ann, [1, [f"high@{self.samplenum}"]])
+        p_r = self.wait({0: 'rising'}) # next rise at 6!
+        self.put(self.samplenum, self.samplenum, self.out_ann, [1, [f"rise@{self.samplenum}"]])
+        p_neg = self.wait([{'skip': -5}, {0: 'falling'}]) # skip<0 always false -> fall at 8!
+        self.put(self.samplenum, self.samplenum, self.out_ann, [1, [f"neg@{self.samplenum} m={self.matched}"]])
+        p_skh = self.wait({'skip': 1, 0: 'h'}) # >= 9 and high -> 10!
+        self.put(self.samplenum, self.samplenum, self.out_ann, [1, [f"skh@{self.samplenum}"]])
+        p_ne = self.wait({0: 'no-edge'}) # at 10, old==cur -> stays at 10!
+        self.put(self.samplenum, self.samplenum, self.out_ann, [1, [f"ne@{self.samplenum}"]])
+        # Unassigned optional channel 1 must NEVER match 'l' (SH-10) -> matches skip:1 at 11!
+        self.wait([{1: 'l'}, {'skip': 1}])
+        self.put(self.samplenum, 999, self.out_ann, [1, [f"optl@{self.samplenum} m={self.matched}"]])
+        # SH-8: emit namedtuple, tuple, bytes, bytearray, int-keyed dict
+        self.put(1, 5, self.out_py, [Item(1, 5, 0xAB), ('k', 2), b'\\x01\\x02', bytearray(b'\\x03'), {7: 'seven'}])
+`,
+      sem_child: `
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'sem_child'
+    name = 'SemChild'
+    longname = 'Semantics Child'
+    desc = 'Verifies SH-7 partial annotation_rows and SH-8 typed OUTPUT_PYTHON'
+    license = 'mit'
+    inputs = ['sem_probe']
+    outputs = []
+    annotations = (
+        ('a0', 'First'),
+        ('a1', 'Second'),
+        ('a2', 'Uncovered Fallback'),
+    )
+    annotation_rows = (
+        ('main', 'Main', (0, 1)),
+    )
+
+    def start(self):
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+
+    def decode(self, ss, es, data):
+        item, tup, bs, ba, d = data
+        ok = (
+            item.ss == 1 and item.es == 5 and item.val == 0xAB
+            and isinstance(tup, tuple) and tup == ('k', 2)
+            and isinstance(bs, bytes) and bs == b'\\x01\\x02'
+            and isinstance(ba, bytearray) and ba == bytearray(b'\\x03')
+            and isinstance(d, dict) and d.get(7) == 'seven'
+        )
+        self.put(ss, es, self.out_ann, [2, [f"typed_ok={ok}"]])
+`
+    })
+
+    const host = makeHost([dir])
+    const catalog = await host.listDecoders()
+    const probeMeta = catalog.decoders.find((d) => d.id === 'sem_probe')!
+    const childMeta = catalog.decoders.find((d) => d.id === 'sem_child')!
+
+    // SH-7: omitted annotation_rows -> one row per annotations entry; partial annotation_rows -> fallback row.
+    expect(probeMeta.rows).toEqual(['Row Zero', 'Row One'])
+    expect(childMeta.rows).toEqual(['Main', 'Uncovered Fallback'])
+
+    const stream = packTransitions([0, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1])
+    const res = await host.decodeDirect(501, {
+      decoderId: 'sem_probe',
+      samplerate: 2_000_000,
+      totalSamples: stream.totalSamples,
+      initialValue: stream.initialValue,
+      transitions: stream.data,
+      channels: { d0: 0, opt: null },
+      options: { addr: '0x50', stop: '1', mode: 'invalid_val' },
+      capturePython: true
+    })
+    expect(res.ok).toBe(true)
+    expect(res.rows).toHaveLength(2)
+
+    // SH-9 (metadata before start) + SH-11 (hex int, float match, invalid clamped to default) + SH-6 (raw ss == es)
+    expect(res.rows[0]).toEqual([
+      expect.objectContaining({
+        start: 0,
+        end: 0,
+        text: 'sr=2000000 addr=80 stop=1.0 mode=a'
+      })
+    ])
+
+    const r1 = res.rows[1]
+    expect(r1.map((a) => a.text)).toEqual([
+      'init@0 opt=255',
+      'skip0@1 p=1',
+      'high@1',
+      'rise@6',
+      'neg@8 m=(False, True)',
+      'skh@10',
+      'ne@10',
+      'optl@11 m=(False, True)'
+    ])
+    // SH-6: zero-width (start === end) and es > totalSamples preserved verbatim!
+    expect(r1[0].start).toBe(0)
+    expect(r1[0].end).toBe(0)
+    expect(r1[r1.length - 1].start).toBe(11)
+    expect(r1[r1.length - 1].end).toBe(999)
+
+    // SH-8: typed OUTPUT_PYTHON round-trip into stacked child + SH-7 fallback row index 1.
+    const frames = (res.pythonOutputs ?? []).map((p) => ({
+      start: Number(p[0]),
+      end: Number(p[1]),
+      data: p[2]
+    }))
+    const childRes = await host.decodeStackedDirect(502, {
+      decoderId: 'sem_child',
+      samplerate: 2_000_000,
+      totalSamples: stream.totalSamples,
+      frames,
+      options: {}
+    })
+    expect(childRes.ok).toBe(true)
+    expect(childRes.rows[0]).toHaveLength(0)
+    expect(childRes.rows[1].map((a) => a.text)).toEqual(['typed_ok=True'])
+  })
 })

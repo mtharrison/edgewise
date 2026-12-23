@@ -574,7 +574,8 @@ function drawAnnotations(
   for (const a of anns) {
     const x0 = Math.max(x(a.start), -10)
     const x1 = Math.min(x(a.end), w + 10)
-    const bw = Math.max(x1 - x0, 1)
+    const isZeroWidth = a.start === a.end
+    const bw = Math.max(x1 - x0, isZeroWidth ? 2 : 1)
     const lit = highlight !== null && a.start === highlight.start && a.end === highlight.end
     if (a.class === ANN.DENSE) {
       ctx.fillStyle = hexA(baseColor, lit ? theme.pillLitAlpha : theme.pillFillAlpha)
@@ -589,13 +590,23 @@ function drawAnnotations(
     const swatchMatch = HEX_COLOR_RE.exec(a.text)
     const rawColor = swatchMatch ? swatchMatch[0] : (CLASS_COLORS[a.class] ?? color)
     const c = adaptTraceColor(rawColor, theme.mode)
-    ctx.fillStyle = hexA(c, lit ? theme.pillLitAlpha : theme.pillFillAlpha)
-    ctx.strokeStyle = lit ? c : hexA(c, theme.pillStrokeAlpha)
-    ctx.lineWidth = lit ? 1.5 : 1
-    ctx.beginPath()
-    ctx.roundRect(x0 + 0.5, top + 0.5, bw - 1, bh - 1, Math.min(5, bw / 2))
-    ctx.fill()
-    if (bw > 3 || lit) ctx.stroke()
+    if (bw <= 2) {
+      ctx.fillStyle = hexA(c, lit ? 0.95 : 0.75)
+      ctx.fillRect(x0, top + 1, Math.max(bw, 2), bh - 2)
+      if (lit) {
+        ctx.strokeStyle = c
+        ctx.lineWidth = 1.5
+        ctx.strokeRect(x0 - 0.5, top + 0.5, Math.max(bw, 2) + 1, bh - 1)
+      }
+    } else {
+      ctx.fillStyle = hexA(c, lit ? theme.pillLitAlpha : theme.pillFillAlpha)
+      ctx.strokeStyle = lit ? c : hexA(c, theme.pillStrokeAlpha)
+      ctx.lineWidth = lit ? 1.5 : 1
+      ctx.beginPath()
+      ctx.roundRect(x0 + 0.5, top + 0.5, bw - 1, bh - 1, Math.min(5, bw / 2))
+      ctx.fill()
+      if (bw > 3 || lit) ctx.stroke()
+    }
     if (swatchMatch && bw > 22) {
       ctx.fillStyle = swatchMatch[0]
       ctx.beginPath()

@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 export const SIGROK_IPC_VERSION = 1
-export const DEFAULT_MAX_TRANSITIONS = 500_000
-export const DEFAULT_MAX_ANNOTATIONS = 250_000
-export const DEFAULT_DECODE_TIMEOUT_MS = 30_000
+export const DEFAULT_MAX_TRANSITIONS = 5_000_000
+export const DEFAULT_MAX_ANNOTATIONS = 2_500_000
+export const DEFAULT_MAX_PYTHON_OUTPUTS = 2_500_000
+export const DEFAULT_DECODE_TIMEOUT_MS = 120_000
 
 export interface SigrokChannelDef {
   id: string
@@ -82,6 +83,7 @@ export interface SigrokDecodePayload {
   channels: Record<string, number | null>
   options: Record<string, string | number>
   maxAnnotations?: number
+  maxPythonOutputs?: number
   capturePython?: boolean
   timeoutMs?: number
 }
@@ -93,6 +95,7 @@ export interface SigrokStackedDecodePayload {
   frames: ProtocolFrame[]
   options: Record<string, string | number>
   maxAnnotations?: number
+  maxPythonOutputs?: number
   capturePython?: boolean
   timeoutMs?: number
 }
@@ -113,7 +116,9 @@ export interface EngineExternalBridge {
   updateExternalDecoder: (id: number, name: string, rowNames: string[]) => void
   setExternalDecoderBusy: (id: number, busy: boolean) => void
   setExternalAnnotations: (id: number, rows: SigrokAnnotation[][]) => void
+  setExternalAnnotationsJson?: (id: number, rowsJson: string) => void
   setExternalFrames?: (id: number, frames: ProtocolFrame[]) => void
+  setExternalFramesJson?: (id: number, framesJson: string) => void
   decoderBusy?: (id: number) => boolean
   decoderFrames?: (id: number) => {
     captureId: number
@@ -122,6 +127,7 @@ export interface EngineExternalBridge {
     busy: boolean
     frames: ProtocolFrame[]
   }
+  decoderFramesJson?: (id: number) => string
   removeDecoder: (id: number) => void
   extractTransitions: (
     channelMask: bigint,
@@ -151,10 +157,13 @@ class WorkerProcess {
   private stderrBuf = ''
   public busy = false
 
-  constructor(
-    private readonly pythonPath: string,
-    private readonly workerScript: string
-  ) {}
+  private readonly pythonPath: string
+  private readonly workerScript: string
+
+  constructor(pythonPath: string, workerScript: string) {
+    this.pythonPath = pythonPath
+    this.workerScript = workerScript
+  }
 
   private ensureStarted() {
     if (this.proc && !this.proc.killed && this.proc.exitCode === null) return
@@ -622,6 +631,7 @@ export class SigrokHost {
           channels: payload.channels,
           options: payload.options,
           maxAnnotations: payload.maxAnnotations ?? DEFAULT_MAX_ANNOTATIONS,
+          maxPythonOutputs: payload.maxPythonOutputs ?? DEFAULT_MAX_PYTHON_OUTPUTS,
           capturePython: payload.capturePython ?? false
         },
         payload.timeoutMs ?? DEFAULT_DECODE_TIMEOUT_MS
@@ -721,6 +731,7 @@ export class SigrokHost {
           frames: compactFrames,
           options: payload.options,
           maxAnnotations: payload.maxAnnotations ?? DEFAULT_MAX_ANNOTATIONS,
+          maxPythonOutputs: payload.maxPythonOutputs ?? DEFAULT_MAX_PYTHON_OUTPUTS,
           capturePython: payload.capturePython ?? false
         },
         payload.timeoutMs ?? DEFAULT_DECODE_TIMEOUT_MS
@@ -820,13 +831,39 @@ export class SigrokHost {
   async decodeEngineInstance(
     engine: EngineExternalBridge,
     id: number
-  ): Promise<{ ok: boolean; cancelled?: boolean; annotationCount: number; error?: string }> {
+  ): Promise<{ ok: boolean; cancelled?: boolean; annotationCount: number; truncated?: boolean; error?: string }> {
     const inst = this.instances.get(id)
     if (!inst) {
       return { ok: false, annotationCount: 0, error: `Unknown sigrok decoder instance ${id}` }
     }
 
     const emptyRows = () => inst.meta.rows.map(() => [])
+    const storeAnnotations = (rows: SigrokAnnotation[][]) => {
+      if (engine.setExternalAnnotationsJson) {
+        engine.setExternalAnnotationsJson(id, JSON.stringify(rows))
+      } else {
+        engine.setExternalAnnotations(id, rows)
+      }
+    }
+    const storeFrames = (frames: ProtocolFrame[]) => {
+      if (engine.setExternalFramesJson) {
+        engine.setExternalFramesJson(id, JSON.stringify(frames))
+      } else {
+        engine.setExternalFrames?.(id, frames)
+      }
+    }
+    const loadParentFrames = (parentId: number) => {
+      if (engine.decoderFramesJson) {
+        return JSON.parse(engine.decoderFramesJson(parentId)) as {
+          captureId: number
+          samplerate: number
+          totalSamples: number
+          busy: boolean
+          frames: ProtocolFrame[]
+        }
+      }
+      return engine.decoderFrames!(parentId)
+    }
     const toFrames = (raw?: unknown[][]): ProtocolFrame[] =>
       Array.isArray(raw)
         ? raw
@@ -842,68 +879,81 @@ export class SigrokHost {
     if (inst.config.parentId != null) {
       const parentId = inst.config.parentId
       inst.runToken += 1
-      const waitToken = inst.runToken
+      let activeToken = inst.runToken
       if (inst.worker && inst.worker.busy) {
         inst.worker.kill()
         inst.worker = null
       }
 
-      if (!engine.decoderFrames) {
-        engine.setExternalFrames?.(id, [])
-        engine.setExternalAnnotations(id, emptyRows())
+      if (!engine.decoderFramesJson && !engine.decoderFrames) {
+        storeFrames([])
+        storeAnnotations(emptyRows())
         return { ok: false, annotationCount: 0, error: 'Engine does not expose parent protocol frames' }
       }
 
       engine.setExternalDecoderBusy(id, true)
-      if (engine.decoderBusy) {
-        const deadline = Date.now() + DEFAULT_DECODE_TIMEOUT_MS
-        while (engine.decoderBusy(parentId)) {
-          const cur = this.instances.get(id)
-          if (!cur || cur.runToken !== waitToken) {
-            return { ok: false, cancelled: true, annotationCount: 0 }
+      try {
+        if (engine.decoderBusy) {
+          const deadline = Date.now() + DEFAULT_DECODE_TIMEOUT_MS
+          while (engine.decoderBusy(parentId)) {
+            const cur = this.instances.get(id)
+            if (!cur || cur.runToken !== activeToken) {
+              return { ok: false, cancelled: true, annotationCount: 0 }
+            }
+            if (Date.now() > deadline) {
+              storeFrames([])
+              storeAnnotations(emptyRows())
+              return { ok: false, annotationCount: 0, error: 'Timed out waiting for parent decoder to finish' }
+            }
+            await new Promise((r) => setTimeout(r, 15))
           }
-          if (Date.now() > deadline) {
-            engine.setExternalFrames?.(id, [])
-            engine.setExternalAnnotations(id, emptyRows())
-            return { ok: false, annotationCount: 0, error: 'Timed out waiting for parent decoder to finish' }
-          }
-          await new Promise((r) => setTimeout(r, 15))
+        }
+
+        const curAfterWait = this.instances.get(id)
+        if (!curAfterWait || curAfterWait.runToken !== activeToken) {
+          return { ok: false, cancelled: true, annotationCount: 0 }
+        }
+
+        const parent = loadParentFrames(parentId)
+        if (parent.totalSamples === 0 || parent.frames.length === 0) {
+          storeFrames([])
+          storeAnnotations(emptyRows())
+          return { ok: true, annotationCount: 0, truncated: false }
+        }
+
+        const outcomePromise = this.decodeStackedDirect(id, {
+          decoderId: inst.config.decoderId,
+          samplerate: parent.samplerate,
+          totalSamples: parent.totalSamples,
+          frames: parent.frames,
+          options: inst.config.options,
+          capturePython: inst.meta.outputs.length > 0
+        })
+        activeToken = inst.runToken
+        const outcome = await outcomePromise
+
+        if (outcome.cancelled || !this.instances.has(id)) {
+          return { ok: false, cancelled: true, annotationCount: 0 }
+        }
+        if (!outcome.ok) {
+          storeFrames([])
+          storeAnnotations(emptyRows())
+          return { ok: false, annotationCount: 0, error: outcome.error }
+        }
+
+        storeFrames(toFrames(outcome.pythonOutputs))
+        storeAnnotations(outcome.rows)
+        return {
+          ok: true,
+          annotationCount: outcome.annotationCount,
+          truncated: Boolean(outcome.truncated)
+        }
+      } finally {
+        const cur = this.instances.get(id)
+        if (cur && cur.runToken === activeToken) {
+          engine.setExternalDecoderBusy(id, false)
         }
       }
-
-      const curAfterWait = this.instances.get(id)
-      if (!curAfterWait || curAfterWait.runToken !== waitToken) {
-        return { ok: false, cancelled: true, annotationCount: 0 }
-      }
-
-      const parent = engine.decoderFrames(parentId)
-      if (parent.totalSamples === 0 || parent.frames.length === 0) {
-        engine.setExternalFrames?.(id, [])
-        engine.setExternalAnnotations(id, emptyRows())
-        return { ok: true, annotationCount: 0 }
-      }
-
-      const outcome = await this.decodeStackedDirect(id, {
-        decoderId: inst.config.decoderId,
-        samplerate: parent.samplerate,
-        totalSamples: parent.totalSamples,
-        frames: parent.frames,
-        options: inst.config.options,
-        capturePython: inst.meta.outputs.length > 0
-      })
-
-      if (outcome.cancelled || !this.instances.has(id)) {
-        return { ok: false, cancelled: true, annotationCount: 0 }
-      }
-      if (!outcome.ok) {
-        engine.setExternalFrames?.(id, [])
-        engine.setExternalAnnotations(id, emptyRows())
-        return { ok: false, annotationCount: 0, error: outcome.error }
-      }
-
-      engine.setExternalFrames?.(id, toFrames(outcome.pythonOutputs))
-      engine.setExternalAnnotations(id, outcome.rows)
-      return { ok: true, annotationCount: outcome.annotationCount }
     }
 
     // Physical-layer sigrok decoder: validate required channels are assigned.
@@ -912,8 +962,8 @@ export class SigrokHost {
       return typeof assigned !== 'number' || assigned < 0
     })
     if (missingReq.length > 0) {
-      engine.setExternalFrames?.(id, [])
-      engine.setExternalAnnotations(id, emptyRows())
+      storeFrames([])
+      storeAnnotations(emptyRows())
       return {
         ok: false,
         annotationCount: 0,
@@ -930,39 +980,50 @@ export class SigrokHost {
 
     const stream = engine.extractTransitions(channelMask, DEFAULT_MAX_TRANSITIONS)
     if (stream.totalSamples === 0) {
-      engine.setExternalFrames?.(id, [])
-      engine.setExternalAnnotations(id, emptyRows())
-      return { ok: true, annotationCount: 0 }
+      storeFrames([])
+      storeAnnotations(emptyRows())
+      return { ok: true, annotationCount: 0, truncated: Boolean(stream.truncated) }
     }
 
     engine.setExternalDecoderBusy(id, true)
-    const outcome = await this.decodeDirect(id, {
-      decoderId: inst.config.decoderId,
-      samplerate: stream.samplerate,
-      totalSamples: stream.totalSamples,
-      initialValue: stream.initialValue,
-      transitions: stream.data,
-      channels: inst.config.channels,
-      options: inst.config.options,
-      capturePython: inst.meta.outputs.length > 0
-    })
+    let activeToken = inst.runToken
+    try {
+      const outcomePromise = this.decodeDirect(id, {
+        decoderId: inst.config.decoderId,
+        samplerate: stream.samplerate,
+        totalSamples: stream.totalSamples,
+        initialValue: stream.initialValue,
+        transitions: stream.data,
+        channels: inst.config.channels,
+        options: inst.config.options,
+        capturePython: inst.meta.outputs.length > 0
+      })
+      activeToken = inst.runToken
+      const outcome = await outcomePromise
 
-    if (outcome.cancelled) {
-      return { ok: false, cancelled: true, annotationCount: 0 }
-    }
-    if (!this.instances.has(id)) {
-      return { ok: false, cancelled: true, annotationCount: 0 }
-    }
+      if (outcome.cancelled || !this.instances.has(id)) {
+        return { ok: false, cancelled: true, annotationCount: 0 }
+      }
 
-    if (!outcome.ok) {
-      engine.setExternalFrames?.(id, [])
-      engine.setExternalAnnotations(id, emptyRows())
-      return { ok: false, annotationCount: 0, error: outcome.error }
-    }
+      if (!outcome.ok) {
+        storeFrames([])
+        storeAnnotations(emptyRows())
+        return { ok: false, annotationCount: 0, error: outcome.error }
+      }
 
-    engine.setExternalFrames?.(id, toFrames(outcome.pythonOutputs))
-    engine.setExternalAnnotations(id, outcome.rows)
-    return { ok: true, annotationCount: outcome.annotationCount }
+      storeFrames(toFrames(outcome.pythonOutputs))
+      storeAnnotations(outcome.rows)
+      return {
+        ok: true,
+        annotationCount: outcome.annotationCount,
+        truncated: Boolean(stream.truncated || outcome.truncated)
+      }
+    } finally {
+      const cur = this.instances.get(id)
+      if (cur && cur.runToken === activeToken) {
+        engine.setExternalDecoderBusy(id, false)
+      }
+    }
   }
 
   dispose(): void {
