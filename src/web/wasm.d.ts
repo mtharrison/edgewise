@@ -10,6 +10,7 @@ declare module '@edgewise-wasm' {
     stop(): void
     clear(): void
     setGlitchFilter(min_samples: number): void
+    setSamplerate(rate: number): void
     status(): string
     render(start: number, spp: number, width: number): BigUint64Array
     samples(start: number, count: number): BigUint64Array
@@ -47,6 +48,7 @@ declare module '@edgewise-wasm' {
     segmentPage(id: number, rule_json: string | undefined, offset: number, limit: number, query: string): string
     segmentDetail(id: number, rule_json: string | undefined, index: number): string
     loadSessionBytes(bytes: Uint8Array, label: string): string
+    loadSrWithRate(bytes: Uint8Array, label: string, samplerate?: number): string
     inspectSimBytes(bytes: Uint8Array, label: string): string
     loadSimBytes(bytes: Uint8Array, label: string, selected_vars_json?: string): string
     simMeta(): string

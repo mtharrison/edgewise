@@ -382,6 +382,8 @@ fn segment_auto(
         DecoderConfig::Parallel(_) | DecoderConfig::I2s(_) | DecoderConfig::Pwm(_) => {
             auto_generic(rows, samplerate, dec_mode)
         }
+        #[allow(unreachable_patterns)]
+        _ => auto_generic(rows, samplerate, dec_mode),
     }
 }
 

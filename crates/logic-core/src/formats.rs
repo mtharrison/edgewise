@@ -655,8 +655,18 @@ pub fn load_sr_with_rate_override(path: &Path, rate_override: Option<u64>) -> Re
 
 /// Load a sigrok `.sr` archive from raw bytes (used by the in-browser WebAssembly viewer).
 pub fn load_sr_bytes(bytes: &[u8], label: &str) -> Result<(Capture, Vec<String>, Option<EdgewiseSession>), String> {
-    let loaded = load_sr_from_reader_with_rate_override(std::io::Cursor::new(bytes), label, None)?;
+    let loaded = load_sr_bytes_with_rate(bytes, label, None)?;
     Ok((loaded.capture, loaded.names, loaded.session))
+}
+
+/// Load a sigrok `.sr` archive from raw bytes with an optional sample rate override
+/// and metadata presence tracking.
+pub fn load_sr_bytes_with_rate(
+    bytes: &[u8],
+    label: &str,
+    rate_override: Option<u64>,
+) -> Result<LoadedSr, String> {
+    load_sr_from_reader_with_rate_override(std::io::Cursor::new(bytes), label, rate_override)
 }
 
 /// Load a sigrok `.sr` archive from any seekable reader along with optional `edgewise.json`.

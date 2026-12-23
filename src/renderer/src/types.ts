@@ -302,32 +302,234 @@ export interface ProtocolFrame {
   data: unknown
 }
 
-export type NativeDecoderConfig = { kind: NativeDecoderKind } & Record<string, string | number | boolean | number[] | null>
+export type NativeDecoderValue = string | number | boolean | number[] | null
+
+export type NativeDecoderConfig = {
+  kind: NativeDecoderKind
+  /** When set, this native decoder stacks onto the parent decoder instance's structured protocol frames. */
+  parentId?: number | null
+} & Record<string, NativeDecoderValue | undefined>
+
 export type DecoderConfig = NativeDecoderConfig | SigrokDecoderConfig
+
+export type NativeFieldDef = {
+  key: string
+  label: string
+  type: 'channel' | 'channel?' | 'channels' | 'number' | 'baud' | 'select' | 'bool' | 'text'
+  options?: [string | number, string][]
+}
+
+export interface NativeDecoderMeta {
+  kind: NativeDecoderKind
+  name: string
+  desc: string
+  /** Protocol inputs: `['logic']` for raw-channel decoders, or parent protocol IDs like `['i2c']` for stacked decoders. */
+  inputs: string[]
+  /** Structured protocol outputs emitted as `ProtocolFrame`s (e.g. `['i2c']`, `['spi']`, or `[]`). */
+  outputs: string[]
+  /** Default configuration object for `engine.addDecoder` / `engine.decoderRows`. */
+  defaults: NativeDecoderConfig
+  /** Form fields rendered in `AnalyzerCard` for this decoder. */
+  fields: NativeFieldDef[]
+  /** Config keys holding raw channel indices (or number[] of channels); empty for stacked decoders. */
+  channelKeys: string[]
+  /** Optional collapsed card summary formatter. */
+  summary?: (cfg: NativeDecoderConfig, channelName: (idx: unknown) => string) => string
+}
+
+const FORMAT_FIELD: NativeFieldDef = {
+  key: 'format',
+  label: 'Display',
+  type: 'select',
+  options: [
+    ['hex', 'Hex'],
+    ['dec', 'Decimal'],
+    ['bin', 'Binary'],
+    ['ascii', 'ASCII']
+  ]
+}
+
+export const NATIVE_DECODER_CATALOG: readonly NativeDecoderMeta[] = [
+  {
+    kind: 'uart',
+    name: 'UART',
+    desc: 'Async serial (RS-232 / TTL) with auto-baud',
+    inputs: ['logic'],
+    outputs: ['uart'],
+    defaults: { kind: 'uart', channel: 0, baud: 115200, dataBits: 8, parity: 'none', stopBits: 1, invert: false, msbFirst: false, format: 'ascii' },
+    fields: [
+      { key: 'channel', label: 'Channel', type: 'channel' },
+      { key: 'baud', label: 'Baud', type: 'baud' },
+      { key: 'dataBits', label: 'Data bits', type: 'select', options: [5, 6, 7, 8, 9].map((n) => [n, String(n)]) },
+      { key: 'parity', label: 'Parity', type: 'select', options: [['none', 'None'], ['even', 'Even'], ['odd', 'Odd']] },
+      { key: 'stopBits', label: 'Stop bits', type: 'select', options: [[1, '1'], [1.5, '1.5'], [2, '2']] },
+      { key: 'msbFirst', label: 'MSB first', type: 'bool' },
+      { key: 'invert', label: 'Inverted', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['channel', 'tx'],
+    summary: (c, name) => `${name(c.channel)} · ${c.baud} baud`
+  },
+  {
+    kind: 'i2c',
+    name: 'I²C',
+    desc: 'Two-wire SCL / SDA bus with ACK/NACK',
+    inputs: ['logic'],
+    outputs: ['i2c'],
+    defaults: { kind: 'i2c', scl: 1, sda: 2, format: 'hex' },
+    fields: [
+      { key: 'scl', label: 'SCL', type: 'channel' },
+      { key: 'sda', label: 'SDA', type: 'channel' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['scl', 'sda'],
+    summary: (c, name) => `${name(c.scl)} / ${name(c.sda)}`
+  },
+  {
+    kind: 'spi',
+    name: 'SPI',
+    desc: 'Synchronous 3/4-wire serial (Modes 0–3)',
+    inputs: ['logic'],
+    outputs: ['spi'],
+    defaults: { kind: 'spi', clk: 3, mosi: 4, miso: 5, cs: 6, csActiveLow: true, cpol: 0, cpha: 0, wordBits: 8, msbFirst: true, format: 'hex' },
+    fields: [
+      { key: 'clk', label: 'Clock', type: 'channel' },
+      { key: 'mosi', label: 'MOSI', type: 'channel?' },
+      { key: 'miso', label: 'MISO', type: 'channel?' },
+      { key: 'cs', label: 'Enable', type: 'channel?' },
+      { key: 'csActiveLow', label: 'Enable active low', type: 'bool' },
+      { key: 'cpol', label: 'CPOL', type: 'select', options: [[0, '0 · idle low'], [1, '1 · idle high']] },
+      { key: 'cpha', label: 'CPHA', type: 'select', options: [[0, '0 · leading edge'], [1, '1 · trailing edge']] },
+      { key: 'wordBits', label: 'Bits/word', type: 'number' },
+      { key: 'msbFirst', label: 'MSB first', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['clk', 'mosi', 'miso', 'cs'],
+    summary: (c, name) => `CLK ${name(c.clk)} · mode ${Number(c.cpol) * 2 + Number(c.cpha)}`
+  },
+  {
+    kind: 'can',
+    name: 'CAN',
+    desc: 'CAN 2.0A / 2.0B with CRC-15 & stuff errors',
+    inputs: ['logic'],
+    outputs: ['can'],
+    defaults: { kind: 'can', channel: 0, bitrate: 500000, samplePoint: 0.75, invert: false, format: 'hex' },
+    fields: [
+      { key: 'channel', label: 'Channel', type: 'channel' },
+      { key: 'bitrate', label: 'Bitrate', type: 'number' },
+      { key: 'samplePoint', label: 'Sample pt', type: 'select', options: [[0.5, '50%'], [0.625, '62.5%'], [0.75, '75%'], [0.875, '87.5%']] },
+      { key: 'invert', label: 'Inverted', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)} · ${Math.round(Number(c.bitrate) / 1000)} kbps`
+  },
+  {
+    kind: 'onewire',
+    name: '1-Wire',
+    desc: 'Dallas / Maxim 1-Wire (DS18B20, EEPROM)',
+    inputs: ['logic'],
+    outputs: ['onewire_link'],
+    defaults: { kind: 'onewire', channel: 0, overdrive: false, format: 'hex' },
+    fields: [
+      { key: 'channel', label: 'Data', type: 'channel' },
+      { key: 'overdrive', label: 'Overdrive', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)}${c.overdrive ? ' · OD' : ''}`
+  },
+  {
+    kind: 'i2s',
+    name: 'I²S',
+    desc: 'Stereo digital audio (Philips / LJ / RJ)',
+    inputs: ['logic'],
+    outputs: ['i2s'],
+    defaults: { kind: 'i2s', sck: 0, ws: 1, sd: 2, bits: 16, variant: 'philips', signed: true, wsHighRight: true, format: 'dec' },
+    fields: [
+      { key: 'sck', label: 'BCLK (SCK)', type: 'channel' },
+      { key: 'ws', label: 'LRCLK (WS)', type: 'channel' },
+      { key: 'sd', label: 'Data (SD)', type: 'channel' },
+      { key: 'bits', label: 'Bit depth', type: 'select', options: [[8, '8-bit'], [16, '16-bit'], [24, '24-bit'], [32, '32-bit']] },
+      { key: 'variant', label: 'Alignment', type: 'select', options: [['philips', 'Philips I²S'], ['left', 'Left-justified'], ['right', 'Right-justified']] },
+      { key: 'signed', label: 'Signed', type: 'bool' },
+      { key: 'wsHighRight', label: 'WS high = Right', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['sck', 'ws', 'sd'],
+    summary: (c, name) => `${name(c.sck)}/${name(c.ws)}/${name(c.sd)} · ${c.bits}b`
+  },
+  {
+    kind: 'parallel',
+    name: 'Parallel',
+    desc: '2–32 bit clocked or async parallel bus',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'parallel', channels: [0, 1, 2, 3, 4, 5, 6, 7], clk: null, clkEdge: 'rising', enable: null, enableActiveLow: true, format: 'hex' },
+    fields: [
+      { key: 'channels', label: 'Bus bits', type: 'channels' },
+      { key: 'clk', label: 'Clock', type: 'channel?' },
+      { key: 'clkEdge', label: 'Clk edge', type: 'select', options: [['rising', 'Rising'], ['falling', 'Falling'], ['both', 'Both']] },
+      { key: 'enable', label: 'Enable', type: 'channel?' },
+      { key: 'enableActiveLow', label: 'Enable active low', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['channels', 'clk', 'enable'],
+    summary: (c, name) => `${Array.isArray(c.channels) ? c.channels.length : 0}-bit${c.clk !== null ? ` · CLK ${name(c.clk)}` : ''}`
+  },
+  {
+    kind: 'ws2812',
+    name: 'WS2812',
+    desc: 'NeoPixel RGB/RGBW LEDs with color swatches',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'ws2812', channel: 0, order: 'grb', thresholdNs: 550 },
+    fields: [
+      { key: 'channel', label: 'Data', type: 'channel' },
+      { key: 'order', label: 'Color order', type: 'select', options: [['grb', 'GRB (WS2812B)'], ['rgb', 'RGB'], ['grbw', 'GRBW (SK6812)'], ['rgbw', 'RGBW']] },
+      { key: 'thresholdNs', label: 'Bit1 (ns)', type: 'number' }
+    ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)} · ${String(c.order).toUpperCase()}`
+  },
+  {
+    kind: 'pwm',
+    name: 'PWM',
+    desc: 'Per-cycle duty cycle % and frequency',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'pwm', channel: 7, activeHigh: true },
+    fields: [
+      { key: 'channel', label: 'Channel', type: 'channel' },
+      { key: 'activeHigh', label: 'Active high', type: 'bool' }
+    ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)}`
+  }
+]
+
+export const NATIVE_DECODERS_BY_KIND = Object.fromEntries(
+  NATIVE_DECODER_CATALOG.map((m) => [m.kind, m])
+) as Record<NativeDecoderKind, NativeDecoderMeta>
+
+export const NATIVE_LOGIC_DECODERS: readonly NativeDecoderMeta[] = NATIVE_DECODER_CATALOG.filter((m) =>
+  m.inputs.includes('logic')
+)
+
+export const NATIVE_STACKED_DECODERS: readonly NativeDecoderMeta[] = NATIVE_DECODER_CATALOG.filter((m) =>
+  m.inputs.some((inp) => inp !== 'logic')
+)
 
 export function isSigrokConfig(cfg: DecoderConfig): cfg is SigrokDecoderConfig {
   return cfg.kind === 'sigrok'
 }
 
-export function isStackedConfig(cfg: DecoderConfig): cfg is SigrokDecoderConfig & { parentId: number } {
-  return cfg.kind === 'sigrok' && typeof cfg.parentId === 'number'
+export function isStackedConfig(cfg: DecoderConfig): cfg is DecoderConfig & { parentId: number } {
+  return typeof cfg.parentId === 'number' && Number.isFinite(cfg.parentId)
 }
 
 export function nativeDecoderOutputs(kind: NativeDecoderKind): string[] {
-  switch (kind) {
-    case 'i2c':
-      return ['i2c']
-    case 'spi':
-      return ['spi']
-    case 'uart':
-      return ['uart']
-    case 'onewire':
-      return ['onewire_link']
-    case 'can':
-      return ['can']
-    default:
-      return []
-  }
+  return NATIVE_DECODERS_BY_KIND[kind]?.outputs ?? []
 }
 
 export function decoderOutputs(d: Pick<DecoderInst, 'config' | 'sigrokMeta'>): string[] {
@@ -335,6 +537,17 @@ export function decoderOutputs(d: Pick<DecoderInst, 'config' | 'sigrokMeta'>): s
     return d.sigrokMeta?.outputs ?? []
   }
   return nativeDecoderOutputs(d.config.kind)
+}
+
+export function compatibleNativeStackedDecoders(
+  parent: Pick<DecoderInst, 'config' | 'sigrokMeta'>,
+  catalog: readonly NativeDecoderMeta[] = NATIVE_DECODER_CATALOG
+): NativeDecoderMeta[] {
+  const outs = decoderOutputs(parent)
+  if (outs.length === 0) return []
+  return catalog
+    .filter((meta) => meta.inputs.some((inp) => inp !== 'logic' && outs.includes(inp)))
+    .sort((a, b) => a.name.localeCompare(b.name))
 }
 
 export function compatibleStackedDecoders(
@@ -813,4 +1026,5 @@ export interface LoadedCapture {
   names: string[]
   session: EdgewiseSession | null
   sim?: SimulationMeta | null
+  hasSamplerate?: boolean
 }

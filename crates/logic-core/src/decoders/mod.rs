@@ -124,6 +124,76 @@ pub fn fmt_value(v: u32, bits: u8, f: Format) -> String {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestStackedConfig {
+    #[serde(default)]
+    pub parent_id: Option<u32>,
+    #[serde(default = "default_test_input_proto")]
+    pub input_protocol: String,
+    #[serde(default)]
+    pub output_protocol: Option<String>,
+    /// Optional prefix prepended to each decoded annotation & emitted frame tag.
+    #[serde(default)]
+    pub tag_prefix: String,
+    /// Optional filter matching the parent frame's `data[0]` string tag.
+    #[serde(default)]
+    pub filter_tag: Option<String>,
+}
+
+#[cfg(test)]
+fn default_test_input_proto() -> String {
+    "i2c".into()
+}
+
+#[cfg(test)]
+impl TestStackedConfig {
+    fn decode_stacked(
+        &self,
+        samplerate: u64,
+        total_samples: u64,
+        parent_frames: &[ProtocolFrame],
+        cancel: &AtomicBool,
+        rows: &mut [Vec<Annotation>],
+        frames: &mut Vec<ProtocolFrame>,
+    ) {
+        for f in parent_frames {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let tag = f.data.get(0).and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(want) = self.filter_tag.as_deref() {
+                if tag != want {
+                    continue;
+                }
+            }
+            let val = f.data.get(1).cloned().unwrap_or(serde_json::Value::Null);
+            let label = if self.tag_prefix.is_empty() {
+                format!("{tag}:{val}@{samplerate}/{total_samples}")
+            } else {
+                format!("{}:{tag}:{val}", self.tag_prefix)
+            };
+            rows[0].push(Annotation {
+                start: f.start,
+                end: f.end,
+                row: 0,
+                class: class::DATA,
+                text: label.clone(),
+            });
+            frames.push(ProtocolFrame {
+                start: f.start,
+                end: f.end,
+                data: serde_json::json!([
+                    if self.tag_prefix.is_empty() { tag } else { self.tag_prefix.as_str() },
+                    val,
+                    samplerate
+                ]),
+            });
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum DecoderConfig {
@@ -136,6 +206,8 @@ pub enum DecoderConfig {
     Parallel(ParallelConfig),
     Ws2812(Ws2812Config),
     Pwm(PwmConfig),
+    #[cfg(test)]
+    TestStacked(TestStackedConfig),
 }
 
 impl DecoderConfig {
@@ -150,6 +222,8 @@ impl DecoderConfig {
             DecoderConfig::Parallel(_) => "Parallel",
             DecoderConfig::Ws2812(_) => "WS2812",
             DecoderConfig::Pwm(_) => "PWM",
+            #[cfg(test)]
+            DecoderConfig::TestStacked(_) => "TestStacked",
         }
     }
 
@@ -163,6 +237,8 @@ impl DecoderConfig {
             DecoderConfig::I2s(c) => Some(c.format),
             DecoderConfig::Parallel(c) => Some(c.format),
             DecoderConfig::Ws2812(_) | DecoderConfig::Pwm(_) => None,
+            #[cfg(test)]
+            DecoderConfig::TestStacked(_) => None,
         }
     }
 
@@ -183,6 +259,8 @@ impl DecoderConfig {
             DecoderConfig::Parallel(_) => vec!["Data"],
             DecoderConfig::Ws2812(_) => vec!["Pixels", "Events"],
             DecoderConfig::Pwm(_) => vec!["Cycles"],
+            #[cfg(test)]
+            DecoderConfig::TestStacked(_) => vec!["Frames"],
         }
     }
 
@@ -194,8 +272,79 @@ impl DecoderConfig {
             DecoderConfig::OneWire(_) => Some("onewire_link"),
             DecoderConfig::Can(_) => Some("can"),
             DecoderConfig::I2s(_) => Some("i2s"),
+            #[cfg(test)]
+            DecoderConfig::TestStacked(c) => match c.output_protocol.as_deref() {
+                Some("i2c") => Some("i2c"),
+                Some("test_mid") => Some("test_mid"),
+                Some(_) => Some("test"),
+                None => None,
+            },
             _ => None,
         }
+    }
+
+    /// True if this native decoder stacks on top of a parent decoder's structured
+    /// `ProtocolFrame`s instead of reading raw digital capture channels directly.
+    pub fn is_stacked(&self) -> bool {
+        #[cfg(test)]
+        if matches!(self, DecoderConfig::TestStacked(_)) {
+            return true;
+        }
+        false
+    }
+
+    /// Parent decoder instance ID for stacked native decoders.
+    pub fn parent_id(&self) -> Option<u32> {
+        #[cfg(test)]
+        if let DecoderConfig::TestStacked(c) = self {
+            return c.parent_id;
+        }
+        None
+    }
+
+    /// Update the parent decoder instance ID for stacked native decoders (no-op for raw decoders).
+    pub fn set_parent_id(&mut self, _parent_id: u32) {
+        #[cfg(test)]
+        if let DecoderConfig::TestStacked(c) = self {
+            c.parent_id = Some(_parent_id);
+        }
+    }
+
+    /// Protocol identifier consumed by a stacked native decoder (e.g. `"i2c"`, `"spi"`, `"uart"`).
+    pub fn input_protocol(&self) -> Option<&'static str> {
+        #[cfg(test)]
+        if let DecoderConfig::TestStacked(c) = self {
+            return Some(match c.input_protocol.as_str() {
+                "i2c" => "i2c",
+                "test_mid" => "test_mid",
+                _ => "test",
+            });
+        }
+        None
+    }
+
+    /// Decode structured `ProtocolFrame`s produced by a parent decoder, returning both
+    /// visual annotations per row (sorted by `start`) and structured frames for any
+    /// further downstream stacked decoder.
+    pub fn decode_stacked(
+        &self,
+        samplerate: u64,
+        total_samples: u64,
+        parent_frames: &[ProtocolFrame],
+        cancel: &AtomicBool,
+    ) -> (Vec<Vec<Annotation>>, Vec<ProtocolFrame>) {
+        let mut rows: Vec<Vec<Annotation>> = vec![Vec::new(); self.rows().len()];
+        #[allow(unused_mut)]
+        let mut frames: Vec<ProtocolFrame> = Vec::new();
+        let _ = (samplerate, total_samples, parent_frames, cancel);
+        #[cfg(test)]
+        if let DecoderConfig::TestStacked(c) = self {
+            c.decode_stacked(samplerate, total_samples, parent_frames, cancel, &mut rows, &mut frames);
+        }
+        for r in &mut rows {
+            r.sort_by_key(|a| a.start);
+        }
+        (rows, frames)
     }
 
     /// Decode the snapshot. Returns annotations per row, each sorted by start.
@@ -212,7 +361,7 @@ impl DecoderConfig {
     ) -> (Vec<Vec<Annotation>>, Vec<ProtocolFrame>) {
         let mut rows = vec![Vec::new(); self.rows().len()];
         let mut frames = Vec::new();
-        if snap.len < 2 {
+        if snap.len < 2 || self.is_stacked() {
             return (rows, frames);
         }
         let mut out = |a: Annotation| rows[a.row as usize].push(a);
@@ -227,6 +376,8 @@ impl DecoderConfig {
             DecoderConfig::Parallel(c) => parallel::decode(c, snap, cancel, &mut out),
             DecoderConfig::Ws2812(c) => ws2812::decode(c, snap, cancel, &mut out),
             DecoderConfig::Pwm(c) => pwm::decode(c, snap, cancel, &mut out),
+            #[cfg(test)]
+            DecoderConfig::TestStacked(_) => {}
         }
         for r in &mut rows {
             r.sort_by_key(|a| a.start);

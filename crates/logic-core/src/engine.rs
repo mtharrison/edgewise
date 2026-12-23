@@ -92,6 +92,8 @@ pub struct LoadedCapture {
     pub session: Option<EdgewiseSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sim: Option<SimulationMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_samplerate: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -325,6 +327,22 @@ impl Engine {
         self.capture_id.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Override the active capture's sample rate in Hz (e.g. for `.sr` files omitting
+    /// `samplerate` metadata). Ignored while live acquisition is active or when `rate == 0`.
+    pub fn set_samplerate(&self, rate: u64) {
+        if rate == 0 {
+            return;
+        }
+        let st = self.status.lock();
+        if matches!(st.state, AcqState::Starting | AcqState::Waiting | AcqState::Running) {
+            return;
+        }
+        drop(st);
+        self.raw_capture.lock().set_samplerate(rate);
+        self.capture.lock().set_samplerate(rate);
+        self.capture_id.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn start(&self, opts: StartOptions) -> Result<(), String> {
         self.stop();
         #[cfg(feature = "hardware")]
@@ -490,15 +508,29 @@ impl Engine {
     }
 
     pub fn load_with_session(&self, path: &std::path::Path) -> Result<LoadedCapture, String> {
+        self.load_with_session_and_rate(path, None)
+    }
+
+    /// Load a capture file from disk with an optional sample rate override (for `.sr` files
+    /// omitting `samplerate` metadata).
+    pub fn load_with_session_and_rate(
+        &self,
+        path: &std::path::Path,
+        rate_override: Option<u64>,
+    ) -> Result<LoadedCapture, String> {
         if sim::is_sim_file(path) {
             return self.load_sim(path, None);
         }
         self.stop();
-        let (cap, names, session) = if crate::formats::is_csv_path(path) {
+        let (cap, names, session, has_samplerate) = if crate::formats::is_csv_path(path) {
             let (c, n) = crate::formats::load_csv(path)?;
-            (c, n, None)
+            if let Some(r) = rate_override {
+                c.set_samplerate(r);
+            }
+            (c, n, None, None)
         } else {
-            crate::formats::load_sr_with_session(path)?
+            let loaded = crate::formats::load_sr_with_rate_override(path, rate_override)?;
+            (loaded.capture, loaded.names, loaded.session, Some(loaded.has_samplerate))
         };
         self.replace_capture(Arc::new(cap));
         {
@@ -512,20 +544,35 @@ impl Engine {
                 self.set_glitch_filter(s.glitch_filter);
             }
         }
-        Ok(LoadedCapture { names, session, sim: None })
+        Ok(LoadedCapture { names, session, sim: None, has_samplerate })
     }
 
     /// Load a `.sr`, `.csv`, `.fst`, `.vcd`, or `.ghw` capture from raw bytes (used by the web viewer).
     pub fn load_session_bytes(&self, bytes: &[u8], label: &str) -> Result<LoadedCapture, String> {
+        self.load_session_bytes_with_rate(bytes, label, None)
+    }
+
+    /// Load a `.sr`, `.csv`, `.fst`, `.vcd`, or `.ghw` capture from raw bytes with an optional
+    /// sample rate override (useful for `.sr` archives omitting `samplerate` metadata).
+    pub fn load_session_bytes_with_rate(
+        &self,
+        bytes: &[u8],
+        label: &str,
+        rate_override: Option<u64>,
+    ) -> Result<LoadedCapture, String> {
         if sim::is_sim_filename(label) {
             return self.load_sim_bytes(bytes, label, None);
         }
         self.stop();
-        let (cap, names, session) = if crate::formats::is_csv_filename(label) {
+        let (cap, names, session, has_samplerate) = if crate::formats::is_csv_filename(label) {
             let (c, n) = crate::formats::load_csv_bytes(bytes, label)?;
-            (c, n, None)
+            if let Some(r) = rate_override {
+                c.set_samplerate(r);
+            }
+            (c, n, None, None)
         } else {
-            crate::formats::load_sr_bytes(bytes, label)?
+            let loaded = crate::formats::load_sr_bytes_with_rate(bytes, label, rate_override)?;
+            (loaded.capture, loaded.names, loaded.session, Some(loaded.has_samplerate))
         };
         self.replace_capture(Arc::new(cap));
         {
@@ -539,7 +586,7 @@ impl Engine {
                 self.set_glitch_filter(s.glitch_filter);
             }
         }
-        Ok(LoadedCapture { names, session, sim: None })
+        Ok(LoadedCapture { names, session, sim: None, has_samplerate })
     }
 
     // ---- simulation waveforms (wellen: FST, VCD, GHW) ----
@@ -576,6 +623,7 @@ impl Engine {
             names: loaded.channel_names,
             session: None,
             sim: Some(sim_meta),
+            has_samplerate: None,
         })
     }
 
@@ -600,6 +648,7 @@ impl Engine {
             names: loaded.channel_names,
             session: None,
             sim: Some(sim_meta),
+            has_samplerate: None,
         })
     }
 
@@ -1126,24 +1175,67 @@ impl Engine {
         }
     }
 
-    /// Re-run a native decoder on the current capture in the background.
+    /// Re-run a native decoder on the current capture (in the background on native targets,
+    /// synchronously on `wasm32`). Stacked native decoders automatically wait for their parent's
+    /// structured `ProtocolFrame`s (on non-wasm32) and store both visual annotations and emitted
+    /// frames for downstream multi-level stacking.
     pub fn decode(&self, id: u32) {
         let snap = self.snapshot();
         let mut decs = self.decoders.lock();
-        let Some(d) = decs.get_mut(&id) else { return };
-        let Some(config) = d.source.native().cloned() else { return };
-        d.cancel.store(true, Ordering::Relaxed);
-        let cancel = Arc::new(AtomicBool::new(false));
-        d.cancel = cancel.clone();
-        d.busy.store(true, Ordering::Relaxed);
-        let (rows, frames, busy, gen) = (
-            d.rows.clone(),
-            d.frames.clone(),
-            d.busy.clone(),
-            self.decode_gen.clone(),
-        );
+        let (config, rows, frames, busy, cancel) = {
+            let Some(d) = decs.get_mut(&id) else { return };
+            let Some(config) = d.source.native().cloned() else { return };
+            d.cancel.store(true, Ordering::Relaxed);
+            let cancel = Arc::new(AtomicBool::new(false));
+            d.cancel = cancel.clone();
+            d.busy.store(true, Ordering::Release);
+            (
+                config,
+                d.rows.clone(),
+                d.frames.clone(),
+                d.busy.clone(),
+                cancel,
+            )
+        };
+        let stacked_parent = if config.is_stacked() {
+            config
+                .parent_id()
+                .filter(|&pid| pid != id)
+                .and_then(|pid| decs.get(&pid).map(|p| (p.frames.clone(), p.busy.clone())))
+        } else {
+            None
+        };
+        drop(decs);
+        let gen = self.decode_gen.clone();
         let run_decode = move || {
-            let (result, new_frames) = config.decode_with_frames(&snap, &cancel);
+            let (result, new_frames) = if config.is_stacked() {
+                if let Some((parent_frames_arc, parent_busy_arc)) = stacked_parent {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                        while parent_busy_arc.load(Ordering::Acquire) {
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if std::time::Instant::now() >= deadline {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = parent_busy_arc;
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let parent_frames = parent_frames_arc.read().clone();
+                    config.decode_stacked(snap.meta.samplerate, snap.len, &parent_frames, &cancel)
+                } else {
+                    config.decode_stacked(snap.meta.samplerate, snap.len, &[], &cancel)
+                }
+            } else {
+                config.decode_with_frames(&snap, &cancel)
+            };
             if !cancel.load(Ordering::Relaxed) {
                 *rows.write() = result;
                 *frames.write() = new_frames;
@@ -1715,5 +1807,140 @@ $enddefinitions $end\n\
         assert!(e2.inspect_sim_bytes(b"not a valid vcd", "bad.vcd").is_err());
         assert!(e2.load_sim_bytes(b"not a valid fst", "bad.fst", None).is_err());
         assert!(e2.load_reference_bytes(b"garbage", "bad.sr", None).is_err());
+    }
+
+    #[test]
+    fn native_stacked_decoder_two_and_three_level_cascade_and_samplerate_override() {
+        use crate::decoders::{Format, I2cConfig, TestStackedConfig};
+
+        let e = Engine::new();
+        // Build an I2C write of 0x42 to 7-bit address 0x50 on SCL=D0, SDA=D1.
+        let mut samples = Vec::new();
+        let push = |buf: &mut Vec<u8>, scl: u8, sda: u8, n: usize| {
+            buf.extend(std::iter::repeat(scl | (sda << 1)).take(n));
+        };
+        let write_byte = |buf: &mut Vec<u8>, byte: u8| {
+            for b in (0..8).rev() {
+                let bit = (byte >> b) & 1;
+                buf.extend(std::iter::repeat(bit << 1).take(4));
+                buf.extend(std::iter::repeat(1 | (bit << 1)).take(4));
+                buf.extend(std::iter::repeat(bit << 1).take(2));
+            }
+            buf.extend(std::iter::repeat(0u8).take(4));
+            buf.extend(std::iter::repeat(1u8).take(4));
+            buf.extend(std::iter::repeat(0u8).take(2));
+        };
+        push(&mut samples, 1, 1, 10);
+        push(&mut samples, 1, 0, 5);
+        push(&mut samples, 0, 0, 5);
+        write_byte(&mut samples, (0x50 << 1) | 0);
+        write_byte(&mut samples, 0x42);
+        push(&mut samples, 0, 0, 4);
+        push(&mut samples, 1, 0, 4);
+        push(&mut samples, 1, 1, 10);
+
+        let cap = Capture::new(1_000_000, 2);
+        cap.append(&samples);
+        e.replace_capture(Arc::new(cap));
+
+        // 3-level native stack: I2C -> L1 (filter DATA WRITE) -> L2 (consume L1 frames)
+        let id_i2c = e.add_decoder(DecoderConfig::I2c(I2cConfig { scl: 0, sda: 1, format: Format::Hex }));
+        let id_l1 = e.add_decoder(DecoderConfig::TestStacked(TestStackedConfig {
+            parent_id: Some(id_i2c),
+            input_protocol: "i2c".into(),
+            output_protocol: Some("test_mid".into()),
+            tag_prefix: "L1".into(),
+            filter_tag: Some("DATA WRITE".into()),
+        }));
+        let id_l2 = e.add_decoder(DecoderConfig::TestStacked(TestStackedConfig {
+            parent_id: Some(id_l1),
+            input_protocol: "test_mid".into(),
+            output_protocol: None,
+            tag_prefix: "L2".into(),
+            filter_tag: None,
+        }));
+        let id_orphan = e.add_decoder(DecoderConfig::TestStacked(TestStackedConfig {
+            parent_id: Some(9999),
+            input_protocol: "i2c".into(),
+            output_protocol: None,
+            tag_prefix: "ORPHAN".into(),
+            filter_tag: None,
+        }));
+
+        // Launch all levels back-to-back without sleeping in between; Engine::decode waits on parent busy.
+        e.decode(id_i2c);
+        e.decode(id_l1);
+        e.decode(id_l2);
+        e.decode(id_orphan);
+
+        let t0 = Instant::now();
+        while e.status().decoding && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!e.status().decoding, "decoders finished within timeout");
+
+        let l1_anns = e.annotations(id_l1, 0, 0, 10_000, 0.0, 100);
+        assert_eq!(l1_anns.len(), 1, "L1 filtered exactly one DATA WRITE: {l1_anns:?}");
+        assert_eq!(l1_anns[0].text, "L1:DATA WRITE:66");
+
+        let l1_frames = e.decoder_frames(id_l1);
+        assert_eq!(l1_frames.samplerate, 1_000_000);
+        assert_eq!(l1_frames.frames.len(), 1);
+        assert_eq!(l1_frames.frames[0].data, serde_json::json!(["L1", 66, 1_000_000]));
+
+        let l2_anns = e.annotations(id_l2, 0, 0, 10_000, 0.0, 100);
+        assert_eq!(l2_anns.len(), 1, "L2 consumed L1 emitted frame: {l2_anns:?}");
+        assert_eq!(l2_anns[0].text, "L2:L1:66");
+
+        // Orphan stacked decoder completes cleanly with 0 annotations.
+        assert!(e.annotations(id_orphan, 0, 0, 10_000, 0.0, 100).is_empty());
+
+        // Override sample rate and verify capture_id increments and re-decode sees new rate.
+        let cap_before = e.status().capture_id;
+        e.set_samplerate(4_000_000);
+        assert_eq!(e.status().samplerate, 4_000_000);
+        assert!(e.status().capture_id > cap_before);
+        e.decode(id_i2c);
+        e.decode(id_l1);
+        let t1 = Instant::now();
+        while e.status().decoding && t1.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let l1_after = e.decoder_frames(id_l1);
+        assert_eq!(l1_after.samplerate, 4_000_000);
+        assert_eq!(l1_after.frames[0].data, serde_json::json!(["L1", 66, 4_000_000]));
+    }
+
+    #[test]
+    fn load_sr_bytes_with_rate_tracks_missing_samplerate_and_overrides() {
+        use std::io::Write;
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("version", opts).unwrap();
+            zip.write_all(b"2").unwrap();
+            zip.start_file("metadata", opts).unwrap();
+            zip.write_all(b"[global]\nsigrok version=0.5.2\n\n[device 1]\ncapturefile=logic-1\ntotal probes=2\nprobe1=SCL\nprobe2=SDA\nunitsize=1\n").unwrap();
+            zip.start_file("logic-1-1", opts).unwrap();
+            zip.write_all(&[0x03u8, 0x01, 0x00, 0x03]).unwrap();
+            zip.finish().unwrap();
+        }
+        let sr_bytes = cursor.into_inner();
+
+        let e = Engine::new();
+        let loaded = e.load_session_bytes(&sr_bytes, "no-rate.sr").unwrap();
+        assert_eq!(loaded.has_samplerate, Some(false));
+        assert_eq!(loaded.names, vec!["SCL", "SDA"]);
+        assert_eq!(e.status().samplerate, 1_000_000);
+
+        e.set_samplerate(16_000_000);
+        assert_eq!(e.status().samplerate, 16_000_000);
+
+        let loaded_override = e
+            .load_session_bytes_with_rate(&sr_bytes, "no-rate.sr", Some(4_000_000))
+            .unwrap();
+        assert_eq!(loaded_override.has_samplerate, Some(false));
+        assert_eq!(e.status().samplerate, 4_000_000);
     }
 }

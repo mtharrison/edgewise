@@ -108,7 +108,7 @@ pub struct DecodeArgs {
     #[arg(long = "auto-detect")]
     pub auto_detect: bool,
 
-    /// Path to decoder config JSON file or inline JSON (repeatable)
+    /// Path to decoder config JSON file or inline JSON (repeatable; stacked decoders may reference an earlier entry via parentIndex or parentId)
     #[arg(long = "config", value_name = "PATH_OR_JSON")]
     pub configs: Vec<String>,
 
@@ -216,7 +216,7 @@ pub struct DiffArgs {
     #[arg(long = "per-burst-resync")]
     pub per_burst_resync: bool,
 
-    /// Explicit decoder config JSON file or inline JSON for protocol diffing (repeatable)
+    /// Explicit decoder config JSON file or inline JSON for protocol diffing (repeatable; supports stacked parentIndex/parentId)
     #[arg(long = "config", value_name = "PATH_OR_JSON")]
     pub configs: Vec<String>,
 
@@ -262,7 +262,7 @@ pub struct ReportArgs {
     #[arg(long, value_enum)]
     pub format: Option<TextOutputFormat>,
 
-    /// Explicit decoder config JSON file or inline JSON (repeatable; defaults to auto-detect)
+    /// Explicit decoder config JSON file or inline JSON (repeatable; supports stacked parentIndex/parentId; defaults to auto-detect)
     #[arg(long = "config", value_name = "PATH_OR_JSON")]
     pub configs: Vec<String>,
 

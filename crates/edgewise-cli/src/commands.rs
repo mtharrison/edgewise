@@ -8,13 +8,14 @@ use crate::format::{
 };
 use crate::io::{discover_firmware_dirs, emit_output, load_capture, load_capture_with_rate, write_text_file};
 use crate::parse::{
-    load_contracts, load_decoder_configs, parse_duration_s, parse_pulse_trigger, parse_rate, parse_trigger_terms,
+    load_contracts, load_decoder_specs, parse_duration_s, parse_pulse_trigger, parse_rate, parse_trigger_terms,
+    topological_order, DecoderSpec,
 };
 use crate::{CliError, CliOutcome};
 use logic_core::analyze;
 use logic_core::capture::{Snapshot, MAX_CHANNELS};
 use logic_core::contracts::{self, TimingContractResult, TimingContractRule};
-use logic_core::decoders::{self, class, Annotation, DecoderConfig};
+use logic_core::decoders::{self, class, Annotation, DecoderConfig, ProtocolFrame};
 use logic_core::devices::{self, DeviceInfo};
 use logic_core::diff::{self, DiffAnchor, ReferenceCapture, ReferenceDecoder};
 use logic_core::engine::{AcqState, Engine, StartOptions};
@@ -55,7 +56,18 @@ fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String {
         DecoderConfig::Parallel(c) => format!("{kind} · {}-bit", c.channels.len()),
         DecoderConfig::Ws2812(c) => format!("{kind} · {}", ch(c.channel)),
         DecoderConfig::Pwm(c) => format!("{kind} · {}", ch(c.channel)),
+        #[allow(unreachable_patterns)]
+        _ => kind.to_string(),
     }
+}
+
+fn decoder_label_with_parent(cfg: &DecoderConfig, parent_kind: Option<&str>, ch_names: &[String]) -> String {
+    if cfg.is_stacked() {
+        if let Some(pk) = parent_kind {
+            return format!("{} · on {pk}", cfg.kind_name());
+        }
+    }
+    decoder_label(cfg, ch_names)
 }
 
 fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
@@ -69,6 +81,8 @@ fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::Parallel(c) => c.channels.first().copied(),
         DecoderConfig::Ws2812(c) => Some(c.channel),
         DecoderConfig::Pwm(c) => Some(c.channel),
+        #[allow(unreachable_patterns)]
+        _ => None,
     }
 }
 
@@ -134,6 +148,8 @@ fn remap_decoder_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS])
             n.channel = r(c.channel)?;
             DecoderConfig::Pwm(n)
         }
+        #[allow(unreachable_patterns)]
+        other => other.clone(),
     })
 }
 
@@ -541,9 +557,45 @@ struct DecodedRun {
     kind: String,
     label: String,
     confidence: Option<u8>,
+    parent_index: Option<usize>,
     config: DecoderConfig,
     row_names: Vec<String>,
     rows: Vec<Vec<Annotation>>,
+}
+
+/// Execute a list of decoder nodes in topological parent-before-child order,
+/// forwarding each parent's emitted `ProtocolFrame`s to its stacked child(ren).
+pub(crate) fn run_decoder_graph<T, F>(
+    nodes: &[(Option<usize>, T)],
+    mut run_node: F,
+) -> Result<Vec<(Vec<Vec<Annotation>>, Vec<ProtocolFrame>)>, CliError>
+where
+    F: FnMut(usize, &T, Option<&[ProtocolFrame]>) -> (Vec<Vec<Annotation>>, Vec<ProtocolFrame>),
+{
+    let parents: Vec<Option<usize>> = nodes.iter().map(|(p, _)| *p).collect();
+    let order = topological_order(&parents)?;
+    let mut results: Vec<Option<(Vec<Vec<Annotation>>, Vec<ProtocolFrame>)>> = vec![None; nodes.len()];
+    for idx in order {
+        let parent_frames = parents[idx].and_then(|p| results[p].as_ref().map(|(_, f)| f.as_slice()));
+        let res = run_node(idx, &nodes[idx].1, parent_frames);
+        results[idx] = Some(res);
+    }
+    Ok(results.into_iter().map(|r| r.unwrap_or_default()).collect())
+}
+
+fn execute_decoder_specs(
+    snap: &Snapshot,
+    specs: &[DecoderSpec],
+    cancel: &AtomicBool,
+) -> Result<Vec<(Vec<Vec<Annotation>>, Vec<ProtocolFrame>)>, CliError> {
+    let nodes: Vec<(Option<usize>, &DecoderConfig)> = specs.iter().map(|s| (s.parent_index, &s.config)).collect();
+    run_decoder_graph(&nodes, |_idx, cfg, parent_frames| {
+        if cfg.is_stacked() {
+            cfg.decode_stacked(snap.meta.samplerate, snap.len, parent_frames.unwrap_or(&[]), cancel)
+        } else {
+            cfg.decode_with_frames(snap, cancel)
+        }
+    })
 }
 
 fn decode_with_options(
@@ -565,6 +617,7 @@ fn decode_with_options(
                 kind: proto.config.kind_name().to_string(),
                 label: proto.label,
                 confidence: Some(proto.confidence),
+                parent_index: None,
                 config: proto.config,
                 row_names,
                 rows,
@@ -573,16 +626,22 @@ fn decode_with_options(
     }
 
     if !configs.is_empty() {
-        let explicit = load_decoder_configs(configs, channels, snap.meta.channels)?;
-        for cfg in explicit {
-            let rows = cfg.decode(snap, &cancel);
-            let row_names = cfg.rows().into_iter().map(String::from).collect();
-            let label = decoder_label(&cfg, channels);
+        let base_offset = runs.len();
+        let explicit = load_decoder_specs(configs, channels, snap.meta.channels)?;
+        let executed = execute_decoder_specs(snap, &explicit, &cancel)?;
+        let parent_kinds: Vec<Option<&'static str>> = explicit
+            .iter()
+            .map(|s| s.parent_index.map(|p| explicit[p].config.kind_name()))
+            .collect();
+        for ((spec, (rows, _frames)), parent_kind) in explicit.into_iter().zip(executed).zip(parent_kinds) {
+            let row_names = spec.config.rows().into_iter().map(String::from).collect();
+            let label = decoder_label_with_parent(&spec.config, parent_kind, channels);
             runs.push(DecodedRun {
-                kind: cfg.kind_name().to_string(),
+                kind: spec.config.kind_name().to_string(),
                 label,
                 confidence: None,
-                config: cfg,
+                parent_index: spec.parent_index.map(|p| base_offset + p),
+                config: spec.config,
                 row_names,
                 rows,
             });
@@ -651,7 +710,7 @@ fn cmd_decode(args: DecodeArgs) -> Result<CliOutcome, CliError> {
                     .first()
                     .map(|first| decoders::terminal_lines(first, snap.meta.samplerate, 200))
                     .unwrap_or_default();
-                decoder_summaries.push(serde_json::json!({
+                let mut summary = serde_json::json!({
                     "kind": r.kind,
                     "label": r.label,
                     "confidence": r.confidence,
@@ -660,7 +719,11 @@ fn cmd_decode(args: DecodeArgs) -> Result<CliOutcome, CliError> {
                     "annotationCount": ann_count,
                     "errorCount": err_count,
                     "terminalLines": term_lines,
-                }));
+                });
+                if let Some(pidx) = r.parent_index {
+                    summary["parentIndex"] = serde_json::json!(pidx);
+                }
+                decoder_summaries.push(summary);
             }
             annotations.sort_by_key(|v| v["startSample"].as_u64().unwrap_or(0));
             let doc = serde_json::json!({
@@ -770,31 +833,75 @@ fn build_diff_decoders(
     let mut next_id = 1u32;
 
     if !configs.is_empty() {
-        let explicit = load_decoder_configs(configs, cur_channels, cur_snap.meta.channels)?;
-        for cfg in explicit {
-            let cur_rows = cfg.decode(cur_snap, &cancel);
-            let row_names: Vec<String> = cfg.rows().into_iter().map(String::from).collect();
-            let id = next_id;
+        let explicit = load_decoder_specs(configs, cur_channels, cur_snap.meta.channels)?;
+        let cur_executed = execute_decoder_specs(cur_snap, &explicit, &cancel)?;
+        let parent_kinds: Vec<Option<&'static str>> = explicit
+            .iter()
+            .map(|s| s.parent_index.map(|p| explicit[p].config.kind_name()))
+            .collect();
+
+        // Remap specs to the reference capture (dropping any decoder whose channels or ancestor failed to remap).
+        let mut cur_to_ref_spec: Vec<Option<usize>> = vec![None; explicit.len()];
+        let mut ref_specs: Vec<(u32, DecoderSpec)> = Vec::new();
+        let topo = topological_order(&explicit.iter().map(|s| s.parent_index).collect::<Vec<_>>())?;
+        let mut ids = Vec::with_capacity(explicit.len());
+        for _ in 0..explicit.len() {
+            ids.push(next_id);
             next_id += 1;
-            cur_decs.push(ReferenceDecoder {
-                id,
-                kind: cfg.kind_name().to_string(),
-                label: decoder_label(&cfg, cur_channels),
-                row_names: row_names.clone(),
-                rows: cur_rows,
-                config: cfg.clone(),
-            });
-            if let Some(ref_cfg) = remap_decoder_channels(&cfg, &cm.cur_to_ref) {
-                let ref_rows = ref_cfg.decode(ref_snap, &cancel);
-                ref_decs.push(ReferenceDecoder {
-                    id,
-                    kind: ref_cfg.kind_name().to_string(),
-                    label: decoder_label(&ref_cfg, ref_channels),
-                    row_names,
-                    rows: ref_rows,
-                    config: ref_cfg,
-                });
+        }
+        for &i in &topo {
+            let spec = &explicit[i];
+            let remapped_parent = match spec.parent_index {
+                Some(p) => match cur_to_ref_spec[p] {
+                    Some(rp) => Some(rp),
+                    None => continue,
+                },
+                None => None,
+            };
+            if let Some(mut ref_cfg) = remap_decoder_channels(&spec.config, &cm.cur_to_ref) {
+                if let Some(rp) = remapped_parent {
+                    ref_cfg.set_parent_id(rp as u32);
+                }
+                cur_to_ref_spec[i] = Some(ref_specs.len());
+                ref_specs.push((
+                    ids[i],
+                    DecoderSpec {
+                        id: spec.id,
+                        parent_index: remapped_parent,
+                        config: ref_cfg,
+                    },
+                ));
             }
+        }
+
+        for (i, (spec, (cur_rows, _))) in explicit.iter().zip(cur_executed).enumerate() {
+            let row_names: Vec<String> = spec.config.rows().into_iter().map(String::from).collect();
+            cur_decs.push(ReferenceDecoder {
+                id: ids[i],
+                kind: spec.config.kind_name().to_string(),
+                label: decoder_label_with_parent(&spec.config, parent_kinds[i], cur_channels),
+                row_names,
+                rows: cur_rows,
+                config: spec.config.clone(),
+            });
+        }
+
+        let plain_ref_specs: Vec<DecoderSpec> = ref_specs.iter().map(|(_, s)| s.clone()).collect();
+        let ref_executed = execute_decoder_specs(ref_snap, &plain_ref_specs, &cancel)?;
+        let ref_parent_kinds: Vec<Option<&'static str>> = plain_ref_specs
+            .iter()
+            .map(|s| s.parent_index.map(|p| plain_ref_specs[p].config.kind_name()))
+            .collect();
+        for (((id, spec), (ref_rows, _)), pkind) in ref_specs.into_iter().zip(ref_executed).zip(ref_parent_kinds) {
+            let row_names: Vec<String> = spec.config.rows().into_iter().map(String::from).collect();
+            ref_decs.push(ReferenceDecoder {
+                id,
+                kind: spec.config.kind_name().to_string(),
+                label: decoder_label_with_parent(&spec.config, pkind, ref_channels),
+                row_names,
+                rows: ref_rows,
+                config: spec.config,
+            });
         }
         return Ok((ref_decs, cur_decs));
     }
@@ -1068,4 +1175,78 @@ fn cmd_report(args: ReportArgs) -> Result<CliOutcome, CliError> {
 
     emit_output(args.output.as_deref(), &rendered)?;
     Ok(CliOutcome::Pass)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_decoder_graph_executes_multilevel_stack_in_topological_order() {
+        // Declare 3-level chain in reverse order: [lvl2(parent=1), lvl1(parent=2), root(parent=None)]
+        let nodes = vec![
+            (Some(1), "edid"),
+            (Some(2), "i2cfilter"),
+            (None, "i2c"),
+        ];
+        let mut exec_order = Vec::new();
+        let results = run_decoder_graph(&nodes, |idx, name, parent_frames| {
+            exec_order.push((*name, idx));
+            match *name {
+                "i2c" => {
+                    assert!(parent_frames.is_none());
+                    let frames = vec![
+                        ProtocolFrame { start: 10, end: 20, data: serde_json::json!(["ADDRESS WRITE", 0x50]) },
+                        ProtocolFrame { start: 20, end: 30, data: serde_json::json!(["DATA WRITE", 0x42]) },
+                    ];
+                    let rows = vec![vec![Annotation {
+                        start: 10,
+                        end: 30,
+                        row: 0,
+                        class: class::DATA,
+                        text: "I2C:0x42".into(),
+                    }]];
+                    (rows, frames)
+                }
+                "i2cfilter" => {
+                    let pf = parent_frames.expect("i2cfilter receives i2c frames");
+                    assert_eq!(pf.len(), 2);
+                    let kept: Vec<ProtocolFrame> = pf
+                        .iter()
+                        .filter(|f| f.data.get(0).and_then(|v| v.as_str()) == Some("DATA WRITE"))
+                        .cloned()
+                        .collect();
+                    let rows = vec![vec![Annotation {
+                        start: 20,
+                        end: 30,
+                        row: 0,
+                        class: class::DATA,
+                        text: format!("FILTER:{}", kept.len()),
+                    }]];
+                    (rows, kept)
+                }
+                "edid" => {
+                    let pf = parent_frames.expect("edid receives filtered frames");
+                    assert_eq!(pf.len(), 1);
+                    let byte = pf[0].data.get(1).and_then(|v| v.as_u64()).unwrap();
+                    let rows = vec![vec![Annotation {
+                        start: 20,
+                        end: 30,
+                        row: 0,
+                        class: class::DATA,
+                        text: format!("EDID:0x{byte:02X}"),
+                    }]];
+                    (rows, vec![])
+                }
+                other => panic!("unexpected node {other}"),
+            }
+        })
+        .unwrap();
+
+        assert_eq!(exec_order, vec![("i2c", 2), ("i2cfilter", 1), ("edid", 0)]);
+        // Results are returned in original config index order: [edid, i2cfilter, i2c]
+        assert_eq!(results[0].0[0][0].text, "EDID:0x42");
+        assert_eq!(results[1].0[0][0].text, "FILTER:1");
+        assert_eq!(results[2].0[0][0].text, "I2C:0x42");
+    }
 }

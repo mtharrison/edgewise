@@ -24,6 +24,7 @@ import { bridge, engine } from '../api'
 import {
   addDecoder,
   addMarker,
+  addNativeStackedDecoder,
   addSigrokDecoder,
   addStackedDecoder,
   applyAllDetected,
@@ -33,7 +34,6 @@ import {
   chooseSigrokDecodersDir,
   clearMarkers,
   contractsInputKey,
-  DECODER_DESC,
   DECODER_NAMES,
   diffInputKey,
   exportDecoded,
@@ -62,21 +62,22 @@ import { fmtCount, fmtFreq, fmtTime } from '../format'
 import { computeConsecutiveDeltas, computePairDelta, resolveMarkerRange, sortMarkersBySample } from '../markers'
 import { get, set, useStore, type InspectorTab } from '../store'
 import {
+  compatibleNativeStackedDecoders,
   compatibleStackedDecoders,
   decoderOutputs,
   isSigrokConfig,
   isStackedConfig,
+  NATIVE_DECODERS_BY_KIND,
+  NATIVE_LOGIC_DECODERS,
   type Anomaly,
   type ChannelStats,
   type ClassFilter,
   type DecoderInst,
   type IndexedAnnotation,
-  type NativeDecoderKind,
   type SigrokDecoderInfo,
   type TerminalLine
 } from '../types'
 
-const ALL_DECODERS: NativeDecoderKind[] = ['uart', 'i2c', 'spi', 'can', 'onewire', 'i2s', 'parallel', 'ws2812', 'pwm']
 const HEX_COLOR_RE = /^#([0-9A-Fa-f]{6})/
 
 export function RightPanel() {
@@ -124,13 +125,9 @@ function Analyzers() {
   const q = searchQuery.trim().toLowerCase()
   const filteredNative = useMemo(
     () =>
-      ALL_DECODERS.filter((k) => {
+      NATIVE_LOGIC_DECODERS.filter((m) => {
         if (!q) return true
-        return (
-          k.includes(q) ||
-          DECODER_NAMES[k].toLowerCase().includes(q) ||
-          DECODER_DESC[k].toLowerCase().includes(q)
-        )
+        return m.kind.includes(q) || m.name.toLowerCase().includes(q) || m.desc.toLowerCase().includes(q)
       }),
     [q]
   )
@@ -211,18 +208,18 @@ function Analyzers() {
                       <span>Native (Rust)</span>
                       <span className="muted">{filteredNative.length}</span>
                     </div>
-                    {filteredNative.map((k) => (
+                    {filteredNative.map((m) => (
                       <button
-                        key={k}
+                        key={m.kind}
                         className="analyzer-opt"
                         onClick={() => {
-                          addDecoder(k)
+                          addDecoder(m.kind)
                           setMoreOpen(false)
                           setSearchQuery('')
                         }}
                       >
-                        <span className="analyzer-opt-name">{DECODER_NAMES[k]}</span>
-                        <span className="analyzer-opt-desc">{DECODER_DESC[k]}</span>
+                        <span className="analyzer-opt-name">{m.name}</span>
+                        <span className="analyzer-opt-desc">{m.desc}</span>
                       </button>
                     ))}
                   </>
@@ -374,94 +371,6 @@ function Analyzers() {
   )
 }
 
-type FieldDef = {
-  key: string
-  label: string
-  type: 'channel' | 'channel?' | 'channels' | 'number' | 'baud' | 'select' | 'bool'
-  options?: [string | number, string][]
-}
-
-const FORMAT: FieldDef = {
-  key: 'format',
-  label: 'Display',
-  type: 'select',
-  options: [
-    ['hex', 'Hex'],
-    ['dec', 'Decimal'],
-    ['bin', 'Binary'],
-    ['ascii', 'ASCII']
-  ]
-}
-
-const FIELDS: Record<NativeDecoderKind, FieldDef[]> = {
-  uart: [
-    { key: 'channel', label: 'Channel', type: 'channel' },
-    { key: 'baud', label: 'Baud', type: 'baud' },
-    { key: 'dataBits', label: 'Data bits', type: 'select', options: [5, 6, 7, 8, 9].map((n) => [n, String(n)]) },
-    { key: 'parity', label: 'Parity', type: 'select', options: [['none', 'None'], ['even', 'Even'], ['odd', 'Odd']] },
-    { key: 'stopBits', label: 'Stop bits', type: 'select', options: [[1, '1'], [1.5, '1.5'], [2, '2']] },
-    { key: 'msbFirst', label: 'MSB first', type: 'bool' },
-    { key: 'invert', label: 'Inverted', type: 'bool' },
-    FORMAT
-  ],
-  i2c: [
-    { key: 'scl', label: 'SCL', type: 'channel' },
-    { key: 'sda', label: 'SDA', type: 'channel' },
-    FORMAT
-  ],
-  spi: [
-    { key: 'clk', label: 'Clock', type: 'channel' },
-    { key: 'mosi', label: 'MOSI', type: 'channel?' },
-    { key: 'miso', label: 'MISO', type: 'channel?' },
-    { key: 'cs', label: 'Enable', type: 'channel?' },
-    { key: 'csActiveLow', label: 'Enable active low', type: 'bool' },
-    { key: 'cpol', label: 'CPOL', type: 'select', options: [[0, '0 · idle low'], [1, '1 · idle high']] },
-    { key: 'cpha', label: 'CPHA', type: 'select', options: [[0, '0 · leading edge'], [1, '1 · trailing edge']] },
-    { key: 'wordBits', label: 'Bits/word', type: 'number' },
-    { key: 'msbFirst', label: 'MSB first', type: 'bool' },
-    FORMAT
-  ],
-  can: [
-    { key: 'channel', label: 'Channel', type: 'channel' },
-    { key: 'bitrate', label: 'Bitrate', type: 'number' },
-    { key: 'samplePoint', label: 'Sample pt', type: 'select', options: [[0.5, '50%'], [0.625, '62.5%'], [0.75, '75%'], [0.875, '87.5%']] },
-    { key: 'invert', label: 'Inverted', type: 'bool' },
-    FORMAT
-  ],
-  onewire: [
-    { key: 'channel', label: 'Data', type: 'channel' },
-    { key: 'overdrive', label: 'Overdrive', type: 'bool' },
-    FORMAT
-  ],
-  i2s: [
-    { key: 'sck', label: 'BCLK (SCK)', type: 'channel' },
-    { key: 'ws', label: 'LRCLK (WS)', type: 'channel' },
-    { key: 'sd', label: 'Data (SD)', type: 'channel' },
-    { key: 'bits', label: 'Bit depth', type: 'select', options: [[8, '8-bit'], [16, '16-bit'], [24, '24-bit'], [32, '32-bit']] },
-    { key: 'variant', label: 'Alignment', type: 'select', options: [['philips', 'Philips I²S'], ['left', 'Left-justified'], ['right', 'Right-justified']] },
-    { key: 'signed', label: 'Signed', type: 'bool' },
-    { key: 'wsHighRight', label: 'WS high = Right', type: 'bool' },
-    FORMAT
-  ],
-  parallel: [
-    { key: 'channels', label: 'Bus bits', type: 'channels' },
-    { key: 'clk', label: 'Clock', type: 'channel?' },
-    { key: 'clkEdge', label: 'Clk edge', type: 'select', options: [['rising', 'Rising'], ['falling', 'Falling'], ['both', 'Both']] },
-    { key: 'enable', label: 'Enable', type: 'channel?' },
-    { key: 'enableActiveLow', label: 'Enable active low', type: 'bool' },
-    FORMAT
-  ],
-  ws2812: [
-    { key: 'channel', label: 'Data', type: 'channel' },
-    { key: 'order', label: 'Color order', type: 'select', options: [['grb', 'GRB (WS2812B)'], ['rgb', 'RGB'], ['grbw', 'GRBW (SK6812)'], ['rgbw', 'RGBW']] },
-    { key: 'thresholdNs', label: 'Bit1 (ns)', type: 'number' }
-  ],
-  pwm: [
-    { key: 'channel', label: 'Channel', type: 'channel' },
-    { key: 'activeHigh', label: 'Active high', type: 'bool' }
-  ]
-}
-
 function AnalyzerCard({
   d,
   depth = 0,
@@ -483,10 +392,21 @@ function AnalyzerCard({
   const byIndex = useMemo(() => [...channels].sort((a, b) => a.index - b.index), [channels])
 
   const outputs = useMemo(() => decoderOutputs(d), [d])
+  const nativeStackOptions = useMemo(() => compatibleNativeStackedDecoders(d), [d])
   const stackOptions = useMemo(
-    () => compatibleStackedDecoders(d, sigrokHost.decoders),
+    () => (bridge.readOnly ? [] : compatibleStackedDecoders(d, sigrokHost.decoders)),
     [d, sigrokHost.decoders]
   )
+  const filteredNativeStackOptions = useMemo(() => {
+    const q = stackQuery.trim().toLowerCase()
+    if (!q) return nativeStackOptions
+    return nativeStackOptions.filter(
+      (meta) =>
+        meta.kind.toLowerCase().includes(q) ||
+        meta.name.toLowerCase().includes(q) ||
+        meta.desc.toLowerCase().includes(q)
+    )
+  }, [nativeStackOptions, stackQuery])
   const filteredStackOptions = useMemo(() => {
     const q = stackQuery.trim().toLowerCase()
     if (!q) return stackOptions
@@ -501,7 +421,7 @@ function AnalyzerCard({
 
   useEffect(() => {
     if (!stackOpen) return
-    if (sigrokHost.decoders.length === 0 && !sigrokHost.error) {
+    if (!bridge.readOnly && sigrokHost.decoders.length === 0 && !sigrokHost.error) {
       void refreshSigrokDecoders(false)
     }
     const close = (e: MouseEvent) => !stackRef.current?.contains(e.target as Node) && setStackOpen(false)
@@ -510,6 +430,7 @@ function AnalyzerCard({
   }, [stackOpen])
 
   const stacked = isStackedConfig(d.config)
+  const nativeMeta = !isSigrokConfig(d.config) ? NATIVE_DECODERS_BY_KIND[d.config.kind] : undefined
 
   const summary = (() => {
     const c = d.config
@@ -523,20 +444,18 @@ function AnalyzerCard({
         .map(([cid, idx]) => `${cid.toUpperCase()} ${name(idx)}`)
       return assigned.length > 0 ? assigned.slice(0, 3).join(' · ') : c.decoderId
     }
-    if (c.kind === 'uart') return `${name(c.channel)} · ${c.baud} baud`
-    if (c.kind === 'i2c') return `${name(c.scl)} / ${name(c.sda)}`
-    if (c.kind === 'spi') return `CLK ${name(c.clk)} · mode ${Number(c.cpol) * 2 + Number(c.cpha)}`
-    if (c.kind === 'can') return `${name(c.channel)} · ${Math.round(Number(c.bitrate) / 1000)} kbps`
-    if (c.kind === 'onewire') return `${name(c.channel)}${c.overdrive ? ' · OD' : ''}`
-    if (c.kind === 'i2s') return `${name(c.sck)}/${name(c.ws)}/${name(c.sd)} · ${c.bits}b`
-    if (c.kind === 'parallel') return `${Array.isArray(c.channels) ? c.channels.length : 0}-bit${c.clk !== null ? ` · CLK ${name(c.clk)}` : ''}`
-    if (c.kind === 'ws2812') return `${name(c.channel)} · ${String(c.order).toUpperCase()}`
+    if (isStackedConfig(c)) {
+      return parent ? `on ${parent.name}` : `stacked (${c.kind})`
+    }
+    if (nativeMeta?.summary) {
+      return nativeMeta.summary(c, name)
+    }
     return `${name(c.channel)}`
   })()
 
   const sigrokCfg = isSigrokConfig(d.config) ? d.config : null
   const sigrokMeta = d.sigrokMeta
-  const canStack = outputs.length > 0 && stackOptions.length > 0
+  const canStack = outputs.length > 0 && (nativeStackOptions.length > 0 || stackOptions.length > 0)
 
   return (
     <div
@@ -600,28 +519,67 @@ function AnalyzerCard({
                   )}
                 </div>
                 <div className="analyzer-list">
-                  {filteredStackOptions.length === 0 ? (
+                  {filteredNativeStackOptions.length === 0 && filteredStackOptions.length === 0 ? (
                     <div className="analyzer-empty">No compatible decoders match “{stackQuery}”.</div>
                   ) : (
-                    filteredStackOptions.map((info) => (
-                      <button
-                        type="button"
-                        key={info.id}
-                        className="analyzer-opt"
-                        data-testid={`stack-opt-${info.id}`}
-                        onClick={() => {
-                          void addStackedDecoder(d.id, info)
-                          setStackOpen(false)
-                          setStackQuery('')
-                        }}
-                      >
-                        <span className="analyzer-opt-row">
-                          <span className="analyzer-opt-name">{info.name}</span>
-                          <span className="analyzer-badge">{info.id}</span>
-                        </span>
-                        <span className="analyzer-opt-desc">{info.desc || info.longname}</span>
-                      </button>
-                    ))
+                    <>
+                      {filteredNativeStackOptions.length > 0 && (
+                        <>
+                          <div className="analyzer-group-head">
+                            <span>Native (Rust)</span>
+                            <span className="muted">{filteredNativeStackOptions.length}</span>
+                          </div>
+                          {filteredNativeStackOptions.map((meta) => (
+                            <button
+                              type="button"
+                              key={`native:${meta.kind}`}
+                              className="analyzer-opt"
+                              data-testid={`stack-opt-native-${meta.kind}`}
+                              onClick={() => {
+                                void addNativeStackedDecoder(d.id, meta)
+                                setStackOpen(false)
+                                setStackQuery('')
+                              }}
+                            >
+                              <span className="analyzer-opt-row">
+                                <span className="analyzer-opt-name">{meta.name}</span>
+                                <span className="analyzer-badge">{meta.kind}</span>
+                              </span>
+                              <span className="analyzer-opt-desc">{meta.desc}</span>
+                            </button>
+                          ))}
+                        </>
+                      )}
+                      {filteredStackOptions.length > 0 && (
+                        <>
+                          {filteredNativeStackOptions.length > 0 && (
+                            <div className="analyzer-group-head sigrok">
+                              <span>Sigrok (Python)</span>
+                              <span className="muted">{filteredStackOptions.length}</span>
+                            </div>
+                          )}
+                          {filteredStackOptions.map((info) => (
+                            <button
+                              type="button"
+                              key={info.id}
+                              className="analyzer-opt"
+                              data-testid={`stack-opt-${info.id}`}
+                              onClick={() => {
+                                void addStackedDecoder(d.id, info)
+                                setStackOpen(false)
+                                setStackQuery('')
+                              }}
+                            >
+                              <span className="analyzer-opt-row">
+                                <span className="analyzer-opt-name">{info.name}</span>
+                                <span className="analyzer-badge">{info.id}</span>
+                              </span>
+                              <span className="analyzer-opt-desc">{info.desc || info.longname}</span>
+                            </button>
+                          ))}
+                        </>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -737,85 +695,95 @@ function AnalyzerCard({
           ) : !isSigrokConfig(d.config) ? (
             (() => {
               const nativeCfg = d.config
-              return FIELDS[nativeCfg.kind].map((f) => {
-                const v = nativeCfg[f.key]
-              const update = (val: unknown) => updateDecoder(d.id, { [f.key]: val } as any)
-              let input: React.ReactNode
-              if (f.type === 'channel' || f.type === 'channel?') {
-                input = (
-                  <select value={v === null ? '' : String(v)} onChange={(e) => update(e.target.value === '' ? null : Number(e.target.value))}>
-                    {f.type === 'channel?' && <option value="">None</option>}
-                    {byIndex.map((c) => (
-                      <option key={c.index} value={c.index}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+              const fields = nativeMeta?.fields ?? []
+              if (stacked && fields.length === 0) {
+                return (
+                  <div className="stack-note">
+                    Consumes <code>{(nativeMeta?.inputs ?? []).join(', ')}</code> frames from {parent?.name ?? 'parent decoder'}.
+                  </div>
                 )
-              } else if (f.type === 'channels') {
-                const sel = Array.isArray(v) ? v : []
-                const toggleBit = (idx: number) => {
-                  const next = sel.includes(idx) ? sel.filter((x) => x !== idx) : [...sel, idx].sort((a, b) => a - b)
-                  if (next.length > 0) update(next)
-                }
-                input = (
-                  <div className="bit-grid">
-                    {byIndex.map((c) => (
+              }
+              return fields.map((f) => {
+                const v = nativeCfg[f.key]
+                const update = (val: unknown) => updateDecoder(d.id, { [f.key]: val } as any)
+                let input: React.ReactNode
+                if (f.type === 'channel' || f.type === 'channel?') {
+                  input = (
+                    <select value={v === null || v === undefined ? '' : String(v)} onChange={(e) => update(e.target.value === '' ? null : Number(e.target.value))}>
+                      {f.type === 'channel?' && <option value="">None</option>}
+                      {byIndex.map((c) => (
+                        <option key={c.index} value={c.index}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  )
+                } else if (f.type === 'channels') {
+                  const sel = Array.isArray(v) ? v : []
+                  const toggleBit = (idx: number) => {
+                    const next = sel.includes(idx) ? sel.filter((x) => x !== idx) : [...sel, idx].sort((a, b) => a - b)
+                    if (next.length > 0) update(next)
+                  }
+                  input = (
+                    <div className="bit-grid">
+                      {byIndex.map((c) => (
+                        <button
+                          type="button"
+                          key={c.index}
+                          className={`bit-chip ${sel.includes(c.index) ? 'on' : ''}`}
+                          onClick={() => toggleBit(c.index)}
+                          title={`${c.name} (D${c.index})`}
+                        >
+                          D{c.index}
+                        </button>
+                      ))}
+                    </div>
+                  )
+                } else if (f.type === 'select') {
+                  input = (
+                    <select
+                      value={String(v)}
+                      onChange={(e) => {
+                        const opt = f.options!.find(([k]) => String(k) === e.target.value)!
+                        update(opt[0])
+                      }}
+                    >
+                      {f.options!.map(([k, label]) => (
+                        <option key={String(k)} value={String(k)}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  )
+                } else if (f.type === 'bool') {
+                  input = <input type="checkbox" checked={Boolean(v)} onChange={(e) => update(e.target.checked)} />
+                } else if (f.type === 'text') {
+                  input = <TextOptionInput value={String(v ?? '')} onCommit={update} />
+                } else if (f.type === 'baud') {
+                  input = (
+                    <div className="baud-row">
+                      <NumberInput value={Number(v)} onCommit={update} />
                       <button
                         type="button"
-                        key={c.index}
-                        className={`bit-chip ${sel.includes(c.index) ? 'on' : ''}`}
-                        onClick={() => toggleBit(c.index)}
-                        title={`${c.name} (D${c.index})`}
+                        className="pill"
+                        title="Auto-detect baud rate on this channel"
+                        disabled={samples === 0}
+                        onClick={() => autoDetectUartBaud(d.id)}
                       >
-                        D{c.index}
+                        <Wand2 size={10} /> Auto
                       </button>
-                    ))}
-                  </div>
+                    </div>
+                  )
+                } else {
+                  input = <NumberInput value={Number(v)} onCommit={update} />
+                }
+                return (
+                  <label key={f.key} className={`form-row ${f.type === 'bool' ? 'bool' : ''}`}>
+                    <span>{f.label}</span>
+                    {input}
+                  </label>
                 )
-              } else if (f.type === 'select') {
-                input = (
-                  <select
-                    value={String(v)}
-                    onChange={(e) => {
-                      const opt = f.options!.find(([k]) => String(k) === e.target.value)!
-                      update(opt[0])
-                    }}
-                  >
-                    {f.options!.map(([k, label]) => (
-                      <option key={String(k)} value={String(k)}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                )
-              } else if (f.type === 'bool') {
-                input = <input type="checkbox" checked={Boolean(v)} onChange={(e) => update(e.target.checked)} />
-              } else if (f.type === 'baud') {
-                input = (
-                  <div className="baud-row">
-                    <NumberInput value={Number(v)} onCommit={update} />
-                    <button
-                      type="button"
-                      className="pill"
-                      title="Auto-detect baud rate on this channel"
-                      disabled={samples === 0}
-                      onClick={() => autoDetectUartBaud(d.id)}
-                    >
-                      <Wand2 size={10} /> Auto
-                    </button>
-                  </div>
-                )
-              } else {
-                input = <NumberInput value={Number(v)} onCommit={update} />
-              }
-              return (
-                <label key={f.key} className={`form-row ${f.type === 'bool' ? 'bool' : ''}`}>
-                  <span>{f.label}</span>
-                  {input}
-                </label>
-              )
-            })
+              })
             })()
           ) : null}
         </div>

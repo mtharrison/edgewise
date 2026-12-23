@@ -210,18 +210,66 @@ fn validate_decoder_channels(cfg: &DecoderConfig, channel_count: usize, ctx: &st
         }
         DecoderConfig::Ws2812(c) => check(c.channel, "channel"),
         DecoderConfig::Pwm(c) => check(c.channel, "channel"),
+        #[allow(unreachable_patterns)]
+        _ => Ok(()),
     }
 }
 
-fn parse_single_decoder_config(
+/// A parsed native decoder configuration together with its optional explicit `id`
+/// and resolved 0-based `parent_index` within the loaded `--config` list.
+#[derive(Clone, Debug)]
+pub struct DecoderSpec {
+    pub id: Option<u32>,
+    pub parent_index: Option<usize>,
+    pub config: DecoderConfig,
+}
+
+struct RawDecoderSpec {
+    id: Option<u32>,
+    parent_index: Option<usize>,
+    parent_id: Option<u32>,
+    config: DecoderConfig,
+    ctx: String,
+}
+
+fn parse_optional_u32_field(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    remove: bool,
+    ctx: &str,
+) -> Result<Option<u32>, CliError> {
+    let val = if remove {
+        map.remove(key)
+    } else {
+        map.get(key).cloned()
+    };
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(n) = v.as_u64().and_then(|x| u32::try_from(x).ok()) else {
+        return Err(CliError(format!(
+            "Invalid '{key}' in {ctx}: expected a non-negative integer"
+        )));
+    };
+    Ok(Some(n))
+}
+
+fn parse_single_decoder_spec(
     value: serde_json::Value,
     channel_names: &[String],
     channel_count: usize,
     ctx: &str,
-) -> Result<DecoderConfig, CliError> {
+) -> Result<RawDecoderSpec, CliError> {
     let serde_json::Value::Object(mut map) = value else {
         return Err(CliError(format!("Invalid decoder config in {ctx}: expected a JSON object")));
     };
+    let id = parse_optional_u32_field(&mut map, "id", true, ctx)?;
+    let parent_index = parse_optional_u32_field(&mut map, "parentIndex", true, ctx)?.map(|n| n as usize);
+    let parent_id = parse_optional_u32_field(&mut map, "parentId", false, ctx)?;
+
     let kind = map
         .get("kind")
         .and_then(|v| v.as_str())
@@ -268,19 +316,134 @@ fn parse_single_decoder_config(
     let cfg: DecoderConfig = serde_json::from_value(serde_json::Value::Object(map))
         .map_err(|e| CliError(format!("Invalid decoder config in {ctx}: {e}")))?;
     validate_decoder_channels(&cfg, channel_count, ctx)?;
-    Ok(cfg)
+    let effective_parent_id = parent_id.or_else(|| cfg.parent_id());
+    Ok(RawDecoderSpec {
+        id,
+        parent_index,
+        parent_id: effective_parent_id,
+        config: cfg,
+        ctx: ctx.to_string(),
+    })
+}
+
+/// Resolve `parentIndex` / `parentId` links across a list of `(explicit_id, parent_index, parent_id)`
+/// entries into validated 0-based parent indices, rejecting self-references, missing targets,
+/// duplicate explicit IDs, and cycles.
+pub fn resolve_parent_links(
+    entries: &[(Option<u32>, Option<usize>, Option<u32>)],
+) -> Result<Vec<Option<usize>>, CliError> {
+    let n = entries.len();
+    let mut id_to_idx = std::collections::HashMap::<u32, usize>::new();
+    for (i, &(id, _, _)) in entries.iter().enumerate() {
+        if let Some(explicit_id) = id {
+            if id_to_idx.insert(explicit_id, i).is_some() {
+                return Err(CliError(format!(
+                    "Duplicate decoder config id {explicit_id} (at index #{i})"
+                )));
+            }
+        }
+    }
+    let has_explicit_ids = !id_to_idx.is_empty();
+    let any_zero_parent_id = entries.iter().any(|&(_, _, pid)| pid == Some(0));
+
+    let mut resolved = Vec::with_capacity(n);
+    for (i, &(_, parent_index, parent_id)) in entries.iter().enumerate() {
+        let target = if let Some(pidx) = parent_index {
+            if pidx >= n {
+                return Err(CliError(format!(
+                    "Decoder config #{i} has parentIndex {pidx} out of range (0..{n})"
+                )));
+            }
+            if pidx == i {
+                return Err(CliError(format!(
+                    "Decoder config #{i} cannot reference itself via parentIndex"
+                )));
+            }
+            Some(pidx)
+        } else if let Some(pid) = parent_id {
+            let pidx = if has_explicit_ids {
+                *id_to_idx.get(&pid).ok_or_else(|| {
+                    CliError(format!(
+                        "Decoder config #{i} references unknown parentId {pid}"
+                    ))
+                })?
+            } else if any_zero_parent_id {
+                let idx = pid as usize;
+                if idx >= n {
+                    return Err(CliError(format!(
+                        "Decoder config #{i} has parentId {pid} out of range (0..{n})"
+                    )));
+                }
+                idx
+            } else if pid >= 1 && (pid as usize) <= n && (pid as usize) - 1 != i {
+                (pid as usize) - 1
+            } else if (pid as usize) < n && (pid as usize) != i {
+                pid as usize
+            } else {
+                return Err(CliError(format!(
+                    "Decoder config #{i} has invalid parentId {pid} (no matching parent decoder)"
+                )));
+            };
+            if pidx == i {
+                return Err(CliError(format!(
+                    "Decoder config #{i} cannot reference itself via parentId"
+                )));
+            }
+            Some(pidx)
+        } else {
+            None
+        };
+        resolved.push(target);
+    }
+
+    // Validate acyclicity right away so callers get immediate parse-time errors on cycles.
+    topological_order(&resolved)?;
+    Ok(resolved)
+}
+
+/// Compute a deterministic topological execution order for a forest/DAG of decoders
+/// where `parents[i]` is the optional 0-based parent index of decoder `i`.
+pub fn topological_order(parents: &[Option<usize>]) -> Result<Vec<usize>, CliError> {
+    let n = parents.len();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut indegree = vec![0usize; n];
+    for (i, &p) in parents.iter().enumerate() {
+        if let Some(pidx) = p {
+            if pidx >= n {
+                return Err(CliError(format!("Parent index {pidx} out of range (0..{n})")));
+            }
+            children[pidx].push(i);
+            indegree[i] += 1;
+        }
+    }
+    let mut queue: std::collections::VecDeque<usize> = (0..n).filter(|&i| indegree[i] == 0).collect();
+    let mut order = Vec::with_capacity(n);
+    while let Some(u) = queue.pop_front() {
+        order.push(u);
+        for &v in &children[u] {
+            indegree[v] -= 1;
+            if indegree[v] == 0 {
+                queue.push_back(v);
+            }
+        }
+    }
+    if order.len() != n {
+        return Err(CliError(
+            "Circular parent dependency detected in stacked decoder configs".into(),
+        ));
+    }
+    Ok(order)
 }
 
 /// Parse one or more decoder config arguments (file paths or inline JSON),
-/// resolving numeric indices or probe names and validating channel bounds.
-/// Each JSON document may be a single DecoderConfig, an array of DecoderConfig,
-/// or an object `{ "decoders": [ ... ] }`.
-pub fn load_decoder_configs(
+/// resolving numeric indices or probe names, validating channel bounds, and
+/// resolving stacked `parentIndex` / `parentId` references across the list.
+pub fn load_decoder_specs(
     inputs: &[String],
     channel_names: &[String],
     channel_count: usize,
-) -> Result<Vec<DecoderConfig>, CliError> {
-    let mut out = Vec::new();
+) -> Result<Vec<DecoderSpec>, CliError> {
+    let mut raw_specs = Vec::new();
     for raw in inputs {
         let trimmed = raw.trim();
         let (label, text) = if trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -297,7 +460,7 @@ pub fn load_decoder_configs(
             serde_json::Value::Array(arr) => {
                 for (i, item) in arr.into_iter().enumerate() {
                     let ctx = format!("decoder config #{i} in {label}");
-                    out.push(parse_single_decoder_config(item, channel_names, channel_count, &ctx)?);
+                    raw_specs.push(parse_single_decoder_spec(item, channel_names, channel_count, &ctx)?);
                 }
             }
             serde_json::Value::Object(mut map) => {
@@ -307,11 +470,11 @@ pub fn load_decoder_configs(
                     };
                     for (i, item) in arr.into_iter().enumerate() {
                         let ctx = format!("decoder config #{i} in {label}");
-                        out.push(parse_single_decoder_config(item, channel_names, channel_count, &ctx)?);
+                        raw_specs.push(parse_single_decoder_spec(item, channel_names, channel_count, &ctx)?);
                     }
                 } else {
                     let ctx = format!("decoder config in {label}");
-                    out.push(parse_single_decoder_config(
+                    raw_specs.push(parse_single_decoder_spec(
                         serde_json::Value::Object(map),
                         channel_names,
                         channel_count,
@@ -326,10 +489,72 @@ pub fn load_decoder_configs(
             }
         }
     }
-    if out.is_empty() && !inputs.is_empty() {
+    if raw_specs.is_empty() && !inputs.is_empty() {
         return Err(CliError("Decoder config contained 0 decoders".into()));
     }
+
+    let link_inputs: Vec<(Option<u32>, Option<usize>, Option<u32>)> = raw_specs
+        .iter()
+        .map(|s| (s.id, s.parent_index, s.parent_id))
+        .collect();
+    let resolved_parents = resolve_parent_links(&link_inputs)?;
+
+    // Validate stacked protocol compatibility and required parent links.
+    for (i, (spec, &pidx)) in raw_specs.iter().zip(resolved_parents.iter()).enumerate() {
+        if spec.config.is_stacked() {
+            let Some(parent_i) = pidx else {
+                return Err(CliError(format!(
+                    "Stacked {} in {} requires 'parentIndex' or 'parentId' referencing a parent decoder",
+                    spec.config.kind_name(),
+                    spec.ctx
+                )));
+            };
+            if let (Some(need), Some(got)) = (
+                spec.config.input_protocol(),
+                raw_specs[parent_i].config.output_protocol(),
+            ) {
+                if need != got {
+                    return Err(CliError(format!(
+                        "Decoder #{i} ({}) expects input protocol '{need}', but parent #{parent_i} ({}) outputs '{got}'",
+                        spec.config.kind_name(),
+                        raw_specs[parent_i].config.kind_name()
+                    )));
+                }
+            }
+        }
+    }
+
+    let out = raw_specs
+        .into_iter()
+        .zip(resolved_parents)
+        .map(|(mut spec, parent_index)| {
+            if let Some(pidx) = parent_index {
+                spec.config.set_parent_id(pidx as u32);
+            }
+            DecoderSpec {
+                id: spec.id,
+                parent_index,
+                config: spec.config,
+            }
+        })
+        .collect();
     Ok(out)
+}
+
+/// Parse one or more decoder config arguments (file paths or inline JSON),
+/// resolving numeric indices or probe names and validating channel bounds.
+/// Each JSON document may be a single DecoderConfig, an array of DecoderConfig,
+/// or an object `{ "decoders": [ ... ] }`.
+#[allow(dead_code)]
+pub fn load_decoder_configs(
+    inputs: &[String],
+    channel_names: &[String],
+    channel_count: usize,
+) -> Result<Vec<DecoderConfig>, CliError> {
+    Ok(load_decoder_specs(inputs, channel_names, channel_count)?
+        .into_iter()
+        .map(|s| s.config)
+        .collect())
 }
 
 #[derive(Debug, Deserialize)]
@@ -600,5 +825,56 @@ mod tests {
         // Defaulted channel index beyond capture channel count must fail cleanly.
         let err_def = load_decoder_configs(&[r#"{"kind":"i2c"}"#.into()], &["ONLY".into()], 1).unwrap_err();
         assert!(err_def.0.contains("out of range"), "{err_def}");
+    }
+
+    #[test]
+    fn resolves_stacked_parent_links_and_detects_cycles() {
+        // 0-based parentIndex (including 3-level chain declared out-of-order)
+        let parents = resolve_parent_links(&[
+            (None, Some(1), None), // lvl 2 -> lvl 1
+            (None, Some(2), None), // lvl 1 -> root
+            (None, None, None),    // root
+        ])
+        .unwrap();
+        assert_eq!(parents, vec![Some(1), Some(2), None]);
+        assert_eq!(topological_order(&parents).unwrap(), vec![2, 1, 0]);
+
+        // Explicit id + parentId
+        let by_id = resolve_parent_links(&[
+            (Some(10), None, None),
+            (Some(20), None, Some(10)),
+            (Some(30), None, Some(20)),
+        ])
+        .unwrap();
+        assert_eq!(by_id, vec![None, Some(0), Some(1)]);
+
+        // 0-based parentId without explicit ids
+        let zero_based = resolve_parent_links(&[
+            (None, None, None),
+            (None, None, Some(0)),
+            (None, None, Some(1)),
+        ])
+        .unwrap();
+        assert_eq!(zero_based, vec![None, Some(0), Some(1)]);
+
+        // 1-based parentId without explicit ids (matches saved session / engine IDs)
+        let one_based = resolve_parent_links(&[
+            (None, None, None),
+            (None, None, Some(1)),
+            (None, None, Some(2)),
+        ])
+        .unwrap();
+        assert_eq!(one_based, vec![None, Some(0), Some(1)]);
+
+        // Cycle detection
+        assert!(resolve_parent_links(&[(None, Some(1), None), (None, Some(0), None)]).is_err());
+        // Self-reference rejected
+        assert!(resolve_parent_links(&[(None, Some(0), None)]).is_err());
+        // Out-of-range parentIndex rejected
+        assert!(resolve_parent_links(&[(None, None, None), (None, Some(5), None)]).is_err());
+        // Unknown explicit parentId rejected
+        assert!(resolve_parent_links(&[(Some(1), None, None), (Some(2), None, Some(99))]).is_err());
+        // Duplicate explicit id rejected
+        assert!(resolve_parent_links(&[(Some(1), None, None), (Some(1), None, None)]).is_err());
     }
 }

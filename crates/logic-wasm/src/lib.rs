@@ -102,6 +102,13 @@ impl WasmEngine {
         self.inner.set_glitch_filter(min_samples as u64);
     }
 
+    #[wasm_bindgen(js_name = setSamplerate)]
+    pub fn set_samplerate(&self, rate: f64) {
+        if rate.is_finite() && rate >= 1.0 {
+            self.inner.set_samplerate(rate.round() as u64);
+        }
+    }
+
     #[wasm_bindgen(js_name = status)]
     pub fn status(&self) -> Result<String, JsValue> {
         to_json_str(self.inner.status())
@@ -410,6 +417,25 @@ impl WasmEngine {
     #[wasm_bindgen(js_name = loadSessionBytes)]
     pub fn load_session_bytes(&self, bytes: &[u8], label: &str) -> Result<String, JsValue> {
         to_json_str(self.inner.load_session_bytes(bytes, label).map_err(js_err)?)
+    }
+
+    #[wasm_bindgen(js_name = loadSrWithRate)]
+    pub fn load_sr_with_rate(
+        &self,
+        bytes: &[u8],
+        label: &str,
+        samplerate: Option<f64>,
+    ) -> Result<String, JsValue> {
+        let rate_override = match samplerate {
+            Some(r) if r.is_finite() && r >= 1.0 => Some(r.round() as u64),
+            Some(_) => return Err(js_err("Sample rate override must be > 0")),
+            None => None,
+        };
+        to_json_str(
+            self.inner
+                .load_session_bytes_with_rate(bytes, label, rate_override)
+                .map_err(js_err)?,
+        )
     }
 
     #[wasm_bindgen(js_name = inspectSimBytes)]

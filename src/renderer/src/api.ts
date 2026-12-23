@@ -130,6 +130,7 @@ export const engine = {
   /** Discards the capture and goes back to idle; ignored while capturing. */
   clear: (): Promise<void> => call('clear'),
   setGlitchFilter: (minSamples: number): Promise<void> => call('setGlitchFilter', minSamples),
+  setSamplerate: (rate: number): Promise<void> => call('setSamplerate', rate),
   status: (): Promise<Status> => call('status'),
   render: (start: number, spp: number, width: number): Promise<BigUint64Array> => call('render', start, spp, width),
   samples: (start: number, count: number): Promise<BigUint64Array> => call('samples', start, count),
@@ -218,6 +219,8 @@ export const engine = {
   tracePipeline: (spec: PipelineSpec): Promise<PipelineTraceReport> => call('tracePipeline', spec),
   load: (path: string): Promise<string[]> => call('load', path),
   loadSession: (path: string): Promise<LoadedCapture> => call('loadSession', path),
+  loadSrWithRate: (path: string, samplerate?: number | null): Promise<LoadedCapture> =>
+    call('loadSrWithRate', path, samplerate ?? null),
   inspectSim: (path: string): Promise<SimInspectResult> => call('inspectSim', path),
   loadSim: (path: string, selectedVars?: number[] | null): Promise<LoadedCapture> =>
     selectedVars != null ? call('loadSim', path, selectedVars) : call('loadSim', path),
