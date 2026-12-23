@@ -4,8 +4,8 @@
 
 use crate::capture::{channel_mask, Capture, Snapshot};
 use crate::decoders::{
-    self, can, class, i2c, onewire, spi, uart, ws2812, Annotation, CanConfig, DecoderConfig, Format, I2cConfig,
-    OneWireConfig, PwmConfig, SpiConfig, UartConfig, Ws2812Config, Ws2812Order,
+    self, can, class, i2c, i2s, onewire, spi, uart, ws2812, Annotation, CanConfig, DecoderConfig, Format, I2cConfig,
+    I2sConfig, I2sVariant, OneWireConfig, Parity, PwmConfig, SpiConfig, UartConfig, Ws2812Config, Ws2812Order,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -208,17 +208,25 @@ pub fn channel_stats(snap: &Snapshot, start: u64, end: u64) -> Vec<ChannelStats>
     out
 }
 
-/// Collect up to `limit` edge indices for one channel.
-fn collect_edges(snap: &Snapshot, ch: u8, limit: usize) -> Vec<u64> {
+/// Collect up to `limit` edge indices for one channel starting after `start_pos`.
+fn collect_edges_from(snap: &Snapshot, ch: u8, start_pos: u64, limit: usize) -> Vec<u64> {
     let mask = channel_mask(ch);
     let mut out = Vec::new();
-    let mut pos = 0u64;
+    if snap.len == 0 || mask == 0 {
+        return out;
+    }
+    let mut pos = start_pos.min(snap.len - 1);
     while out.len() < limit {
         let Some(e) = snap.next_change(mask, pos) else { break };
         out.push(e);
         pos = e;
     }
     out
+}
+
+/// Collect up to `limit` edge indices for one channel.
+fn collect_edges(snap: &Snapshot, ch: u8, limit: usize) -> Vec<u64> {
+    collect_edges_from(snap, ch, 0, limit)
 }
 
 fn fmt_freq_short(hz: f64) -> String {
@@ -254,6 +262,66 @@ fn detect_uart_with_edges(
     snap: &Snapshot,
     ch: u8,
     edges: &[u64],
+    force_invert: Option<bool>,
+) -> Option<(UartConfig, u8, String)> {
+    if let Some(res) = detect_uart_on_window(snap, ch, edges, 0, force_invert) {
+        return Some(res);
+    }
+
+    // Retry on a later edge window if a leading power-on noise / oscillation burst
+    // tripped the uniform-1T clock filter or obscured the true UART baud rate.
+    if edges.len() >= 32 {
+        let mut widths: Vec<u64> = edges.windows(2).map(|w| w[1] - w[0]).filter(|&w| w >= 2).collect();
+        if widths.len() >= 16 {
+            widths.sort_unstable();
+            let p10 = widths[widths.len() / 10].max(2);
+            let gap_thresh = p10.saturating_mul(25).max(50);
+
+            // Candidate 1: right after the first large idle gap leaving >= 16 edges.
+            let mut split_candidates: Vec<usize> = Vec::new();
+            if let Some(idx) = (1..edges.len().saturating_sub(16))
+                .find(|&i| edges[i] - edges[i - 1] >= gap_thresh)
+            {
+                split_candidates.push(idx);
+            }
+            // Candidate 2: right after the largest idle gap in the prefix leaving >= 16 edges.
+            if let Some((idx, gap)) = (1..edges.len().saturating_sub(16))
+                .map(|i| (i, edges[i] - edges[i - 1]))
+                .max_by_key(|&(_, g)| g)
+            {
+                if gap >= gap_thresh && !split_candidates.contains(&idx) {
+                    split_candidates.push(idx);
+                }
+            }
+            for idx in split_candidates {
+                let min_start = edges[idx].saturating_sub(1);
+                if let Some(res) = detect_uart_on_window(snap, ch, &edges[idx..], min_start, force_invert) {
+                    return Some(res);
+                }
+            }
+        }
+    }
+
+    // If the initial edge buffer was truncated by MAX_DETECT_EDGES (e.g. long leading noise),
+    // also probe a later slice of edges starting after the initial window.
+    if edges.len() >= MAX_DETECT_EDGES {
+        let last_e = *edges.last().unwrap();
+        let later = collect_edges_from(snap, ch, last_e, MAX_DETECT_EDGES);
+        if later.len() >= 16 {
+            if let Some(res) = detect_uart_on_window(snap, ch, &later, last_e, force_invert) {
+                return Some(res);
+            }
+        }
+    }
+
+    None
+}
+
+fn detect_uart_on_window(
+    snap: &Snapshot,
+    ch: u8,
+    edges: &[u64],
+    min_start: u64,
     force_invert: Option<bool>,
 ) -> Option<(UartConfig, u8, String)> {
     if edges.len() < 8 {
@@ -306,106 +374,192 @@ fn detect_uart_with_edges(
     // Also add exact measured baud as fallback for custom rates (e.g. 100000 baud in tests).
     push_cand(est1.round(), false);
 
-    // Determine likely polarity from idle state (level before first edge / majority of gaps).
+    // Determine likely idle level from long inter-frame gaps (more reliable than sample 0
+    // when a capture starts mid-byte or after a power-on transient).
+    let long_thresh = min_w.saturating_mul(4);
+    let mut idle_hi_gaps = 0u128;
+    let mut idle_lo_gaps = 0u128;
+    for pair in edges.windows(2) {
+        let gap = pair[1] - pair[0];
+        if gap >= long_thresh {
+            if (snap.get(pair[0]) >> ch) & 1 == 1 {
+                idle_hi_gaps += gap as u128;
+            } else {
+                idle_lo_gaps += gap as u128;
+            }
+        }
+    }
+    let likely_idle_high = if idle_hi_gaps + idle_lo_gaps > 0 {
+        idle_hi_gaps >= idle_lo_gaps
+    } else {
+        (snap.get(min_start.min(snap.len - 1)) >> ch) & 1 == 1
+    };
+
     let invert_list: Vec<bool> = match force_invert {
         Some(inv) => vec![inv],
         None => {
-            let idle_high = (snap.get(0) >> ch) & 1 == 1;
-            if idle_high { vec![false, true] } else { vec![true, false] }
+            if likely_idle_high { vec![false, true] } else { vec![true, false] }
         }
     };
+
+    const FRAMINGS: &[(u8, Parity, &str)] = &[
+        (8, Parity::None, "8N1"),
+        (8, Parity::Even, "8E1"),
+        (8, Parity::Odd, "8O1"),
+        (7, Parity::Even, "7E1"),
+        (7, Parity::Odd, "7O1"),
+    ];
 
     let mut best: Option<(i64, UartConfig, u8, String)> = None;
     for invert in invert_list {
         for &(baud, is_std) in &candidates {
-            let cfg = UartConfig { channel: ch, baud, invert, format: Format::Hex, ..Default::default() };
-            let cancel = AtomicBool::new(false);
-            let mut frames = 0usize;
-            let mut errors = 0usize;
-            let mut printable = 0usize;
-            let mut distinct = HashSet::new();
-            let mut byte_counts = [0usize; 256];
-            let mut preview_bytes = Vec::new();
+            let mut perfect_8n1 = false;
+            for &(data_bits, parity, framing_str) in FRAMINGS {
+                if perfect_8n1 {
+                    break;
+                }
+                let cfg = UartConfig {
+                    channel: ch,
+                    baud,
+                    data_bits,
+                    parity,
+                    stop_bits: 1.0,
+                    invert,
+                    format: Format::Hex,
+                    ..Default::default()
+                };
+                let cancel = AtomicBool::new(false);
+                let mut seen_total = 0usize;
+                let mut frames = 0usize;
+                let mut errors = 0usize;
+                let mut leading_errors = 0usize;
+                let mut printable = 0usize;
+                let mut distinct = HashSet::new();
+                let mut byte_counts = [0usize; 256];
+                let mut preview_bytes = Vec::new();
 
-            uart::decode(&cfg, snap, &cancel, &mut |a| {
-                if a.row == 0 {
-                    frames += 1;
-                    if a.class == class::WARN {
-                        errors += 1;
-                    } else if let Some(hex) = a.text.strip_prefix("0x") {
-                        if let Ok(b) = u8::from_str_radix(hex, 16) {
-                            distinct.insert(b);
-                            byte_counts[b as usize] += 1;
-                            if matches!(b, 0x20..=0x7E | b'\r' | b'\n' | b'\t') {
-                                printable += 1;
+                uart::decode(&cfg, snap, &cancel, &mut |a| {
+                    if a.row == 0 {
+                        seen_total += 1;
+                        if seen_total >= 8000 {
+                            cancel.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        if a.start < min_start {
+                            return;
+                        }
+                        frames += 1;
+                        if a.class == class::WARN {
+                            errors += 1;
+                            if frames <= 3 {
+                                leading_errors += 1;
                             }
-                            if preview_bytes.len() < 28 {
-                                preview_bytes.push(b);
+                        } else if let Some(hex) = a.text.strip_prefix("0x") {
+                            if let Ok(b) = u8::from_str_radix(hex, 16) {
+                                distinct.insert(b);
+                                byte_counts[b as usize] += 1;
+                                if matches!(b, 0x20..=0x7E | b'\r' | b'\n' | b'\t') {
+                                    printable += 1;
+                                }
+                                if preview_bytes.len() < 28 {
+                                    preview_bytes.push(b);
+                                }
                             }
                         }
+                        if frames >= 200 {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
                     }
-                    if frames >= 200 {
-                        cancel.store(true, Ordering::Relaxed);
-                    }
+                });
+
+                if frames < 2 {
+                    continue;
                 }
-            });
+                let ok_frames = frames - errors;
+                let err_ratio = errors as f64 / frames as f64;
+                if err_ratio > 0.12 || ok_frames < 2 {
+                    continue;
+                }
+                // Tighten non-standard baud acceptance so tiny bursts (e.g. JTAG TMS with 10 edges / 3 frames)
+                // don't falsely decode at an arbitrary measured baud rate.
+                if !is_std && (ok_frames < 6 || distinct.len() < 3 || edges.len() < 20) {
+                    continue;
+                }
+                // Reject constant periodic signals (like clocks/PWM) producing only 1 repeated byte value,
+                // or bursty clocks producing mostly alternating 0x55 ('U') / 0xAA bytes.
+                if distinct.len() <= 1 && frames >= 6 {
+                    continue;
+                }
+                let alt_frames = byte_counts[0x55] + byte_counts[0xAA];
+                if ok_frames >= 6 && alt_frames * 100 >= ok_frames * 75 {
+                    continue;
+                }
 
-            if frames < 2 {
-                continue;
-            }
-            let ok_frames = frames - errors;
-            let err_ratio = errors as f64 / frames as f64;
-            if err_ratio > 0.12 || ok_frames < 2 {
-                continue;
-            }
-            // Reject constant periodic signals (like clocks/PWM) producing only 1 repeated byte value,
-            // or bursty clocks producing mostly alternating 0x55 ('U') / 0xAA bytes.
-            if distinct.len() <= 1 && frames >= 6 {
-                continue;
-            }
-            let alt_frames = byte_counts[0x55] + byte_counts[0xAA];
-            if ok_frames >= 6 && alt_frames * 100 >= ok_frames * 75 {
-                continue;
-            }
-            // Check how well the UART frames explain the channel's edges (start-bit alignment).
-            let ascii_ratio = printable as f64 / ok_frames.max(1) as f64;
-            let use_ascii = ascii_ratio >= 0.75;
-            let mut score = (ok_frames as i64) * 10 - (errors as i64) * 60;
-            if is_std {
-                score += 80;
-            }
-            if use_ascii {
-                score += 60;
-            }
-            if distinct.len() >= 4 {
-                score += 40;
-            }
-            if !invert {
-                score += 10;
-            }
+                let steady_errors = errors - leading_errors;
+                let steady_err_rate = steady_errors as f64 / frames.max(1) as f64;
+                let ascii_ratio = printable as f64 / ok_frames.max(1) as f64;
+                let use_ascii = ascii_ratio >= 0.75;
 
-            let conf = (70 + if is_std { 12 } else { 0 } + if errors == 0 { 10 } else { 0 } + if use_ascii { 7 } else { 0 })
+                let mut score = (ok_frames.min(100) as i64) * 5
+                    - (leading_errors as i64) * 10
+                    - (steady_errors as i64) * 80
+                    - (steady_err_rate * 400.0) as i64;
+                if is_std {
+                    score += 100;
+                }
+                score += (ascii_ratio * 220.0) as i64;
+                if use_ascii {
+                    score += 140;
+                }
+                if distinct.len() >= 4 {
+                    score += 40;
+                }
+                if invert != likely_idle_high {
+                    score += 70;
+                }
+                if !invert {
+                    score += 30;
+                }
+                if data_bits == 8 && parity == Parity::None {
+                    score += 25;
+                }
+
+                let conf = (70
+                    + if is_std { 12 } else { 0 }
+                    + if steady_errors == 0 { 10 } else { 0 }
+                    + if use_ascii { 7 } else { 0 })
                 .min(99) as u8;
-            let mut final_cfg = cfg;
-            final_cfg.format = if use_ascii { Format::Ascii } else { Format::Hex };
-            let detail = if use_ascii {
-                let s: String = preview_bytes
-                    .iter()
-                    .take_while(|&&b| b != b'\r' && b != b'\n')
-                    .filter(|&&b| (0x20..=0x7E).contains(&b))
-                    .map(|&b| b as char)
-                    .collect();
-                if s.is_empty() {
-                    format!("{ok_frames} frames · 8N1")
+                let mut final_cfg = cfg;
+                final_cfg.format = if use_ascii { Format::Ascii } else { Format::Hex };
+                let detail = if use_ascii {
+                    let s: String = preview_bytes
+                        .iter()
+                        .take_while(|&&b| b != b'\r' && b != b'\n')
+                        .filter(|&&b| (0x20..=0x7E).contains(&b))
+                        .map(|&b| b as char)
+                        .collect();
+                    if s.is_empty() {
+                        format!("{ok_frames} frames · {framing_str}")
+                    } else {
+                        format!("{ok_frames} frames · {framing_str} · \"{s}\"")
+                    }
                 } else {
-                    format!("{ok_frames} frames · \"{s}\"")
-                }
-            } else {
-                format!("{ok_frames} frames · 8N1")
-            };
+                    format!("{ok_frames} frames · {framing_str}")
+                };
 
-            if best.as_ref().map_or(true, |b| score > b.0) {
-                best = Some((score, final_cfg, conf, detail));
+                if best.as_ref().map_or(true, |b| score > b.0) {
+                    best = Some((score, final_cfg, conf, detail));
+                }
+                if data_bits == 8
+                    && parity == Parity::None
+                    && is_std
+                    && !invert
+                    && errors == 0
+                    && ok_frames >= 20
+                    && ascii_ratio >= 0.90
+                {
+                    perfect_8n1 = true;
+                }
             }
         }
     }
@@ -448,6 +602,8 @@ fn detect_i2c(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
             let mut pos = 0u64;
             let mut in_frame = false;
             let mut bits = 0u32;
+            let mut frame_clocks = 0usize;
+            let mut empty_frames = 0usize;
             let mut scl_rising_total = 0usize;
             let mut scl_rising_in_frame = 0usize;
             let mut mid_byte_breaks = 0usize;
@@ -468,18 +624,30 @@ fn detect_i2c(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
                 if scl0 && scl1 && sda0 != sda1 {
                     // Valid Sr / P transitions happen right after the 9th clock (bits == 0)
                     // plus the setup rising edge of SCL (bits == 1). Anything in 2..=8 is mid-byte.
-                    if in_frame && bits > 1 {
-                        mid_byte_breaks += 1;
-                    }
                     if !sda1 {
+                        if in_frame {
+                            if frame_clocks == 0 {
+                                empty_frames += 1;
+                            } else if bits > 1 {
+                                mid_byte_breaks += 1;
+                            }
+                        }
                         in_frame = true;
                         bits = 0;
+                        frame_clocks = 0;
                     } else {
-                        if in_frame && bits <= 1 {
-                            clean_stops += 1;
+                        if in_frame {
+                            if frame_clocks < 9 {
+                                empty_frames += 1;
+                            } else if bits <= 1 {
+                                clean_stops += 1;
+                            } else {
+                                mid_byte_breaks += 1;
+                            }
                         }
                         in_frame = false;
                         bits = 0;
+                        frame_clocks = 0;
                     }
                     continue;
                 }
@@ -487,15 +655,18 @@ fn detect_i2c(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
                     scl_rising_total += 1;
                     if in_frame {
                         scl_rising_in_frame += 1;
+                        frame_clocks += 1;
                         bits = (bits + 1) % 9;
                     }
                 }
             }
 
             // Require strict I2C framing discipline: virtually zero mid-byte SDA-while-SCL-high violations,
-            // >= 85% of SCL rising edges inside valid frames, and at least one clean byte-aligned Stop.
+            // >= 85% of SCL rising edges inside valid frames, at least one clean byte-aligned Stop
+            // that actually clocked >= 1 full byte (>= 9 SCL rises), and not dominated by empty S->P pulses.
             if clean_stops == 0
                 || scl_rising_in_frame < 9
+                || empty_frames > clean_stops
                 || mid_byte_breaks * 20 > clean_stops
                 || scl_rising_in_frame * 100 < scl_rising_total * 85
             {
@@ -586,7 +757,442 @@ fn detect_i2c(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
     found
 }
 
-fn detect_spi(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &mut [bool]) -> Vec<DetectedProtocol> {
+fn detect_i2s(
+    snap: &Snapshot,
+    stats: &[ChannelStats],
+    active: &[u8],
+    edge_map: &[Vec<u64>],
+    claimed: &mut [bool],
+) -> Vec<DetectedProtocol> {
+    let mut found = Vec::new();
+    let rem: Vec<u8> = active.iter().copied().filter(|&c| !claimed[c as usize]).collect();
+    if rem.len() < 3 {
+        return found;
+    }
+    let rate = snap.meta.samplerate as f64;
+    let mut best_matches: Vec<(i64, Vec<u8>, DetectedProtocol)> = Vec::new();
+
+    for &sck in &rem {
+        let sck_edges = &edge_map[sck as usize];
+        if sck_edges.len() < 32 {
+            continue;
+        }
+        let mut sck_periods: Vec<u64> = sck_edges.windows(3).map(|w| w[2] - w[0]).collect();
+        let sck_halfs: Vec<u64> = sck_edges.windows(2).map(|w| w[1] - w[0]).collect();
+        if sck_periods.len() < 16 || sck_halfs.len() < 31 {
+            continue;
+        }
+        sck_periods.sort_unstable();
+        let med_p = sck_periods[sck_periods.len() / 2].max(2);
+        let p_tol = (med_p / 5).max(2);
+        let regular_p = sck_periods.iter().filter(|&&p| p.abs_diff(med_p) <= p_tol).count();
+        if regular_p * 100 < sck_periods.len() * 85 {
+            continue;
+        }
+        // I2S SCK is continuous (not bursty SPI with long idle gaps) and roughly symmetric.
+        let gaps = sck_halfs.iter().filter(|&&w| w > med_p.saturating_mul(2)).count();
+        if gaps * 50 > sck_halfs.len() {
+            continue;
+        }
+        let sym_w = sck_halfs.iter().filter(|&&w| w * 4 >= med_p && w * 4 <= med_p * 3).count();
+        if sym_w * 100 < sck_halfs.len() * 80 {
+            continue;
+        }
+
+        let sck_first = sck_edges[0];
+        let sck_last = *sck_edges.last().unwrap();
+        let edge_tol = (med_p / 4).max(2);
+
+        for &ws in &rem {
+            if ws == sck {
+                continue;
+            }
+            let ws_edges = &edge_map[ws as usize];
+            if ws_edges.len() < 3 {
+                continue;
+            }
+            let mut ws_periods: Vec<u64> = ws_edges.windows(3).map(|w| w[2] - w[0]).collect();
+            let ws_halfs: Vec<u64> = ws_edges.windows(2).map(|w| w[1] - w[0]).collect();
+            if ws_periods.is_empty() || ws_halfs.len() < 2 {
+                continue;
+            }
+            ws_periods.sort_unstable();
+            let ws_med_p = ws_periods[ws_periods.len() / 2].max(2);
+            let ws_p_tol = (ws_med_p / 10).max(2);
+            let ws_reg = ws_periods.iter().filter(|&&p| p.abs_diff(ws_med_p) <= ws_p_tol).count();
+            if ws_reg * 100 < ws_periods.len() * 85 {
+                continue;
+            }
+            // WS must have ~50% duty cycle (equal Left and Right half-frames).
+            let ws_half_exp = ws_med_p / 2;
+            let ws_h_tol = (ws_half_exp / 8).max(2);
+            let ws_sym = ws_halfs.iter().filter(|&&h| h.abs_diff(ws_half_exp) <= ws_h_tol).count();
+            if ws_sym * 100 < ws_halfs.len() * 80 {
+                continue;
+            }
+
+            // WS full period must be a standard stereo I2S multiple of SCK period: 2 * {8, 12, 16, 24, 32}.
+            let ratio = ws_med_p as f64 / med_p as f64;
+            let Some(&mult) = [16u64, 24, 32, 48, 64]
+                .iter()
+                .find(|&&m| (ratio - m as f64).abs() <= (m as f64 * 0.04).max(0.5))
+            else {
+                continue;
+            };
+
+            // Verify WS edges within SCK's sampled span align to SCK edges and each WS half-period
+            // spans ~mult/2 SCK cycles (= mult SCK edges).
+            let ws_in_range: Vec<u64> = ws_edges
+                .iter()
+                .copied()
+                .filter(|&e| e >= sck_first.saturating_sub(edge_tol) && e <= sck_last + edge_tol)
+                .collect();
+            if ws_in_range.len() < 2 {
+                continue;
+            }
+            let mut ws_aligned = 0usize;
+            for &we in ws_in_range.iter().take(128) {
+                let idx = sck_edges.partition_point(|&ce| ce < we);
+                let lo = idx.saturating_sub(2);
+                let hi = (idx + 2).min(sck_edges.len());
+                let min_d = sck_edges[lo..hi].iter().map(|&ce| we.abs_diff(ce)).min().unwrap_or(u64::MAX);
+                if min_d <= edge_tol {
+                    ws_aligned += 1;
+                }
+            }
+            let ws_checked = ws_in_range.len().min(128);
+            if ws_aligned * 100 < ws_checked * 80 {
+                continue;
+            }
+            // Count actual SCK edges inside each WS half-period covered by sck_edges.
+            let mut slot_ok = 0usize;
+            let mut slot_total = 0usize;
+            for pair in ws_in_range.windows(2).take(64) {
+                if pair[0] >= sck_first && pair[1] <= sck_last {
+                    let i0 = sck_edges.partition_point(|&ce| ce < pair[0]);
+                    let i1 = sck_edges.partition_point(|&ce| ce < pair[1]);
+                    let count = i1.saturating_sub(i0) as u64;
+                    slot_total += 1;
+                    if count.abs_diff(mult) <= 4 {
+                        slot_ok += 1;
+                    }
+                }
+            }
+            if slot_total >= 1 && slot_ok * 100 < slot_total * 80 {
+                continue;
+            }
+
+            // Look for SD channel(s) aligned with SCK.
+            for &sd in &rem {
+                if sd == sck || sd == ws {
+                    continue;
+                }
+                if stats[sd as usize].activity_kind == "Clock" {
+                    continue;
+                }
+                let sd_edges = &edge_map[sd as usize];
+                let sd_in_range: Vec<u64> = sd_edges
+                    .iter()
+                    .copied()
+                    .filter(|&e| e >= sck_first.saturating_sub(edge_tol) && e <= sck_last + edge_tol)
+                    .collect();
+                if sd_in_range.len() < 4 || sd_in_range.len() > sck_edges.len() {
+                    continue;
+                }
+                let mut sd_aligned = 0usize;
+                let sd_checked = sd_in_range.len().min(256);
+                for &de in sd_in_range.iter().take(sd_checked) {
+                    let idx = sck_edges.partition_point(|&ce| ce < de);
+                    let lo = idx.saturating_sub(2);
+                    let hi = (idx + 2).min(sck_edges.len());
+                    let min_d = sck_edges[lo..hi].iter().map(|&ce| de.abs_diff(ce)).min().unwrap_or(u64::MAX);
+                    if min_d <= edge_tol {
+                        sd_aligned += 1;
+                    }
+                }
+                if sd_aligned * 100 < sd_checked * 75 {
+                    continue;
+                }
+
+                // Confirm with i2s::decode using bits=0 (auto slot width).
+                let cfg = I2sConfig {
+                    sck,
+                    ws,
+                    sd,
+                    bits: 0,
+                    variant: I2sVariant::Philips,
+                    signed: true,
+                    ws_high_right: true,
+                    format: Format::Hex,
+                };
+                let cancel = AtomicBool::new(false);
+                let mut left = 0usize;
+                let mut right = 0usize;
+                i2s::decode(&cfg, snap, &cancel, &mut |a| {
+                    if a.row == 0 {
+                        left += 1;
+                    } else if a.row == 1 {
+                        right += 1;
+                    }
+                    if left + right >= 64 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+                let words = left + right;
+                if words < 2 || left == 0 || right == 0 {
+                    continue;
+                }
+
+                let slot_bits = mult / 2;
+                let ws_hz = rate / ws_med_p as f64;
+                let chs = vec![sck, ws, sd];
+                let names = vec![
+                    SuggestedName { channel: sck, name: "SCK".into() },
+                    SuggestedName { channel: ws, name: "WS".into() },
+                    SuggestedName { channel: sd, name: "SD".into() },
+                ];
+                let score = (words as i64) * 30 + (sd_aligned as i64) * 5 + (ws_aligned as i64) * 10;
+                best_matches.push((
+                    score,
+                    chs.clone(),
+                    DetectedProtocol {
+                        kind: "i2s".into(),
+                        label: format!("I²S · {slot_bits}-bit · {}", fmt_freq_short(ws_hz)),
+                        detail: format!("{words} words · SCK D{sck}, WS D{ws}, SD D{sd}"),
+                        confidence: 95,
+                        channels: chs,
+                        suggested_names: names,
+                        config: DecoderConfig::I2s(cfg),
+                    },
+                ));
+            }
+        }
+    }
+
+    best_matches.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, chs, proto) in best_matches {
+        if chs.iter().any(|&c| claimed[c as usize]) {
+            continue;
+        }
+        for c in chs {
+            claimed[c as usize] = true;
+        }
+        found.push(proto);
+    }
+    found
+}
+
+/// Check whether `clk_edges` looks like a regular (continuous or bursty) digital clock
+/// with symmetric duty cycle (25%..75%). Returns `(med_period, p_tol, burst_windows)`.
+fn analyze_clock_signal(clk_edges: &[u64]) -> Option<(u64, u64, Vec<(u64, u64)>, Vec<&[u64]>)> {
+    if clk_edges.len() < 16 {
+        return None;
+    }
+    let mut widths: Vec<u64> = clk_edges.windows(2).map(|w| w[1] - w[0]).collect();
+    widths.sort_unstable();
+    let half = widths[widths.len() / 4].max(1);
+    let gap_thresh = half.saturating_mul(3).max(half + 2);
+
+    let mut bursts: Vec<&[u64]> = Vec::new();
+    let mut b_start = 0usize;
+    for i in 1..clk_edges.len() {
+        if clk_edges[i] - clk_edges[i - 1] > gap_thresh {
+            bursts.push(&clk_edges[b_start..i]);
+            b_start = i;
+        }
+    }
+    bursts.push(&clk_edges[b_start..]);
+
+    let mut periods: Vec<u64> = Vec::new();
+    let mut in_burst_widths: Vec<u64> = Vec::new();
+    for b in &bursts {
+        for w in b.windows(2) {
+            in_burst_widths.push(w[1] - w[0]);
+        }
+        for w in b.windows(3) {
+            periods.push(w[2] - w[0]);
+        }
+    }
+    if periods.len() < 7 || in_burst_widths.len() < 15 {
+        return None;
+    }
+    periods.sort_unstable();
+    let med_p = periods[periods.len() / 2].max(2);
+    let p_tol = (med_p / 5).max(2);
+    let regular_p = periods.iter().filter(|&&p| p.abs_diff(med_p) <= p_tol).count();
+    if regular_p * 100 < periods.len() * 85 {
+        return None;
+    }
+    let sym_w = in_burst_widths.iter().filter(|&&w| w * 4 >= med_p && w * 4 <= med_p * 3).count();
+    if sym_w * 100 < in_burst_widths.len() * 80 {
+        return None;
+    }
+    let burst_windows: Vec<(u64, u64)> = bursts
+        .iter()
+        .filter(|b| b.len() >= 2)
+        .map(|b| (*b.first().unwrap(), *b.last().unwrap()))
+        .collect();
+    if burst_windows.is_empty() {
+        return None;
+    }
+    Some((med_p, p_tol, burst_windows, bursts))
+}
+
+/// Returns true if another unclaimed channel is a twin/echo clock running at the same rate
+/// and burst windows as `clk` (e.g. JTAG TCK + RTCK).
+fn has_twin_clock_channel(
+    clk: u8,
+    clk_edges: &[u64],
+    med_p: u64,
+    p_tol: u64,
+    burst_windows: &[(u64, u64)],
+    candidates: &[u8],
+    edge_map: &[Vec<u64>],
+) -> bool {
+    let clk_last = *clk_edges.last().unwrap();
+    let has_gaps = burst_windows.len() > 1;
+    candidates.iter().any(|&och| {
+        if och == clk {
+            return false;
+        }
+        let oe = &edge_map[och as usize];
+        let o_in: Vec<u64> = oe.iter().copied().filter(|&e| e <= clk_last + med_p).collect();
+        if o_in.len() * 100 < clk_edges.len() * 80 || o_in.len() * 100 > clk_edges.len() * 125 {
+            return false;
+        }
+        if has_gaps {
+            let mut inside = 0usize;
+            let mut wi = 0usize;
+            for &e in &o_in {
+                while wi < burst_windows.len() && burst_windows[wi].1 + med_p < e {
+                    wi += 1;
+                }
+                if wi < burst_windows.len()
+                    && e + med_p >= burst_windows[wi].0
+                    && e <= burst_windows[wi].1 + med_p
+                {
+                    inside += 1;
+                }
+            }
+            inside * 100 >= o_in.len() * 80
+        } else {
+            let mut op: Vec<u64> = o_in.windows(3).map(|w| w[2] - w[0]).collect();
+            if op.len() < 7 {
+                return false;
+            }
+            op.sort_unstable();
+            let o_med = op[op.len() / 2];
+            o_med.abs_diff(med_p) <= p_tol
+        }
+    })
+}
+
+/// Returns true if `ch` is a synchronous data/control line phase-locked to an unclaimed
+/// clock channel on the same capture (such as JTAG TMS/TDI/TDO locked to TCK),
+/// so it must not be misclassified as asynchronous UART.
+fn is_clock_locked_sync_line(
+    snap: &Snapshot,
+    ch: u8,
+    unclaimed: &[u8],
+    edge_map: &[Vec<u64>],
+) -> bool {
+    let de = &edge_map[ch as usize];
+    if de.len() < 4 {
+        return false;
+    }
+    let mut ch_widths: Vec<u64> = de.windows(2).map(|w| w[1] - w[0]).filter(|&w| w >= 1).collect();
+    if ch_widths.is_empty() {
+        return false;
+    }
+    ch_widths.sort_unstable();
+    let ch_p10 = ch_widths[ch_widths.len() / 10].max(1);
+
+    for &clk in unclaimed {
+        if clk == ch {
+            continue;
+        }
+        let clk_edges = &edge_map[clk as usize];
+        let Some((med_p, _p_tol, burst_windows, _)) = analyze_clock_signal(clk_edges) else {
+            continue;
+        };
+        // Minimum pulse width on a synchronous line is on the order of the companion clock period.
+        if ch_p10 * 2 < med_p || ch_p10 > med_p.saturating_mul(6) {
+            continue;
+        }
+        let clk_last = *clk_edges.last().unwrap();
+        let in_range: Vec<u64> = de.iter().copied().filter(|&e| e <= clk_last + med_p).collect();
+        if in_range.len() < 4 || in_range.len() > clk_edges.len() * 3 / 4 + 4 {
+            continue;
+        }
+        if burst_windows.len() > 1 {
+            let mut d_in = 0usize;
+            let mut wi = 0usize;
+            for &e in &in_range {
+                while wi < burst_windows.len() && burst_windows[wi].1 + med_p < e {
+                    wi += 1;
+                }
+                if wi < burst_windows.len()
+                    && e + med_p >= burst_windows[wi].0
+                    && e <= burst_windows[wi].1 + med_p
+                {
+                    d_in += 1;
+                }
+            }
+            if d_in * 100 < in_range.len() * 85 {
+                continue;
+            }
+        }
+        let clk_m = channel_mask(clk);
+        let edge_tol = (med_p / 4).max(2);
+        let mut near_rising = 0usize;
+        let mut near_falling = 0usize;
+        let mut unaligned = 0usize;
+        let checked = in_range.len().min(200);
+        for &e in in_range.iter().take(checked) {
+            let idx = clk_edges.partition_point(|&ce| ce < e);
+            let lo = idx.saturating_sub(2);
+            let hi = (idx + 2).min(clk_edges.len());
+            let mut d_rise = u64::MAX;
+            let mut d_fall = u64::MAX;
+            for &ce in &clk_edges[lo..hi] {
+                let dist = e.abs_diff(ce);
+                if (snap.get(ce) & clk_m) != 0 {
+                    d_rise = d_rise.min(dist);
+                } else {
+                    d_fall = d_fall.min(dist);
+                }
+            }
+            if d_rise <= edge_tol && d_rise < d_fall {
+                near_rising += 1;
+            } else if d_fall <= edge_tol && d_fall < d_rise {
+                near_falling += 1;
+            } else {
+                unaligned += 1;
+            }
+        }
+        let total = near_rising + near_falling + unaligned;
+        if total < 4 {
+            continue;
+        }
+        let (dom, other) = if near_rising >= near_falling {
+            (near_rising, near_falling)
+        } else {
+            (near_falling, near_rising)
+        };
+        if dom * 100 >= total * 75 && dom >= other * 2 {
+            return true;
+        }
+    }
+    false
+}
+
+fn detect_spi(
+    snap: &Snapshot,
+    stats: &[ChannelStats],
+    active: &[u8],
+    edge_map: &[Vec<u64>],
+    claimed: &mut [bool],
+) -> Vec<DetectedProtocol> {
     let mut found = Vec::new();
     let rate = snap.meta.samplerate as f64;
 
@@ -603,181 +1209,355 @@ fn detect_spi(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
         if cs_edges.len() < 2 || cs_edges.len() > 2000 {
             continue;
         }
-        // Determine whether CS is active-low or active-high from idle level at sample 0.
-        let cs_idle_high = (snap.get(0) >> cs) & 1 == 1;
-        let cs_active_low = cs_idle_high;
-        let is_cs_active = |sample: u64| ((snap.get(sample) >> cs) & 1 == 1) != cs_active_low;
+        let cs_m = channel_mask(cs);
+        let cs_truncated = cs_edges.len() >= MAX_DETECT_EDGES;
 
-        // Build CS-active intervals.
-        let mut windows: Vec<(u64, u64)> = Vec::new();
-        let mut win_start: Option<u64> = None;
-        for &e in cs_edges {
-            if is_cs_active(e) {
-                win_start = Some(e);
-            } else if let Some(s0) = win_start.take() {
-                if e > s0 {
-                    windows.push((s0, e));
+        // Test both CS polarities (never derive CS polarity solely from snap.get(0),
+        // because captures can start mid-transaction with CS# already asserted low).
+        for cs_active_low in [true, false] {
+            let is_cs_active = |sample: u64| ((snap.get(sample) >> cs) & 1 == 1) != cs_active_low;
+
+            // Build CS-active intervals: (start, end, is_complete).
+            let mut windows: Vec<(u64, u64, bool)> = Vec::new();
+            let mut win_start: Option<(u64, bool)> = if is_cs_active(0) { Some((0, false)) } else { None };
+            for &e in cs_edges {
+                if is_cs_active(e) {
+                    win_start = Some((e, true));
+                } else if let Some((s0, started_inside)) = win_start.take() {
+                    if e > s0 {
+                        windows.push((s0, e, started_inside));
+                    }
                 }
             }
-        }
-        if windows.is_empty() {
-            continue;
-        }
-
-        // Check each other unclaimed channel as potential CLK.
-        for &clk in &unclaimed {
-            if clk == cs {
-                continue;
-            }
-            let clk_edges = &edge_map[clk as usize];
-            if clk_edges.len() < 16 {
-                continue;
-            }
-            // Count how many CLK edges lie inside CS-active windows vs outside.
-            let mut inside = 0usize;
-            let mut outside = 0usize;
-            let mut per_win = vec![0usize; windows.len()];
-            let mut wi = 0usize;
-            for &e in clk_edges {
-                while wi < windows.len() && windows[wi].1 < e {
-                    wi += 1;
+            if let Some((s0, _)) = win_start {
+                if !cs_truncated && snap.len > s0 + 1 {
+                    windows.push((s0, snap.len - 1, false));
                 }
-                if wi < windows.len() && e >= windows[wi].0 && e <= windows[wi].1 {
-                    inside += 1;
-                    per_win[wi] += 1;
+            }
+            if windows.is_empty() {
+                continue;
+            }
+            let last_win_end = windows.last().unwrap().1;
+
+            // Check each other unclaimed channel as potential CLK.
+            for &clk in &unclaimed {
+                if clk == cs {
+                    continue;
+                }
+                let clk_edges = &edge_map[clk as usize];
+                let Some((med_p, p_tol, clk_burst_windows, _)) = analyze_clock_signal(clk_edges) else {
+                    continue;
+                };
+                // Reject twin/echo clock pairs (e.g. JTAG TCK + RTCK).
+                if has_twin_clock_channel(clk, clk_edges, med_p, p_tol, &clk_burst_windows, &unclaimed, edge_map) {
+                    continue;
+                }
+                let clk_m = channel_mask(clk);
+                let clk_last = *clk_edges.last().unwrap();
+
+                // Estimate CLK half-period early so boundary tolerance handles quantization.
+                let half = (med_p / 2).max(1);
+                let hz = rate / med_p as f64;
+
+                // Count how many CLK edges lie inside CS-active windows vs outside.
+                let mut inside = 0usize;
+                let mut outside = 0usize;
+                let mut per_win = vec![0usize; windows.len()];
+                let mut wi = 0usize;
+                for &e in clk_edges {
+                    while wi < windows.len() && windows[wi].1 < e {
+                        wi += 1;
+                    }
+                    if wi < windows.len() && e >= windows[wi].0 && e <= windows[wi].1 {
+                        inside += 1;
+                        per_win[wi] += 1;
+                    } else if cs_truncated && e > last_win_end {
+                        if is_cs_active(e) {
+                            inside += 1;
+                        } else {
+                            outside += 1;
+                        }
+                    } else {
+                        outside += 1;
+                    }
+                }
+                if inside < 16 || outside * 20 > inside {
+                    continue; // CLK must toggle almost exclusively during CS active
+                }
+
+                // Require at least one complete CS-active window (where CS both asserts and deasserts)
+                // containing >= 16 CLK edges; this rejects reset lines (TRST/RST) that stay high
+                // forever in a single unclosed trailing window after a boot pulse.
+                let complete_active_wins: Vec<usize> = per_win
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, &n)| n >= 16 && windows[i].2)
+                    .map(|(_, &n)| n)
+                    .collect();
+                if complete_active_wins.is_empty() {
+                    continue;
+                }
+                let mult16 = complete_active_wins.iter().filter(|&&n| n % 16 == 0).count();
+                if mult16 * 2 < complete_active_wins.len() {
+                    continue;
+                }
+
+                // CPOL = clock idle level while CS is INACTIVE (majority vote across CS-inactive gaps,
+                // NOT snap.get(0) which can be mid-transaction or trigger-high).
+                let mut cpol_hi = 0usize;
+                let mut cpol_lo = 0usize;
+                let mut vote_cpol = |s: u64| {
+                    if s < snap.len && !is_cs_active(s) {
+                        if (snap.get(s) >> clk) & 1 == 1 {
+                            cpol_hi += 1;
+                        } else {
+                            cpol_lo += 1;
+                        }
+                    }
+                };
+                if windows[0].0 > 1 {
+                    vote_cpol(windows[0].0 / 2);
+                }
+                for pair in windows.windows(2) {
+                    if pair[1].0 > pair[0].1 + 1 {
+                        vote_cpol(pair[0].1 + (pair[1].0 - pair[0].1) / 2);
+                    }
+                }
+                if snap.len > last_win_end + 2 {
+                    vote_cpol(last_win_end + (snap.len - 1 - last_win_end) / 2);
+                }
+                let cpol = if cpol_hi + cpol_lo > 0 {
+                    u8::from(cpol_hi > cpol_lo)
                 } else {
-                    outside += 1;
+                    ((snap.get(0) >> clk) & 1) as u8
+                };
+
+                // Find MOSI / MISO channels: unclaimed non-Clock channels whose edges happen inside
+                // CS-active windows and near local CLK edges (using the summary tree so late-starting
+                // channels past MAX_DETECT_EDGES on CLK are still recovered).
+                let cs_edge_tol = half.saturating_mul(2).max(4);
+                let clk_near_tol = half.saturating_mul(6).max(16);
+                let mut data_chs: Vec<u8> = Vec::new();
+                for &dch in &unclaimed {
+                    if dch == cs || dch == clk {
+                        continue;
+                    }
+                    if stats[dch as usize].activity_kind == "Clock" {
+                        continue;
+                    }
+                    let de = &edge_map[dch as usize];
+                    if de.is_empty() {
+                        continue;
+                    }
+                    // Reject another clock-rate channel as SPI data (SPI data changes <= 1x per CLK cycle).
+                    let in_clk_span = de.iter().filter(|&&e| e <= clk_last + med_p).count();
+                    if in_clk_span > clk_edges.len() * 3 / 4 + 4 {
+                        continue;
+                    }
+                    let mut d_in = 0usize;
+                    let mut d_out = 0usize;
+                    let mut wj = 0usize;
+                    for &e in de {
+                        while wj < windows.len() && windows[wj].1 + cs_edge_tol < e {
+                            wj += 1;
+                        }
+                        let in_win = if wj < windows.len()
+                            && e + cs_edge_tol >= windows[wj].0
+                            && e <= windows[wj].1 + cs_edge_tol
+                        {
+                            true
+                        } else if cs_truncated && e > last_win_end {
+                            is_cs_active(e)
+                                || snap.prev_change(cs_m, e).is_some_and(|p| e - p <= cs_edge_tol)
+                                || snap.next_change(cs_m, e).is_some_and(|n| n - e <= cs_edge_tol)
+                        } else {
+                            false
+                        };
+                        if in_win {
+                            d_in += 1;
+                        } else {
+                            d_out += 1;
+                        }
+                    }
+                    if d_in < 2 || d_out * 10 > d_in {
+                        continue;
+                    }
+                    // Verify data transitions occur near actual CLK edges via summary tree
+                    // (works even when dch starts after CLK's 4000th edge).
+                    let mut near_clk = 0usize;
+                    let probe_limit = de.len().min(64);
+                    for &e in de.iter().take(probe_limit) {
+                        let prev_ok = snap.prev_change(clk_m, e).is_some_and(|ce| e - ce <= clk_near_tol);
+                        let next_ok = snap.next_change(clk_m, e).is_some_and(|ce| ce - e <= clk_near_tol);
+                        if prev_ok || next_ok {
+                            near_clk += 1;
+                        }
+                    }
+                    if near_clk >= 2 && near_clk * 2 >= probe_limit.min(d_in) {
+                        data_chs.push(dch);
+                    }
                 }
-            }
-            if inside < 16 || outside * 20 > inside {
-                continue; // CLK must toggle almost exclusively during CS active
-            }
-            // In SPI, each CS window typically has a multiple of 16 edges (8 clock pulses per byte).
-            let active_wins: Vec<usize> = per_win.into_iter().filter(|&n| n >= 16).collect();
-            if active_wins.is_empty() {
-                continue;
-            }
-            let mult16 = active_wins.iter().filter(|&&n| n % 16 == 0).count();
-            if mult16 * 2 < active_wins.len() {
-                continue;
-            }
-
-            // Estimate CLK frequency from median short half-period.
-            let mut clk_w: Vec<u64> = clk_edges.windows(2).map(|w| w[1] - w[0]).collect();
-            clk_w.sort_unstable();
-            let half = clk_w[clk_w.len() / 4].max(1);
-            let hz = rate / (2.0 * half as f64);
-
-            // CPOL = clock level when CS is inactive.
-            let cpol = ((snap.get(0) >> clk) & 1) as u8;
-
-            // Find MOSI / MISO channels: unclaimed channels whose edges happen inside CS windows.
-            let mut data_chs: Vec<u8> = Vec::new();
-            for &dch in &unclaimed {
-                if dch == cs || dch == clk {
+                // Standard SPI has 1 or 2 data lines (MOSI / MISO); 3+ synchronous lines inside
+                // a long active-high reset window indicates a TAP/parallel bus such as JTAG (TDI+TMS+TDO).
+                if data_chs.is_empty() || data_chs.len() >= 3 {
                     continue;
                 }
-                let de = &edge_map[dch as usize];
-                if de.is_empty() {
+
+                // Order data channels so MOSI (drives command bytes earliest in CS-active windows)
+                // precedes MISO (often responds in later bytes).
+                if data_chs.len() >= 2 {
+                    let probe_wins: Vec<(u64, u64)> = windows
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, w)| w.2 && per_win[i] >= 16)
+                        .map(|(_, w)| (w.0, w.1))
+                        .take(32)
+                        .collect();
+                    let wins_to_check: Vec<(u64, u64)> = if !probe_wins.is_empty() {
+                        probe_wins
+                    } else {
+                        windows.iter().map(|w| (w.0, w.1)).take(32).collect()
+                    };
+                    // Compute pairwise "earlier inside CS windows" wins for each data channel.
+                    let first_in_win: Vec<Vec<Option<u64>>> = data_chs
+                        .iter()
+                        .map(|&dch| {
+                            let dm = channel_mask(dch);
+                            wins_to_check
+                                .iter()
+                                .map(|&(s0, s1)| {
+                                    let start_q = s0.saturating_sub(1);
+                                    snap.next_change(dm, start_q).filter(|&e| e <= s1)
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let mut rank_scores = vec![0i64; data_chs.len()];
+                    for a in 0..data_chs.len() {
+                        for b in (a + 1)..data_chs.len() {
+                            let mut a_earlier = 0i64;
+                            let mut b_earlier = 0i64;
+                            for wi_idx in 0..wins_to_check.len() {
+                                match (first_in_win[a][wi_idx], first_in_win[b][wi_idx]) {
+                                    (Some(ea), Some(eb)) if ea < eb => a_earlier += 1,
+                                    (Some(ea), Some(eb)) if eb < ea => b_earlier += 1,
+                                    (Some(_), None) => a_earlier += 1,
+                                    (None, Some(_)) => b_earlier += 1,
+                                    _ => {}
+                                }
+                            }
+                            if a_earlier > b_earlier {
+                                rank_scores[a] += 1;
+                            } else if b_earlier > a_earlier {
+                                rank_scores[b] += 1;
+                            }
+                        }
+                    }
+                    let mut indexed: Vec<(usize, u8)> = data_chs.iter().copied().enumerate().collect();
+                    indexed.sort_by(|&(ia, ca), &(ib, cb)| {
+                        rank_scores[ib]
+                            .cmp(&rank_scores[ia])
+                            .then_with(|| edge_map[ca as usize].first().cmp(&edge_map[cb as usize].first()))
+                            .then_with(|| ca.cmp(&cb))
+                    });
+                    data_chs = indexed.into_iter().map(|(_, c)| c).collect();
+                }
+
+                // Estimate CPHA across all detected data channels: check whether data changes
+                // closer to trailing or leading clock edges (handling med_p <= 4 quantization).
+                let mut near_leading = 0usize;
+                let mut near_trailing = 0usize;
+                let cpha_tol = (half / 2 + 1).max(2);
+                for &dch in &data_chs {
+                    for &de in edge_map[dch as usize].iter().take(128) {
+                        let prev_c = snap.prev_change(clk_m, de).map(|ce| (de - ce, ce));
+                        let next_c = snap.next_change(clk_m, de).map(|ce| (ce - de, ce));
+                        let nearest = match (prev_c, next_c) {
+                            (Some((dp, cp)), Some((dn, cn))) => {
+                                if dp <= dn { Some((dp, cp)) } else { Some((dn, cn)) }
+                            }
+                            (Some(p), None) => Some(p),
+                            (None, Some(n)) => Some(n),
+                            (None, None) => None,
+                        };
+                        if let Some((dist, ce)) = nearest {
+                            if dist <= cpha_tol {
+                                let rising = (snap.get(ce) & clk_m) != 0;
+                                let is_leading = rising == (cpol == 0);
+                                if is_leading {
+                                    near_leading += 1;
+                                } else {
+                                    near_trailing += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                let cpha = if near_leading > near_trailing * 2 { 1u8 } else { 0u8 };
+
+                let mosi = data_chs.first().copied();
+                let miso = data_chs.get(1).copied();
+                let cfg = SpiConfig {
+                    clk,
+                    mosi,
+                    miso,
+                    cs: Some(cs),
+                    cs_active_low,
+                    cpol,
+                    cpha,
+                    word_bits: 8,
+                    msb_first: true,
+                    format: Format::Hex,
+                };
+
+                let cancel = AtomicBool::new(false);
+                let mut words = 0usize;
+                spi::decode(&cfg, snap, &cancel, &mut |a| {
+                    if a.row == 0 {
+                        words += 1;
+                        if words >= 400 {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+                });
+                if words == 0 {
                     continue;
                 }
-                let mut d_in = 0usize;
-                let mut d_out = 0usize;
-                let mut wj = 0usize;
-                for &e in de {
-                    while wj < windows.len() && windows[wj].1 < e {
-                        wj += 1;
-                    }
-                    if wj < windows.len() && e + half >= windows[wj].0 && e <= windows[wj].1 + half {
-                        d_in += 1;
-                    } else {
-                        d_out += 1;
-                    }
+
+                let mut chs = vec![clk];
+                let mut names = vec![SuggestedName { channel: clk, name: "SCK".into() }];
+                if let Some(m) = mosi {
+                    chs.push(m);
+                    names.push(SuggestedName { channel: m, name: "MOSI".into() });
                 }
-                if d_in >= 2 && d_out * 10 <= d_in {
-                    data_chs.push(dch);
+                if let Some(m) = miso {
+                    chs.push(m);
+                    names.push(SuggestedName { channel: m, name: "MISO".into() });
                 }
-            }
-            if data_chs.is_empty() {
-                continue;
-            }
+                chs.push(cs);
+                names.push(SuggestedName { channel: cs, name: "CS".into() });
 
-            // Estimate CPHA: check whether data changes closer to trailing or leading clock edges.
-            let first_data = data_chs[0];
-            let mut near_leading = 0usize;
-            let mut near_trailing = 0usize;
-            let clk_m = channel_mask(clk);
-            for &de in edge_map[first_data as usize].iter().take(128) {
-                if let Some(ce) = snap.prev_change(clk_m, de).filter(|&ce| de - ce <= half / 2 + 1) {
-                    let rising = (snap.get(ce) & clk_m) != 0;
-                    let is_leading = rising == (cpol == 0);
-                    if is_leading {
-                        near_leading += 1;
-                    } else {
-                        near_trailing += 1;
-                    }
-                }
+                let mode = cpol * 2 + cpha;
+                let score = (words as i64) * 20
+                    + (data_chs.len().min(2) as i64) * 50
+                    + (mult16 as i64) * 30
+                    + if outside == 0 { 40 } else { 0 }
+                    + if cs_active_low { 5 } else { 0 };
+                let conf = (88 + (data_chs.len().min(2) as u8 * 4) + if outside == 0 { 4 } else { 0 }).min(99);
+                best_matches.push((
+                    score,
+                    chs.clone(),
+                    DetectedProtocol {
+                        kind: "spi".into(),
+                        label: format!("SPI Mode {mode} · {}", fmt_freq_short(hz)),
+                        detail: format!("{words} bytes · CLK D{clk}, CS D{cs}"),
+                        confidence: conf,
+                        channels: chs,
+                        suggested_names: names,
+                        config: DecoderConfig::Spi(cfg),
+                    },
+                ));
             }
-            let cpha = if near_leading > near_trailing * 2 { 1u8 } else { 0u8 };
-
-            let mosi = data_chs.first().copied();
-            let miso = data_chs.get(1).copied();
-            let cfg = SpiConfig {
-                clk,
-                mosi,
-                miso,
-                cs: Some(cs),
-                cs_active_low,
-                cpol,
-                cpha,
-                word_bits: 8,
-                msb_first: true,
-                format: Format::Hex,
-            };
-
-            let cancel = AtomicBool::new(false);
-            let mut words = 0usize;
-            spi::decode(&cfg, snap, &cancel, &mut |a| {
-                if a.row == 0 {
-                    words += 1;
-                    if words >= 400 {
-                        cancel.store(true, Ordering::Relaxed);
-                    }
-                }
-            });
-            if words == 0 {
-                continue;
-            }
-
-            let mut chs = vec![clk];
-            let mut names = vec![SuggestedName { channel: clk, name: "SCK".into() }];
-            if let Some(m) = mosi {
-                chs.push(m);
-                names.push(SuggestedName { channel: m, name: "MOSI".into() });
-            }
-            if let Some(m) = miso {
-                chs.push(m);
-                names.push(SuggestedName { channel: m, name: "MISO".into() });
-            }
-            chs.push(cs);
-            names.push(SuggestedName { channel: cs, name: "CS".into() });
-
-            let mode = cpol * 2 + cpha;
-            let score = (words as i64) * 20 + (data_chs.len() as i64) * 50 + (mult16 as i64) * 30;
-            let conf = (88 + (data_chs.len().min(2) as u8 * 4) + if outside == 0 { 4 } else { 0 }).min(99);
-            best_matches.push((
-                score,
-                chs.clone(),
-                DetectedProtocol {
-                    kind: "spi".into(),
-                    label: format!("SPI Mode {mode} · {}", fmt_freq_short(hz)),
-                    detail: format!("{words} bytes · CLK D{clk}, CS D{cs}"),
-                    confidence: conf,
-                    channels: chs,
-                    suggested_names: names,
-                    config: DecoderConfig::Spi(cfg),
-                },
-            ));
         }
     }
 
@@ -794,12 +1574,13 @@ fn detect_spi(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
 
     // Second pass: detect CS-less SPI (periodic clock bursts or continuous clock paired with
     // edge-synchronized data channel(s)) on any remaining unclaimed channels.
-    found.extend(detect_spi_without_cs(snap, active, edge_map, claimed));
+    found.extend(detect_spi_without_cs(snap, stats, active, edge_map, claimed));
     found
 }
 
 fn detect_spi_without_cs(
     snap: &Snapshot,
+    stats: &[ChannelStats],
     active: &[u8],
     edge_map: &[Vec<u64>],
     claimed: &mut [bool],
@@ -814,65 +1595,20 @@ fn detect_spi_without_cs(
 
     for &clk in &rem {
         let clk_edges = &edge_map[clk as usize];
-        if clk_edges.len() < 16 {
+        let Some((med_p, p_tol, burst_windows, bursts)) = analyze_clock_signal(clk_edges) else {
             continue;
-        }
-        let mut widths: Vec<u64> = clk_edges.windows(2).map(|w| w[1] - w[0]).collect();
-        widths.sort_unstable();
-        let half = widths[widths.len() / 4].max(1);
-        let gap_thresh = half.saturating_mul(3).max(half + 2);
-
-        // Segment clock edges into contiguous bursts separated by idle gaps.
-        let mut bursts: Vec<&[u64]> = Vec::new();
-        let mut b_start = 0usize;
-        for i in 1..clk_edges.len() {
-            if clk_edges[i] - clk_edges[i - 1] > gap_thresh {
-                bursts.push(&clk_edges[b_start..i]);
-                b_start = i;
-            }
-        }
-        bursts.push(&clk_edges[b_start..]);
-
-        // Measure full-period regularity and duty-cycle sanity within bursts.
-        let mut periods: Vec<u64> = Vec::new();
-        let mut in_burst_widths: Vec<u64> = Vec::new();
-        for b in &bursts {
-            for w in b.windows(2) {
-                in_burst_widths.push(w[1] - w[0]);
-            }
-            for w in b.windows(3) {
-                periods.push(w[2] - w[0]);
-            }
-        }
-        if periods.len() < 7 || in_burst_widths.len() < 15 {
-            continue;
-        }
-        periods.sort_unstable();
-        let med_p = periods[periods.len() / 2].max(2);
-        let p_tol = (med_p / 5).max(2);
-        let regular_p = periods.iter().filter(|&&p| p.abs_diff(med_p) <= p_tol).count();
-        if regular_p * 100 < periods.len() * 85 {
-            continue;
-        }
-        // Clock duty cycle should be roughly symmetric (25%..75%), rejecting narrow-pulse signals.
-        let sym_w = in_burst_widths.iter().filter(|&&w| w * 4 >= med_p && w * 4 <= med_p * 3).count();
-        if sym_w * 100 < in_burst_widths.len() * 80 {
-            continue;
-        }
+        };
 
         let hz = rate / med_p as f64;
-        let clk_m = 1u64 << clk;
-        let burst_windows: Vec<(u64, u64)> = bursts
-            .iter()
-            .filter(|b| b.len() >= 2)
-            .map(|b| (*b.first().unwrap(), *b.last().unwrap()))
-            .collect();
-        if burst_windows.is_empty() {
+        let clk_m = channel_mask(clk);
+        let has_gaps = burst_windows.len() > 1;
+        let aligned_bursts = bursts.iter().filter(|b| b.len() >= 16 && b.len() % 16 == 0).count();
+        let byte_aligned = has_gaps && aligned_bursts * 100 >= burst_windows.len() * 80;
+        // Bursty CS-less SPI shifts whole bytes per burst; reject non-byte-aligned burst patterns
+        // (such as JTAG IR/DR scans which shift arbitrary TAP bit lengths).
+        if has_gaps && !byte_aligned {
             continue;
         }
-        let has_gaps = burst_windows.len() > 1;
-        let byte_aligned = has_gaps
-            && bursts.iter().filter(|b| b.len() >= 16 && b.len() % 16 == 0).count() * 2 >= burst_windows.len();
 
         // Determine CPOL from idle level between bursts (or sample 0 if continuous).
         let cpol = if has_gaps {
@@ -893,10 +1629,21 @@ fn detect_spi_without_cs(
         let clk_last = *clk_edges.last().unwrap();
         let edge_tol = if med_p >= 6 { (med_p / 5).max(1) } else { 1 };
 
-        // Find unclaimed channels whose transitions are phase-locked to one polarity of CLK.
+        // Reject twin/echo clock pairs (e.g. JTAG TCK + RTCK running at the same clock rate
+        // across the same burst windows — SPI data lines toggle at <= 50% of SCK's edge count).
+        if has_twin_clock_channel(clk, clk_edges, med_p, p_tol, &burst_windows, &rem, edge_map) {
+            continue;
+        }
+
+        // Find unclaimed non-Clock channels whose transitions are phase-locked to one polarity of CLK.
+        // Also count total burst-synchronized lines to reject 3+-line synchronous TAP/parallel buses (JTAG).
         let mut data_chs: Vec<(u8, bool)> = Vec::new();
+        let mut burst_sync_lines = 0usize;
         for &dch in &rem {
             if dch == clk {
+                continue;
+            }
+            if stats[dch as usize].activity_kind == "Clock" {
                 continue;
             }
             let de = &edge_map[dch as usize];
@@ -922,6 +1669,7 @@ fn detect_spi_without_cs(
                 if d_in * 100 < in_range.len() * 85 {
                     continue;
                 }
+                burst_sync_lines += 1;
             }
 
             let mut near_rising = 0usize;
@@ -963,7 +1711,9 @@ fn detect_spi_without_cs(
             }
         }
 
-        if data_chs.is_empty() {
+        // SPI has at most 2 data lines (MOSI + MISO); 3+ synchronous lines on a burst clock
+        // without CS indicates a TAP/parallel bus such as JTAG (TDI + TMS + TDO).
+        if data_chs.is_empty() || data_chs.len() >= 3 || burst_sync_lines >= 3 {
             continue;
         }
 
@@ -1059,6 +1809,7 @@ fn detect_ws2812(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed:
         let cfg = Ws2812Config { channel: ch, order: Ws2812Order::Grb, threshold_ns: 550.0 };
         let cancel = AtomicBool::new(false);
         let mut pixels = 0usize;
+        let mut resets = 0usize;
         let mut first_hex = String::new();
         ws2812::decode(&cfg, snap, &cancel, &mut |a| {
             if a.row == 0 {
@@ -1069,26 +1820,50 @@ fn detect_ws2812(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed:
                 if pixels >= 64 {
                     cancel.store(true, Ordering::Relaxed);
                 }
+            } else if a.row == 1 && a.text == "Reset" {
+                resets += 1;
             }
         });
         if pixels == 0 {
             continue;
         }
-        // Verify rising-to-rising period inside bursts is tightly clustered around 1.25 us (0.8-2.0 us).
+        // Verify rising-to-rising period inside bursts is tightly clustered around 1.25 us (0.8-2.0 us),
+        // and reject continuous ~50% duty-cycle square waves (e.g. 1 MHz JTAG RTCK): real WS2812 bits
+        // have asymmetric T0H (~28% duty) and T1H (~64% duty) pulses, never a uniform 50% clock.
         let rate = snap.meta.samplerate as f64;
         let mut good_periods = 0usize;
         let mut checked = 0usize;
+        let mut short_highs = 0usize;
+        let mut long_highs = 0usize;
+        let mut mid_duty = 0usize;
         let edges = &edge_map[ch as usize];
         for i in (0..edges.len().saturating_sub(2)).step_by(2) {
-            let p_us = (edges[i + 2] - edges[i]) as f64 / rate * 1e6;
+            let p_samples = edges[i + 2] - edges[i];
+            let p_us = p_samples as f64 / rate * 1e6;
             if p_us < 20.0 {
                 checked += 1;
                 if (0.8..=2.0).contains(&p_us) {
                     good_periods += 1;
+                    let high_samples = edges[i + 1] - edges[i];
+                    let high_ns = high_samples as f64 / rate * 1e9;
+                    let duty = high_samples as f64 / p_samples as f64;
+                    if (0.44..=0.54).contains(&duty) {
+                        mid_duty += 1;
+                    } else if high_ns < cfg.threshold_ns && duty < 0.44 {
+                        short_highs += 1;
+                    } else if high_ns >= cfg.threshold_ns && duty > 0.54 {
+                        long_highs += 1;
+                    }
                 }
             }
         }
-        if checked >= 20 && good_periods * 10 >= checked * 8 {
+        let bimodal = short_highs >= 4 && long_highs >= 4;
+        let clean_asym_with_reset = resets >= 1 && (short_highs + long_highs) * 10 >= good_periods * 8;
+        if checked >= 20
+            && good_periods * 10 >= checked * 8
+            && mid_duty * 10 <= good_periods * 5
+            && (bimodal || clean_asym_with_reset)
+        {
             claimed[ch as usize] = true;
             found.push(DetectedProtocol {
                 kind: "ws2812".into(),
@@ -1132,7 +1907,10 @@ fn detect_onewire(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed
                 cancel.store(true, Ordering::Relaxed);
             }
         });
-        if resets >= 1 && presences >= 1 {
+        if resets >= 1
+            && presences >= 1
+            && (bytes >= 1 || (resets <= 2 && edge_map[ch as usize].len() <= 8))
+        {
             claimed[ch as usize] = true;
             found.push(DetectedProtocol {
                 kind: "onewire".into(),
@@ -1258,17 +2036,23 @@ pub fn auto_detect(snap: &Snapshot) -> AutoDetectResult {
 
     // Multi-channel buses first (highest specificity), then single-wire protocols, then PWM/Clock.
     protocols.extend(detect_i2c(snap, &active, &edge_map, &mut claimed));
-    protocols.extend(detect_spi(snap, &active, &edge_map, &mut claimed));
+    protocols.extend(detect_i2s(snap, &channels, &active, &edge_map, &mut claimed));
+    protocols.extend(detect_spi(snap, &channels, &active, &edge_map, &mut claimed));
     protocols.extend(detect_ws2812(snap, &active, &edge_map, &mut claimed));
     protocols.extend(detect_onewire(snap, &active, &edge_map, &mut claimed));
     protocols.extend(detect_can(snap, &active, &edge_map, &mut claimed));
 
-    // UART on remaining active channels that aren't pure clocks/PWM.
-    for &ch in &active {
+    // UART on remaining active channels that aren't pure clocks/PWM or synchronous lines
+    // phase-locked to an unclaimed companion clock (e.g. JTAG TMS/TDI/TDO locked to TCK).
+    let unclaimed_for_uart: Vec<u8> = active.iter().copied().filter(|&c| !claimed[c as usize]).collect();
+    for &ch in &unclaimed_for_uart {
         if claimed[ch as usize] {
             continue;
         }
         if matches!(channels[ch as usize].activity_kind.as_str(), "Clock" | "PWM") {
+            continue;
+        }
+        if is_clock_locked_sync_line(snap, ch, &unclaimed_for_uart, &edge_map) {
             continue;
         }
         if let Some((cfg, conf, detail)) = detect_uart_with_edges(snap, ch, &edge_map[ch as usize], None) {
@@ -1869,5 +2653,385 @@ mod tests {
         let anoms = find_anomalies(&cap.snapshot(), &[], &[], 0, 50);
         assert!(anoms.iter().any(|a| a.kind == "jitter" && a.channel == Some(0)), "{anoms:?}");
         assert!(anoms.iter().any(|a| a.kind == "glitch" && a.channel == Some(1)), "{anoms:?}");
+    }
+
+    #[test]
+    fn auto_detect_identifies_i2s_not_csless_spi() {
+        // Philips I2S: SCK on D0, WS (SCK/32 => 16-bit stereo) on D1, SD on D2.
+        let mut b = Builder::new(0);
+        let half = 6usize;
+        let words: &[(u16, u16)] = &[
+            (0x1234, 0xABCD),
+            (0x5678, 0xEF01),
+            (0x2468, 0x1357),
+            (0x7FFF, 0x8001),
+        ];
+        let mut clk_bit = |ws: bool, sd: bool| {
+            b.set(0, false);
+            b.set(1, ws);
+            b.set(2, sd);
+            b.hold(half);
+            b.set(0, true);
+            b.hold(half);
+        };
+        clk_bit(true, false);
+        for &(l, r) in words {
+            clk_bit(false, false); // WS 1->0 (prev LSB)
+            for i in (1..16).rev() {
+                clk_bit(false, (l >> i) & 1 == 1);
+            }
+            clk_bit(true, (l & 1) == 1); // WS 0->1 (Left LSB)
+            for i in (1..16).rev() {
+                clk_bit(true, (r >> i) & 1 == 1);
+            }
+            clk_bit(false, (r & 1) == 1); // WS 1->0 (Right LSB)
+        }
+        clk_bit(false, false);
+        let snap = b.snap(16_000_000);
+        let res = auto_detect(&snap);
+
+        assert!(res.protocols.iter().all(|p| p.kind != "spi"), "I2S must not be misdetected as SPI: {:?}", res.protocols);
+        let i2s = res
+            .protocols
+            .iter()
+            .find(|p| p.kind == "i2s")
+            .unwrap_or_else(|| panic!("expected I2S, got {:?}", res.protocols));
+        assert_eq!(i2s.channels, vec![0, 1, 2]);
+        if let DecoderConfig::I2s(cfg) = &i2s.config {
+            assert_eq!((cfg.sck, cfg.ws, cfg.sd, cfg.bits), (0, 1, 2, 0));
+        } else {
+            panic!("expected I2sConfig");
+        }
+    }
+
+    #[test]
+    fn auto_detect_i2c_rejects_empty_start_stop_pulses() {
+        // Reproduce mx25l1605d_erase false I2C: D0 (CS#) pulses low/high many times while D1 (MISO)
+        // stays high (producing empty S->P pairs with 0 SCL clocks), plus a few slow D1 edges.
+        let mut b = Builder::new(0b11); // D0=1, D1=1
+        for i in 0..40 {
+            b.hold(40);
+            b.set(0, false); // looks like Start while D1=1
+            if i == 10 {
+                // One bogus slow 9-edge sequence on D1 while D0=0
+                for _ in 0..9 {
+                    b.set(1, false);
+                    b.hold(20);
+                    b.set(1, true);
+                    b.hold(20);
+                }
+            } else {
+                b.hold(30);
+            }
+            b.set(0, true); // looks like Stop while D1=1 (empty S->P!)
+            b.hold(40);
+        }
+        let snap = b.snap(1_000_000);
+        let res = auto_detect(&snap);
+        assert!(
+            res.protocols.iter().all(|p| p.kind != "i2c"),
+            "empty S->P pulses must not trigger I2C: {:?}",
+            res.protocols
+        );
+    }
+
+    #[test]
+    fn auto_detect_spi_cs_starting_low_cpol_and_late_miso() {
+        // Reproduce mx25l1605d_{probe,read,write}:
+        // D0 = CS# (active low, starts LOW at sample 0), D1 = MISO (starts toggling late after >4000 SCLK edges),
+        // D2 = SCLK (Mode 0, CPOL=0 when CS# inactive, but starts HIGH at sample 0), D3 = MOSI.
+        let mut b = Builder::new(0b0100); // CS#=0 (active!), MISO=0, SCLK=1 (trigger glitch!), MOSI=0
+        b.hold(2);
+        b.set(2, false); // SCLK drops to idle 0
+        b.hold(20);
+        b.set(0, true); // CS# goes inactive high
+        b.hold(60);
+
+        // 300 transactions x 2 bytes = 4800 clock cycles (9600 SCLK edges > MAX_DETECT_EDGES=4000).
+        // MOSI drives command byte 0x9F in byte 0 on every transaction; MISO only starts responding after tx 260!
+        for tx in 0..300usize {
+            b.set(0, false); // CS# assert
+            b.hold(6);
+            let mosi_bytes = [0x9Fu8, 0x00u8];
+            let miso_bytes = if tx >= 260 { [0x00u8, 0xC2u8] } else { [0x00u8, 0x00u8] };
+            for byte_idx in 0..2 {
+                for bit in (0..8).rev() {
+                    b.set(3, (mosi_bytes[byte_idx] >> bit) & 1 == 1);
+                    b.set(1, (miso_bytes[byte_idx] >> bit) & 1 == 1);
+                    b.hold(2);
+                    b.set(2, true);
+                    b.hold(2);
+                    b.set(2, false);
+                }
+            }
+            b.hold(6);
+            b.set(0, true); // CS# deassert
+            b.hold(40);
+        }
+        let snap = b.snap(25_000_000);
+        let res = auto_detect(&snap);
+
+        assert!(res.protocols.iter().all(|p| p.kind != "uart"), "CS# must not become UART: {:?}", res.protocols);
+        let spi = res
+            .protocols
+            .iter()
+            .find(|p| p.kind == "spi")
+            .unwrap_or_else(|| panic!("expected SPI, got {:?}", res.protocols));
+        if let DecoderConfig::Spi(cfg) = &spi.config {
+            assert_eq!(cfg.cs, Some(0));
+            assert!(cfg.cs_active_low, "expected cs_active_low=true");
+            assert_eq!(cfg.clk, 2);
+            assert_eq!(cfg.mosi, Some(3), "MOSI should precede MISO: {cfg:?}");
+            assert_eq!(cfg.miso, Some(1), "late-starting MISO must be recovered: {cfg:?}");
+            assert_eq!((cfg.cpol, cfg.cpha), (0, 0), "expected Mode 0: {cfg:?}");
+        } else {
+            panic!("expected SpiConfig");
+        }
+    }
+
+    fn build_uart_capture(
+        rate: u64,
+        baud: f64,
+        data_bits: u8,
+        parity: Parity,
+        payload: &[u8],
+        leading_prefix_samples: &[u8],
+    ) -> Snapshot {
+        let spb = (rate as f64 / baud).round() as usize;
+        let mut samples = Vec::new();
+        samples.extend_from_slice(leading_prefix_samples);
+        // Idle high before start
+        if leading_prefix_samples.is_empty() {
+            samples.resize(spb * 4, 1);
+        }
+        for &byte in payload {
+            // Start bit (0)
+            samples.extend(std::iter::repeat_n(0u8, spb));
+            let mut ones = 0u32;
+            for i in 0..data_bits {
+                let bit = (byte >> i) & 1;
+                ones += bit as u32;
+                samples.extend(std::iter::repeat_n(bit, spb));
+            }
+            match parity {
+                Parity::None => {}
+                Parity::Even => {
+                    let p = (ones % 2) as u8;
+                    samples.extend(std::iter::repeat_n(p, spb));
+                }
+                Parity::Odd => {
+                    let p = ((ones + 1) % 2) as u8;
+                    samples.extend(std::iter::repeat_n(p, spb));
+                }
+                _ => {}
+            }
+            // Stop bit (1) + 1 bit idle
+            samples.extend(std::iter::repeat_n(1u8, spb * 2));
+        }
+        let cap = Capture::new(rate, 1);
+        cap.append(&samples);
+        cap.snapshot()
+    }
+
+    #[test]
+    fn auto_detect_uart_9600_not_hijacked_by_onewire_and_real_onewire_still_detected() {
+        // 9600 baud UART has 104 us/bit: 0x00 / 0xF0 bytes create 400+ us low pulses + 200 us low pulses
+        // that look like 1-Wire Reset + Presence with 0 bytes.
+        let msg = b"Hello World! 0123456789 \r\nHello World! 0123456789 \r\nHello World!\r\n";
+        let snap = build_uart_capture(1_000_000, 9600.0, 8, Parity::None, msg, &[]);
+        let res = auto_detect(&snap);
+        assert!(res.protocols.iter().all(|p| p.kind != "onewire"), "9600 UART hijacked by 1-Wire: {:?}", res.protocols);
+        let uart = res.protocols.iter().find(|p| p.kind == "uart").expect("expected 9600 UART");
+        if let DecoderConfig::Uart(cfg) = &uart.config {
+            assert_eq!(cfg.baud, 9600.0);
+            assert!(!cfg.invert);
+            assert_eq!(cfg.format, Format::Ascii);
+        } else {
+            panic!("expected UartConfig");
+        }
+
+        // Genuine 1-Wire capture with Reset + Presence + 2 bytes must still detect as 1-Wire.
+        let mut b = Builder::new(1);
+        b.hold(100);
+        b.set(0, false);
+        b.hold(480);
+        b.set(0, true);
+        b.hold(30);
+        b.set(0, false);
+        b.hold(100);
+        b.set(0, true);
+        b.hold(100);
+        for byte in [0xCCu8, 0x44u8] {
+            for i in 0..8 {
+                let bit = (byte >> i) & 1 == 1;
+                b.set(0, false);
+                if bit {
+                    b.hold(6);
+                    b.set(0, true);
+                    b.hold(60);
+                } else {
+                    b.hold(60);
+                    b.set(0, true);
+                    b.hold(10);
+                }
+            }
+        }
+        let ow_snap = b.snap(1_000_000);
+        let ow_res = auto_detect(&ow_snap);
+        assert!(ow_res.protocols.iter().any(|p| p.kind == "onewire"), "expected 1-Wire: {:?}", ow_res.protocols);
+    }
+
+    #[test]
+    fn auto_detect_uart_parity_modes_7e1_7o1_8e1_8o1() {
+        let msg = b"Hello World! Edgewise UART parity test 1234567890.\r\nHello World!\r\n";
+        let cases = [
+            (7u8, Parity::Even, "7E1"),
+            (7u8, Parity::Odd, "7O1"),
+            (8u8, Parity::Even, "8E1"),
+            (8u8, Parity::Odd, "8O1"),
+        ];
+        for (bits, parity, tag) in cases {
+            let snap = build_uart_capture(2_000_000, 115200.0, bits, parity, msg, &[]);
+            let res = auto_detect(&snap);
+            let uart = res
+                .protocols
+                .iter()
+                .find(|p| p.kind == "uart")
+                .unwrap_or_else(|| panic!("expected UART {tag}, got {:?}", res.protocols));
+            assert!(uart.detail.contains(tag), "expected detail to contain {tag}, got {}", uart.detail);
+            if let DecoderConfig::Uart(cfg) = &uart.config {
+                assert_eq!(cfg.baud, 115200.0, "{tag}");
+                assert_eq!(cfg.data_bits, bits, "{tag}");
+                assert_eq!(cfg.parity, parity, "{tag}");
+                assert!(!cfg.invert, "{tag}");
+                assert_eq!(cfg.format, Format::Ascii, "{tag}");
+            } else {
+                panic!("expected UartConfig");
+            }
+        }
+    }
+
+    #[test]
+    fn auto_detect_uart_startup_framing_errors_preserve_non_inverted_polarity() {
+        // Prepend a mid-byte low/high fragment that causes 2 startup framing errors on invert=false
+        // at 38400 baud, followed by clean ASCII traffic.
+        let spb = (1_000_000f64 / 38400.0).round() as usize; // 26 samples/bit
+        let mut prefix = Vec::new();
+        // Two bad-stop-bit startup frames (start=0, data=0, stop=0!)
+        for _ in 0..2 {
+            prefix.extend(std::iter::repeat_n(0u8, spb * 10));
+            prefix.extend(std::iter::repeat_n(1u8, spb));
+        }
+        prefix.extend(std::iter::repeat_n(1u8, spb * 3));
+        let msg = b"Hello World!\r\nHello World!\r\nHello World!\r\nHello World!\r\n";
+        let snap = build_uart_capture(1_000_000, 38400.0, 8, Parity::None, msg, &prefix);
+        let res = auto_detect(&snap);
+        let uart = res.protocols.iter().find(|p| p.kind == "uart").expect("expected 38400 UART");
+        if let DecoderConfig::Uart(cfg) = &uart.config {
+            assert_eq!(cfg.baud, 38400.0);
+            assert!(!cfg.invert, "startup framing errors must not flip polarity to invert=true");
+            assert_eq!(cfg.format, Format::Ascii);
+        } else {
+            panic!("expected UartConfig");
+        }
+    }
+
+    #[test]
+    fn auto_detect_uart_recovers_after_leading_noise_burst() {
+        // Reproduce trekstor_ebr30_a_uart: 2500-edge leading 200 kHz oscillation burst (2-3 sample half-periods),
+        // followed by a long idle-high gap and 115200 8N1 ASCII UART.
+        let mut prefix = Vec::new();
+        for i in 0..2500 {
+            let level = (i & 1) as u8;
+            let w = if i % 3 == 0 { 3 } else { 2 };
+            prefix.extend(std::iter::repeat_n(level, w));
+        }
+        prefix.extend(std::iter::repeat_n(1u8, 25_000)); // 25 ms idle high gap
+        let msg = b"HELLO! BOOT0 is starting!\r\nDRAM init OK\r\n";
+        let snap = build_uart_capture(1_000_000, 115200.0, 8, Parity::None, msg, &prefix);
+        let res = auto_detect(&snap);
+        let uart = res
+            .protocols
+            .iter()
+            .find(|p| p.kind == "uart")
+            .unwrap_or_else(|| panic!("expected 115200 UART after leading noise, got {:?}", res.protocols));
+        if let DecoderConfig::Uart(cfg) = &uart.config {
+            assert_eq!(cfg.baud, 115200.0);
+            assert!(!cfg.invert);
+            assert_eq!(cfg.format, Format::Ascii);
+        } else {
+            panic!("expected UartConfig");
+        }
+    }
+
+    #[test]
+    fn auto_detect_rejects_jtag_patterns_and_50pct_square_wave_ws2812_while_keeping_real_ws2812() {
+        // Synthetic JTAG capture @ 4 MHz:
+        // D0=TRST (1 reset pulse then high), D1=TDI, D2=TMS, D3=TCK (1 MHz bursts), D4=TDO, D6=RTCK (1 MHz 50% echo).
+        let mut b = Builder::new(0b0000_0001); // TRST=1
+        b.hold(40);
+        b.set(0, false); // TRST pulse low
+        b.hold(20);
+        b.set(0, true);
+        b.hold(80);
+        // 8 JTAG scan bursts of 19 TCK cycles (38 edges, non-byte-aligned) with TDI/TMS/TDO + 1 MHz 50% RTCK.
+        let tms_pat: u32 = 0b0010_0000_0000_0110_110;
+        let tdi_pat: u32 = 0b0101_1001_0011_0100_101;
+        let tdo_pat: u32 = 0b1010_0110_1100_1011_010;
+        for _ in 0..8 {
+            for bit in 0..19 {
+                let mut v = 0b0000_0001u8; // TRST=1, TCK=0, RTCK=0
+                if (tdi_pat >> bit) & 1 == 1 { v |= 1 << 1; }
+                if (tms_pat >> bit) & 1 == 1 { v |= 1 << 2; }
+                if (tdo_pat >> bit) & 1 == 1 { v |= 1 << 4; }
+                b.samples.push(v);
+                b.hold(1); // 2 samples = 500 ns low (1 MHz @ 4 MHz, exact 50% duty)
+                let v_hi = v | (1 << 3) | (1 << 6); // TCK=1, RTCK=1
+                b.samples.push(v_hi);
+                b.hold(1); // 2 samples = 500 ns high
+            }
+            b.samples.push(0b0000_0001u8); // TRST=1, all others low
+            b.hold(200); // idle gap
+        }
+        let jtag_snap = b.snap(4_000_000);
+        let jtag_res = auto_detect(&jtag_snap);
+        assert!(
+            jtag_res.protocols.is_empty(),
+            "JTAG must produce 0 false positives (no SPI, WS2812, or UART): {:?}",
+            jtag_res.protocols
+        );
+
+        // Short 10-edge non-standard burst (like JTAG TMS at 1.33 Mbaud) must not decode as UART.
+        let mut tb = Builder::new(0);
+        for &(hi, len) in &[(true, 3), (false, 3), (true, 6), (false, 3), (true, 3), (false, 30), (true, 3), (false, 6), (true, 3), (false, 30)] {
+            tb.set(0, hi);
+            tb.hold(len - 1);
+        }
+        let tms_snap = tb.snap(4_000_000);
+        assert!(
+            auto_detect(&tms_snap).protocols.is_empty(),
+            "short 10-edge non-standard burst must not decode as UART"
+        );
+
+        // Real WS2812 @ 20 MHz with bimodal T0H/T1H pulses must still be detected.
+        let mut wb = Builder::new(0);
+        wb.hold(200);
+        for &grb in &[0x80_FF_20u32, 0x10_40_F0u32, 0xAA_55_0Fu32] {
+            for i in (0..24).rev() {
+                let bit = (grb >> i) & 1 == 1;
+                wb.set(0, true);
+                wb.hold(if bit { 15 } else { 6 }); // 800 ns vs 350 ns
+                wb.set(0, false);
+                wb.hold(if bit { 8 } else { 17 }); // 450 ns vs 900 ns
+            }
+        }
+        wb.hold(1200); // 60 us reset
+        let ws_snap = wb.snap(20_000_000);
+        let ws_res = auto_detect(&ws_snap);
+        assert!(
+            ws_res.protocols.iter().any(|p| p.kind == "ws2812"),
+            "real WS2812 must still be detected: {:?}",
+            ws_res.protocols
+        );
     }
 }
