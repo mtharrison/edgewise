@@ -6,7 +6,7 @@ use crate::format::{
     fmt_ns, fmt_rate, format_check_junit, format_check_markdown, format_decode_csv, format_devices_text,
     format_diff_junit, format_diff_markdown, CheckSummary, EvaluatedContract, RuleStatus,
 };
-use crate::io::{discover_firmware_dirs, emit_output, load_capture, write_text_file};
+use crate::io::{discover_firmware_dirs, emit_output, load_capture, load_capture_with_rate, write_text_file};
 use crate::parse::{
     load_contracts, load_decoder_configs, parse_duration_s, parse_pulse_trigger, parse_rate, parse_trigger_terms,
 };
@@ -573,7 +573,7 @@ fn decode_with_options(
     }
 
     if !configs.is_empty() {
-        let explicit = load_decoder_configs(configs)?;
+        let explicit = load_decoder_configs(configs, channels, snap.meta.channels)?;
         for cfg in explicit {
             let rows = cfg.decode(snap, &cancel);
             let row_names = cfg.rows().into_iter().map(String::from).collect();
@@ -593,7 +593,11 @@ fn decode_with_options(
 }
 
 fn cmd_decode(args: DecodeArgs) -> Result<CliOutcome, CliError> {
-    let loaded = load_capture(&args.file, args.glitch_filter)?;
+    let rate_override = match args.samplerate.as_deref() {
+        Some(raw) => Some(parse_rate(raw)?),
+        None => None,
+    };
+    let loaded = load_capture_with_rate(&args.file, args.glitch_filter, rate_override)?;
     let snap = loaded.capture.snapshot();
     let runs = decode_with_options(&snap, &loaded.channels, &args.configs, args.auto_detect)?;
 
@@ -766,7 +770,7 @@ fn build_diff_decoders(
     let mut next_id = 1u32;
 
     if !configs.is_empty() {
-        let explicit = load_decoder_configs(configs)?;
+        let explicit = load_decoder_configs(configs, cur_channels, cur_snap.meta.channels)?;
         for cfg in explicit {
             let cur_rows = cfg.decode(cur_snap, &cancel);
             let row_names: Vec<String> = cfg.rows().into_iter().map(String::from).collect();

@@ -116,6 +116,10 @@ pub struct DecodeArgs {
     #[arg(long, value_enum, default_value_t = DecodeFormat::Json)]
     pub format: DecodeFormat,
 
+    /// Override capture sample rate (e.g. 16M, 16MHz, 4000000), useful for .sr files missing samplerate metadata
+    #[arg(long = "samplerate", value_name = "RATE")]
+    pub samplerate: Option<String>,
+
     /// Suppress pulses narrower than N samples before decoding (0 = off)
     #[arg(long = "glitch-filter", default_value_t = 0)]
     pub glitch_filter: u64,
