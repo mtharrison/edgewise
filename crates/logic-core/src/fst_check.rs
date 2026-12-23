@@ -55,6 +55,16 @@ pub fn check(path: &Path) -> Result<(), String> {
         let len = f.metadata()?.len();
         check_sections(&mut BufReader::new(f), len)
     });
+    map_check_result(result)
+}
+
+/// Returns an error if `bytes` is an FST buffer with sizes that can't be right.
+pub fn check_bytes(bytes: &[u8]) -> Result<(), String> {
+    let mut cursor = io::Cursor::new(bytes);
+    map_check_result(check_sections(&mut cursor, bytes.len() as u64))
+}
+
+fn map_check_result(result: io::Result<()>) -> Result<(), String> {
     result.map_err(|e| match e.kind() {
         // The file ended inside a section, or a size didn't add up.
         ErrorKind::UnexpectedEof | ErrorKind::InvalidData => DAMAGED.to_string(),

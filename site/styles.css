@@ -737,6 +737,87 @@ thead th.col-edgewise {
   max-width: 78ch;
 }
 
+/* Compatibility / Will this work with my board? */
+.compat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.15rem;
+}
+
+.compat-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.4rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.compat-card-featured {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 1px var(--accent-soft) inset;
+}
+
+.compat-card p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.compat-formats {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  color: var(--text-2);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.compat-formats li strong {
+  color: var(--text);
+}
+
+.privacy-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  border: 1px solid rgba(47, 191, 113, 0.34);
+  font-size: 0.86rem;
+  line-height: 1.48;
+  margin-top: 0.2rem;
+}
+
+.privacy-icon {
+  flex-shrink: 0;
+  color: var(--ok);
+  margin-top: 0.1rem;
+}
+
+.privacy-callout strong {
+  display: block;
+  color: var(--ok-text);
+  margin-bottom: 0.15rem;
+}
+
+.privacy-callout span {
+  color: var(--text-2);
+}
+
+.compat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: auto;
+  padding-top: 0.4rem;
+}
+
 @media (max-width: 900px) {
   .card-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -761,6 +842,7 @@ thead th.col-edgewise {
   }
 
   .card-grid,
+  .compat-grid,
   .step-grid {
     grid-template-columns: 1fr;
   }

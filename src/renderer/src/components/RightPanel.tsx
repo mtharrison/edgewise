@@ -20,7 +20,7 @@ import {
   Wand2,
   X
 } from 'lucide-react'
-import { engine } from '../api'
+import { bridge, engine } from '../api'
 import {
   addDecoder,
   addMarker,
@@ -113,7 +113,7 @@ function Analyzers() {
 
   useEffect(() => {
     if (!moreOpen) return
-    if (sigrokHost.decoders.length === 0 && !sigrokHost.error) {
+    if (!bridge.readOnly && sigrokHost.decoders.length === 0 && !sigrokHost.error) {
       void refreshSigrokDecoders(false)
     }
     const close = (e: MouseEvent) => !moreRef.current?.contains(e.target as Node) && setMoreOpen(false)
@@ -180,7 +180,7 @@ function Analyzers() {
               setMoreOpen(!moreOpen)
               if (moreOpen) setSearchQuery('')
             }}
-            title="Browse native & sigrok protocol analyzers"
+            title={bridge.readOnly ? 'Browse native protocol analyzers' : 'Browse native & sigrok protocol analyzers'}
           >
             <Plus size={10} />
             More
@@ -194,7 +194,7 @@ function Analyzers() {
                   type="text"
                   autoFocus
                   data-testid="analyzer-search"
-                  placeholder="Search native & sigrok decoders…"
+                  placeholder={bridge.readOnly ? 'Search native decoders…' : 'Search native & sigrok decoders…'}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
@@ -228,56 +228,58 @@ function Analyzers() {
                   </>
                 )}
 
-                <div className="analyzer-group-head sigrok">
-                  <span>
-                    Sigrok (Python){logicSigrok.length > 0 ? ` · ${filteredSigrok.length}` : ''}
-                  </span>
-                  <div className="analyzer-group-actions">
-                    <button
-                      type="button"
-                      className="link"
-                      data-testid="sigrok-folder-btn"
-                      title={
-                        sigrokHost.dirs.length > 0
-                          ? `Active dirs: ${sigrokHost.dirs.join(', ')}`
-                          : 'Point to a sigrok libsigrokdecode decoders folder'
-                      }
-                      onClick={() => void chooseSigrokDecodersDir()}
-                    >
-                      <FolderOpen size={11} /> Folder…
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="Refresh sigrok decoder catalog"
-                      onClick={() => void refreshSigrokDecoders(true)}
-                    >
-                      <RefreshCw size={11} />
-                    </button>
-                  </div>
-                </div>
+                {!bridge.readOnly && (
+                  <>
+                    <div className="analyzer-group-head sigrok">
+                      <span>
+                        Sigrok (Python){logicSigrok.length > 0 ? ` · ${filteredSigrok.length}` : ''}
+                      </span>
+                      <div className="analyzer-group-actions">
+                        <button
+                          type="button"
+                          className="link"
+                          data-testid="sigrok-folder-btn"
+                          title={
+                            sigrokHost.dirs.length > 0
+                              ? `Active dirs: ${sigrokHost.dirs.join(', ')}`
+                              : 'Point to a sigrok libsigrokdecode decoders folder'
+                          }
+                          onClick={() => void chooseSigrokDecodersDir()}
+                        >
+                          <FolderOpen size={11} /> Folder…
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Refresh sigrok decoder catalog"
+                          onClick={() => void refreshSigrokDecoders(true)}
+                        >
+                          <RefreshCw size={11} />
+                        </button>
+                      </div>
+                    </div>
 
-                {sigrokHost.error ? (
-                  <div className="analyzer-empty">{sigrokHost.error}</div>
-                ) : logicSigrok.length === 0 ? (
-                  <div className="analyzer-empty">
-                    No sigrok decoders directory detected. Click <strong>Folder…</strong> to point Edgewise at a{' '}
-                    <code>libsigrokdecode/decoders</code> directory (e.g. from PulseView or Homebrew).
-                  </div>
-                ) : filteredSigrok.length === 0 ? (
-                  <div className="analyzer-empty">No sigrok decoders match “{searchQuery}”.</div>
-                ) : (
-                  filteredSigrok.map((info: SigrokDecoderInfo) => (
-                    <button
-                      key={`sigrok:${info.id}`}
-                      className="analyzer-opt"
-                      data-testid={`sigrok-opt-${info.id}`}
-                      onClick={() => {
-                        void addSigrokDecoder(info)
-                        setMoreOpen(false)
-                        setSearchQuery('')
-                      }}
-                    >
+                    {sigrokHost.error ? (
+                      <div className="analyzer-empty">{sigrokHost.error}</div>
+                    ) : logicSigrok.length === 0 ? (
+                      <div className="analyzer-empty">
+                        No sigrok decoders directory detected. Click <strong>Folder…</strong> to point Edgewise at a{' '}
+                        <code>libsigrokdecode/decoders</code> directory (e.g. from PulseView or Homebrew).
+                      </div>
+                    ) : filteredSigrok.length === 0 ? (
+                      <div className="analyzer-empty">No sigrok decoders match “{searchQuery}”.</div>
+                    ) : (
+                      filteredSigrok.map((info: SigrokDecoderInfo) => (
+                        <button
+                          key={`sigrok:${info.id}`}
+                          className="analyzer-opt"
+                          data-testid={`sigrok-opt-${info.id}`}
+                          onClick={() => {
+                            void addSigrokDecoder(info)
+                            setMoreOpen(false)
+                            setSearchQuery('')
+                          }}
+                        >
                       <span className="analyzer-opt-row">
                         <span className="analyzer-opt-name">{info.name}</span>
                         <span className="analyzer-badge">{info.id}</span>
@@ -285,6 +287,8 @@ function Analyzers() {
                       <span className="analyzer-opt-desc">{info.desc || info.longname}</span>
                     </button>
                   ))
+                )}
+                  </>
                 )}
               </div>
             </div>

@@ -294,8 +294,9 @@ app.whenReady().then(() => {
   ipcMain.handle('dialog:open', async () => {
     const r = await dialog.showOpenDialog(win!, {
       filters: [
-        { name: 'Captures & Simulations', extensions: ['sr', 'fst', 'vcd', 'ghw'] },
+        { name: 'Captures & Simulations', extensions: ['sr', 'fst', 'vcd', 'ghw', 'csv'] },
         { name: 'Simulation Waveforms (FST / VCD / GHW)', extensions: ['fst', 'vcd', 'ghw'] },
+        { name: 'CSV Waveform Export', extensions: ['csv'] },
         { name: 'sigrok session', extensions: ['sr'] }
       ],
       properties: ['openFile']

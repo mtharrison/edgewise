@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { bridge, engine } from './api'
 import {
   addBookmark,
@@ -10,6 +10,8 @@ import {
   initSigrokHost,
   isBusy,
   jumpToTrigger,
+  loadWebDemo,
+  openDroppedFile,
   openFile,
   pageBy,
   panBy,
@@ -54,6 +56,11 @@ function onKey(e: KeyboardEvent) {
     set({ paletteOpen: !get().paletteOpen })
     return
   }
+  if (bridge.readOnly && mod && e.key.toLowerCase() === 'o') {
+    e.preventDefault()
+    void openFile()
+    return
+  }
   if (mod && e.shiftKey && e.key.toLowerCase() === 'a') {
     e.preventDefault()
     runAutoDetect()
@@ -72,7 +79,7 @@ function onKey(e: KeyboardEvent) {
   switch (e.key) {
     case ' ':
       e.preventDefault()
-      toggleCapture()
+      if (!bridge.readOnly) toggleCapture()
       break
     case 'f':
       set({ follow: false })
@@ -146,6 +153,8 @@ function onKey(e: KeyboardEvent) {
 }
 
 export function App() {
+  const [draggingFile, setDraggingFile] = useState(false)
+
   useEffect(() => {
     syncSystemTheme()
     const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: light)') : null
@@ -165,25 +174,63 @@ export function App() {
       })
     }
     restoreSettings(load())
-    void initSigrokHost()
-    refreshDevices({ rescan: true }).then(startSaving, startSaving)
-    let timer: ReturnType<typeof setTimeout>
-    let lastScan = performance.now()
-    const tick = async () => {
-      try {
-        await pollStatus()
-        const s = get().status
-        if (!isBusy(s) && performance.now() - lastScan > 3000) {
-          lastScan = performance.now()
-          refreshDevices()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    if (bridge.readOnly) {
+      void refreshDevices().then(() => loadWebDemo()).then(startSaving, startSaving)
+    } else {
+      void initSigrokHost()
+      refreshDevices({ rescan: true }).then(startSaving, startSaving)
+      let lastScan = performance.now()
+      const tick = async () => {
+        try {
+          await pollStatus()
+          const s = get().status
+          if (!isBusy(s) && performance.now() - lastScan > 3000) {
+            lastScan = performance.now()
+            refreshDevices()
+          }
+        } finally {
+          const s = get().status
+          timer = setTimeout(tick, isBusy(s) || s.decoding ? 50 : 400)
         }
-      } finally {
-        const s = get().status
-        timer = setTimeout(tick, isBusy(s) || s.decoding ? 50 : 400)
       }
+      tick()
     }
-    tick()
     window.addEventListener('keydown', onKey)
+
+    let dragDepth = 0
+    const isFileDrag = (e: DragEvent) => Boolean(e.dataTransfer?.types?.includes('Files'))
+    const onDragEnter = (e: DragEvent) => {
+      if (!bridge.readOnly || !isFileDrag(e)) return
+      e.preventDefault()
+      dragDepth += 1
+      setDraggingFile(true)
+    }
+    const onDragOver = (e: DragEvent) => {
+      if (!bridge.readOnly || !isFileDrag(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    }
+    const onDragLeave = (e: DragEvent) => {
+      if (!bridge.readOnly || !isFileDrag(e)) return
+      dragDepth = Math.max(0, dragDepth - 1)
+      if (dragDepth === 0) setDraggingFile(false)
+    }
+    const onDrop = (e: DragEvent) => {
+      if (!bridge.readOnly || !isFileDrag(e)) return
+      e.preventDefault()
+      dragDepth = 0
+      setDraggingFile(false)
+      const file = e.dataTransfer?.files?.[0]
+      if (file) void openDroppedFile(file)
+    }
+    if (bridge.readOnly) {
+      window.addEventListener('dragenter', onDragEnter)
+      window.addEventListener('dragover', onDragOver)
+      window.addEventListener('dragleave', onDragLeave)
+      window.addEventListener('drop', onDrop)
+    }
+
     const offMenu = bridge.onMenu((cmd) => {
       if (cmd === 'open') openFile()
       else if (cmd === 'save') saveFile('sr')
@@ -193,15 +240,22 @@ export function App() {
       else if (cmd === 'copyReport') copyDiagnosticReport()
       else if (cmd === 'autoDetect') runAutoDetect()
       else if (cmd === 'palette') set({ paletteOpen: !get().paletteOpen })
-      else if (cmd === 'toggle') toggleCapture()
-      else if (cmd === 'fit') fit()
+      else if (cmd === 'toggle') {
+        if (!bridge.readOnly) toggleCapture()
+      } else if (cmd === 'fit') fit()
       else if (cmd === 'reset') resetSettings()
     })
     return () => {
       mq?.removeEventListener?.('change', onScheme)
       offSave()
-      clearTimeout(timer)
+      if (timer !== undefined) clearTimeout(timer)
       window.removeEventListener('keydown', onKey)
+      if (bridge.readOnly) {
+        window.removeEventListener('dragenter', onDragEnter)
+        window.removeEventListener('dragover', onDragOver)
+        window.removeEventListener('dragleave', onDragLeave)
+        window.removeEventListener('drop', onDrop)
+      }
       offMenu()
     }
   }, [])
@@ -223,6 +277,14 @@ export function App() {
       <CommandPalette />
       <SignalPickerModal />
       <ScriptsModal />
+      {draggingFile && (
+        <div className="web-drop-overlay" aria-hidden="true">
+          <div className="web-drop-card">
+            <div className="web-drop-title">Drop capture to inspect locally</div>
+            <div className="web-drop-sub">.sr, .csv, .fst, .vcd, or .ghw — 100% local in your browser, nothing is uploaded</div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

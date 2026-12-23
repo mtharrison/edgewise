@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   Code2,
   Command,
+  Download,
   Filter,
   FolderOpen,
   Monitor,
@@ -13,6 +14,7 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Square,
   Sun,
   Trash2,
@@ -28,6 +30,7 @@ import {
   installLinuxUsbAccess,
   installUsbDriver,
   isBusy,
+  loadWebDemo,
   openFile,
   refreshDevices,
   retryAtLowerRate,
@@ -75,6 +78,74 @@ export function TopBar() {
   const status = useStore((s) => s.status)
   const dev = devices.find((d) => d.id === deviceId)
   const busy = isBusy(status)
+  const readOnly = Boolean(bridge.readOnly)
+
+  if (readOnly) {
+    return (
+      <header className="topbar">
+        <div className="brand">
+          <Logo busy={busy} />
+          <span>Edgewise</span>
+          <span className="web-viewer-badge">Web Viewer</span>
+        </div>
+
+        <div className="controls">
+          <GlitchFilterChip busy={busy} />
+          <button
+            className="web-cta-btn"
+            data-testid="web-import-btn"
+            onClick={openFile}
+            title={`Import a local capture or simulation (.sr / .csv / .fst / .vcd / .ghw) (${MOD}O)`}
+          >
+            <FolderOpen size={14} />
+            Import Capture…
+          </button>
+          <button
+            className="web-ghost-btn"
+            data-testid="web-demo-btn"
+            onClick={() => void loadWebDemo()}
+            title="Load built-in mixed-signal demo (UART, I²C, SPI, PWM + Analog)"
+          >
+            <Sparkles size={14} />
+            Demo
+          </button>
+        </div>
+
+        <div className="spacer" />
+        <span
+          className="web-local-badge"
+          title="Your captures are parsed locally by WebAssembly in your browser — zero uploads, zero servers, zero telemetry"
+        >
+          <ShieldCheck size={13} />
+          Local only · never uploaded
+        </span>
+        <ThemeMenu />
+        <button className="icon-btn ghost" title={`Command palette (${MOD}K)`} onClick={() => set({ paletteOpen: true })}>
+          <Command size={15} />
+        </button>
+        <button
+          className="icon-btn ghost"
+          title={`Copy diagnostic report (${MOD}⇧C)`}
+          onClick={copyDiagnosticReport}
+          disabled={status.samples === 0}
+        >
+          <ClipboardCheck size={15} />
+        </button>
+        <button className="icon-btn ghost" title="Clear capture" onClick={clearCapture} disabled={busy || status.samples === 0}>
+          <Trash2 size={16} />
+        </button>
+        <a
+          className="web-desktop-link"
+          data-testid="web-desktop-link"
+          href="../"
+          title="Download the desktop app for live USB hardware capture"
+        >
+          <Download size={14} />
+          Desktop App
+        </a>
+      </header>
+    )
+  }
 
   return (
     <header className={`topbar ${bridge.platform === 'darwin' ? 'mac' : ''}`}>
@@ -180,7 +251,7 @@ export function TopBar() {
       >
         <ClipboardCheck size={15} />
       </button>
-      <button className="icon-btn ghost" title={`Open capture or simulation (.sr / .fst / .vcd / .ghw) (${MOD}O)`} onClick={openFile}>
+      <button className="icon-btn ghost" title={`Open capture or simulation (.sr / .csv / .fst / .vcd / .ghw) (${MOD}O)`} onClick={openFile}>
         <FolderOpen size={16} />
       </button>
       <button className="icon-btn ghost" title="Clear capture" onClick={clearCapture} disabled={busy || status.samples === 0}>
@@ -201,7 +272,7 @@ export function WinUsbDriverBanner() {
   const dev = devices.find((d) => d.id === deviceId)
   const needsDriver = Boolean(deviceConnected && dev && (dev.needsWinusbDriver || driverPromptDeviceId === dev.id))
 
-  if (!needsDriver || !dev) return null
+  if (bridge.readOnly || !needsDriver || !dev) return null
 
   return (
     <div className="winusb-banner" role="alert">
@@ -233,7 +304,7 @@ export function LinuxUdevBanner() {
   const busy = isBusy(useStore((s) => s.status))
   const dev = devices.find((d) => d.id === deviceId)
 
-  if (!deviceConnected || !dev || linuxUdevPromptDeviceId !== dev.id) return null
+  if (bridge.readOnly || !deviceConnected || !dev || linuxUdevPromptDeviceId !== dev.id) return null
 
   return (
     <div className="winusb-banner" role="alert" data-testid="linux-udev-banner">
@@ -303,7 +374,7 @@ export function OverrunRetryBanner() {
   const deviceConnected = useStore((s) => s.deviceConnected)
   const busy = isBusy(useStore((s) => s.status))
 
-  if (!overrunRetry || overrunRetry.deviceId !== deviceId) return null
+  if (bridge.readOnly || !overrunRetry || overrunRetry.deviceId !== deviceId) return null
 
   return (
     <div className="winusb-banner overrun-banner" role="alert" data-testid="overrun-retry-banner">

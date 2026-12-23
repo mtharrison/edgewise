@@ -31,6 +31,11 @@ pub fn is_sim_file(path: &Path) -> bool {
         })
 }
 
+/// Returns true if a file name string has a simulation waveform extension (`.fst`, `.vcd`, `.ghw`).
+pub fn is_sim_filename(name: &str) -> bool {
+    is_sim_file(Path::new(name))
+}
+
 fn format_name(fmt: FileFormat) -> &'static str {
     match fmt {
         FileFormat::Fst => "fst",
@@ -634,23 +639,53 @@ fn read_guarded<T>(path: &Path, read: impl FnOnce() -> Result<T, String>) -> Res
         .unwrap_or_else(|_| Err(e("the file is damaged or contains something Edgewise can't read")))
 }
 
+fn read_bytes_guarded<T>(
+    bytes: &[u8],
+    label: &str,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let e = |reason: &str| format!("Opening {label}: {reason}");
+    crate::fst_check::check_bytes(bytes).map_err(|x| e(&x))?;
+    catch_unwind(AssertUnwindSafe(read))
+        .unwrap_or_else(|_| Err(e("the file is damaged or contains something Edgewise can't read")))
+}
+
 /// Fast header-only inspection of a `.fst`, `.vcd`, or `.ghw` file, returning its
 /// `$scope` hierarchy tree and smart default signal selection.
 pub fn inspect_sim_file(path: &Path) -> Result<SimInspectResult, String> {
-    read_guarded(path, || inspect_unguarded(path))
+    read_guarded(path, || {
+        let label = path.display().to_string();
+        let opts = LoadOptions {
+            multi_thread: true,
+            remove_scopes_with_empty_name: false,
+        };
+        let header = wellen::viewers::read_header_from_file(path, &opts)
+            .map_err(|x| format!("Opening {label}: {x}"))?;
+        build_inspect_result(&label, header.file_format, &header.hierarchy)
+    })
 }
 
-fn inspect_unguarded(path: &Path) -> Result<SimInspectResult, String> {
-    let e = |err: &dyn std::fmt::Display| format!("Opening {}: {err}", path.display());
-    let opts = LoadOptions {
-        multi_thread: true,
-        remove_scopes_with_empty_name: false,
-    };
-    let header = wellen::viewers::read_header_from_file(path, &opts).map_err(|x| e(&x))?;
-    let h = &header.hierarchy;
+/// Fast header-only inspection of a `.fst`, `.vcd`, or `.ghw` buffer in memory.
+pub fn inspect_sim_bytes(bytes: &[u8], label: &str) -> Result<SimInspectResult, String> {
+    read_bytes_guarded(bytes, label, || {
+        let opts = LoadOptions {
+            multi_thread: false,
+            remove_scopes_with_empty_name: false,
+        };
+        let header = wellen::viewers::read_header(std::io::Cursor::new(bytes.to_vec()), &opts)
+            .map_err(|x| format!("Opening {label}: {x}"))?;
+        build_inspect_result(label, header.file_format, &header.hierarchy)
+    })
+}
+
+fn build_inspect_result(
+    label: &str,
+    file_format: FileFormat,
+    h: &Hierarchy,
+) -> Result<SimInspectResult, String> {
     let (root_scopes, root_signals, flat, scope_count) = collect_hierarchy(h);
     if flat.is_empty() {
-        return Err(format!("Opening {}: no $var signal definitions found", path.display()));
+        return Err(format!("Opening {label}: no $var signal definitions found"));
     }
     let scalar_count = flat.iter().filter(|s| s.width == 1).count();
     let bus_count = flat.len() - scalar_count;
@@ -660,8 +695,8 @@ fn inspect_unguarded(path: &Path) -> Result<SimInspectResult, String> {
     let default_selection = smart_defaults(&flat, needs_picker);
 
     Ok(SimInspectResult {
-        path: path.display().to_string(),
-        format: format_name(header.file_format).to_string(),
+        path: label.to_string(),
+        format: format_name(file_format).to_string(),
         timescale: format_timescale(h.timescale()),
         version: h.version().trim().to_string(),
         date: h.date().trim().to_string(),
@@ -720,58 +755,126 @@ fn classify_scalar_char(c: char) -> (bool, Option<FourState>) {
 /// Load a `.fst`, `.vcd`, or `.ghw` simulation trace via `wellen`, lazily reading
 /// only `selected_vars` (or smart defaults when `None`).
 pub fn load_sim_file(path: &Path, selected_vars: Option<&[usize]>) -> Result<LoadedSimulation, String> {
-    read_guarded(path, || load_unguarded(path, selected_vars))
+    read_guarded(path, || {
+        let label = path.display().to_string();
+        let opts = LoadOptions {
+            multi_thread: true,
+            remove_scopes_with_empty_name: false,
+        };
+        let mut wf = wellen::simple::read_with_options(path, &opts)
+            .map_err(|x| format!("Opening {label}: {x}"))?;
+        load_from_waveform(&mut wf, &label, selected_vars, true)
+    })
 }
 
-fn load_unguarded(path: &Path, selected_vars: Option<&[usize]>) -> Result<LoadedSimulation, String> {
-    let e = |err: &dyn std::fmt::Display| format!("Opening {}: {err}", path.display());
-    let opts = LoadOptions {
-        multi_thread: true,
-        remove_scopes_with_empty_name: false,
-    };
-    let mut wf = wellen::simple::read_with_options(path, &opts).map_err(|x| e(&x))?;
-    let (fmt, ts_opt, ts_str, chosen_scalars, chosen_buses) = {
-        let h = wf.hierarchy();
-        let (_, _, flat, scope_count) = collect_hierarchy(h);
-        if flat.is_empty() {
-            return Err(format!("Opening {}: no $var signal definitions found", path.display()));
-        }
-        let by_var: HashMap<usize, SimSignalInfo> =
-            flat.iter().cloned().map(|s| (s.var_index, s)).collect();
-        let wanted: Vec<usize> = match selected_vars {
-            Some(v) if !v.is_empty() => v.to_vec(),
-            _ => {
-                let needs_picker = flat.len() > MAX_CHANNELS
-                    || (scope_count > 1 && flat.len() > SMALL_FILE_THRESHOLD);
-                smart_defaults(&flat, needs_picker)
-            }
+/// Load a `.fst`, `.vcd`, or `.ghw` simulation trace from raw bytes in memory
+/// (single-threaded for WebAssembly compatibility).
+pub fn load_sim_bytes(
+    bytes: &[u8],
+    label: &str,
+    selected_vars: Option<&[usize]>,
+) -> Result<LoadedSimulation, String> {
+    read_bytes_guarded(bytes, label, || {
+        let opts = LoadOptions {
+            multi_thread: false,
+            remove_scopes_with_empty_name: false,
         };
-        let mut scalars = Vec::new();
-        let mut buses = Vec::new();
-        for idx in wanted {
-            if let Some(info) = by_var.get(&idx) {
-                if info.width == 1 {
-                    if scalars.len() < MAX_CHANNELS {
-                        scalars.push(info.clone());
-                    }
-                } else if buses.len() < MAX_BUS_TRACKS {
-                    buses.push(info.clone());
+        let header = wellen::viewers::read_header(std::io::Cursor::new(bytes.to_vec()), &opts)
+            .map_err(|x| format!("Opening {label}: {x}"))?;
+        let body = wellen::viewers::read_body(header.body, &header.hierarchy, None)
+            .map_err(|x| format!("Opening {label}: {x}"))?;
+        load_from_parts(
+            header.hierarchy,
+            body.source,
+            body.time_table,
+            label,
+            selected_vars,
+            false,
+        )
+    })
+}
+
+fn load_from_waveform(
+    wf: &mut wellen::simple::Waveform,
+    label: &str,
+    selected_vars: Option<&[usize]>,
+    multi_thread: bool,
+) -> Result<LoadedSimulation, String> {
+    let (fmt, ts_opt, ts_str, chosen_scalars, chosen_buses) =
+        select_sim_signals(wf.hierarchy(), label, selected_vars)?;
+    let sig_refs = collect_sig_refs(&chosen_scalars, &chosen_buses);
+    if multi_thread {
+        wf.load_signals_multi_threaded(&sig_refs);
+    } else {
+        wf.load_signals(&sig_refs);
+    }
+    let tt = wf.time_table();
+    let get_sig = |sr: SignalRef| wf.get_signal(sr);
+    build_loaded_sim(label, fmt, ts_opt, ts_str, chosen_scalars, chosen_buses, tt, get_sig)
+}
+
+fn load_from_parts(
+    h: Hierarchy,
+    mut source: wellen::SignalSource,
+    tt: wellen::TimeTable,
+    label: &str,
+    selected_vars: Option<&[usize]>,
+    multi_thread: bool,
+) -> Result<LoadedSimulation, String> {
+    let (fmt, ts_opt, ts_str, chosen_scalars, chosen_buses) =
+        select_sim_signals(&h, label, selected_vars)?;
+    let sig_refs = collect_sig_refs(&chosen_scalars, &chosen_buses);
+    let loaded = source.load_signals(&sig_refs, &h, multi_thread);
+    let sig_map: HashMap<SignalRef, wellen::Signal> = sig_refs.into_iter().zip(loaded).collect();
+    let get_sig = |sr: SignalRef| sig_map.get(&sr);
+    build_loaded_sim(label, fmt, ts_opt, ts_str, chosen_scalars, chosen_buses, &tt, get_sig)
+}
+
+fn select_sim_signals(
+    h: &Hierarchy,
+    label: &str,
+    selected_vars: Option<&[usize]>,
+) -> Result<(String, Option<Timescale>, Option<String>, Vec<SimSignalInfo>, Vec<SimSignalInfo>), String> {
+    let (_, _, flat, scope_count) = collect_hierarchy(h);
+    if flat.is_empty() {
+        return Err(format!("Opening {label}: no $var signal definitions found"));
+    }
+    let by_var: HashMap<usize, SimSignalInfo> =
+        flat.iter().cloned().map(|s| (s.var_index, s)).collect();
+    let wanted: Vec<usize> = match selected_vars {
+        Some(v) if !v.is_empty() => v.to_vec(),
+        _ => {
+            let needs_picker = flat.len() > MAX_CHANNELS
+                || (scope_count > 1 && flat.len() > SMALL_FILE_THRESHOLD);
+            smart_defaults(&flat, needs_picker)
+        }
+    };
+    let mut scalars = Vec::new();
+    let mut buses = Vec::new();
+    for idx in wanted {
+        if let Some(info) = by_var.get(&idx) {
+            if info.width == 1 {
+                if scalars.len() < MAX_CHANNELS {
+                    scalars.push(info.clone());
                 }
+            } else if buses.len() < MAX_BUS_TRACKS {
+                buses.push(info.clone());
             }
         }
-        if scalars.is_empty() && buses.is_empty() {
-            return Err(format!("Opening {}: no matching signals selected", path.display()));
-        }
-        (
-            format_name(h.file_format()).to_string(),
-            h.timescale(),
-            format_timescale(h.timescale()),
-            scalars,
-            buses,
-        )
-    };
+    }
+    if scalars.is_empty() && buses.is_empty() {
+        return Err(format!("Opening {label}: no matching signals selected"));
+    }
+    Ok((
+        format_name(h.file_format()).to_string(),
+        h.timescale(),
+        format_timescale(h.timescale()),
+        scalars,
+        buses,
+    ))
+}
 
-    // Lazily load ONLY the SignalRefs needed for the chosen scalars & buses.
+fn collect_sig_refs(chosen_scalars: &[SimSignalInfo], chosen_buses: &[SimSignalInfo]) -> Vec<SignalRef> {
     let mut sig_refs: Vec<SignalRef> = Vec::new();
     let mut seen_sr = HashSet::new();
     for info in chosen_scalars.iter().chain(chosen_buses.iter()) {
@@ -781,11 +884,22 @@ fn load_unguarded(path: &Path, selected_vars: Option<&[usize]>) -> Result<Loaded
             }
         }
     }
-    wf.load_signals_multi_threaded(&sig_refs);
+    sig_refs
+}
 
-    let tt = wf.time_table();
+#[allow(clippy::too_many_arguments)]
+fn build_loaded_sim<'a>(
+    label: &str,
+    fmt: String,
+    ts_opt: Option<Timescale>,
+    ts_str: Option<String>,
+    chosen_scalars: Vec<SimSignalInfo>,
+    chosen_buses: Vec<SimSignalInfo>,
+    tt: &[wellen::Time],
+    get_signal: impl Fn(SignalRef) -> Option<&'a wellen::Signal>,
+) -> Result<LoadedSimulation, String> {
     if tt.is_empty() {
-        return Err(format!("Opening {}: no timestamps found in simulation", path.display()));
+        return Err(format!("Opening {label}: no timestamps found in simulation"));
     }
     let t0 = tt[0] as u128;
     let t_end = *tt.last().unwrap() as u128;
@@ -845,7 +959,7 @@ fn load_unguarded(path: &Path, selected_vars: Option<&[usize]>) -> Result<Loaded
     let mut scalar_events: Vec<(u64, usize, bool, Option<FourState>)> = Vec::new();
     for (ch, info) in chosen_scalars.iter().enumerate() {
         let Some(sr) = SignalRef::from_index(info.signal_ref) else { continue };
-        let Some(sig) = wf.get_signal(sr) else { continue };
+        let Some(sig) = get_signal(sr) else { continue };
         for (tt_idx, val_ref) in sig.iter_changes() {
             let tick = tt[tt_idx as usize] as u128;
             let sample = ((tick.saturating_sub(t0)) / step) as u64;
@@ -966,7 +1080,7 @@ fn load_unguarded(path: &Path, selected_vars: Option<&[usize]>) -> Result<Loaded
     let mut bus_tracks = Vec::with_capacity(chosen_buses.len());
     for (bi, info) in chosen_buses.iter().enumerate() {
         let Some(sr) = SignalRef::from_index(info.signal_ref) else { continue };
-        let Some(sig) = wf.get_signal(sr) else { continue };
+        let Some(sig) = get_signal(sr) else { continue };
         let mut raw_changes: Vec<(u64, String)> = Vec::new();
         for (tt_idx, val_ref) in sig.iter_changes() {
             let tick = tt[tt_idx as usize] as u128;
@@ -1032,7 +1146,7 @@ fn load_unguarded(path: &Path, selected_vars: Option<&[usize]>) -> Result<Loaded
     }
 
     let sim_data = SimulationData {
-        path: path.display().to_string(),
+        path: label.to_string(),
         format: fmt,
         timescale: ts_str,
         selected_vars: selected_vars_loaded,

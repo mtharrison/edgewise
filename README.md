@@ -7,10 +7,25 @@
 <p align="center">
   <strong>A modern, open-source logic analyzer and PulseView alternative.</strong><br>
   Rust core + Electron/React UI · Native FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware · 64ch + analog · 9 built-in decoders, plus sigrok's 130+ if installed · FST/VCD/GHW simulation · Standalone CLI.<br>
-  <a href="#edgewise-vs-pulseview-saleae-logic-2--gtkwave">Comparison</a> · <a href="#switching-from-pulseview">Switching from PulseView</a> · <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Decoders</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
+  <a href="https://edgewiselogic.dev/viewer/">Web Viewer</a> · <a href="#edgewise-vs-pulseview-saleae-logic-2--gtkwave">Comparison</a> · <a href="#switching-from-pulseview">Switching from PulseView</a> · <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Decoders</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
 </p>
 
 ![Edgewise 60 fps glide-zoom demo diving from a full mixed-signal capture into decoded UART, I²C, SPI, and PWM frames with synchronized analog voltage tracks](docs/media/hero-glide.gif)
+
+## Will this work with my board?
+
+**Test a real capture right now — no install required:** open the read-only [**Edgewise Web Viewer**](https://edgewiselogic.dev/viewer/) and drop in a file exported from your current tool (or explore the preloaded mixed-signal demo):
+
+- **`.sr`** — PulseView, `sigrok-cli`, Edgewise
+- **`.csv`** — Saleae Logic 2, DSView, KingstVIS, oscilloscopes (transition-based, uniform digital, and analog voltage exports)
+- **`.vcd` / `.fst` / `.ghw`** — Saleae export, Verilator, Icarus Verilog, GHDL, cocotb
+
+> **100% local — nothing leaves your browser.**  
+> The Web Viewer runs Edgewise's Rust engine locally via WebAssembly. **Zero uploads, zero servers, zero telemetry** — safe for proprietary hardware, NDA firmware, and offline captures.
+
+**Live USB board support (Desktop App):**
+- **Native (plug-and-play):** `$5` FX2 / Saleae clones (`fx2lafw` bundled + auto WinUSB on Windows, no Zadig), genuine Saleae Logic 8, Raspberry Pi Pico (`sigrok-pico` / `gusmanb`), Sipeed SLogic (up to 800 MS/s)
+- **Via `sigrok-cli`:** DreamSourceLab DSLogic, Kingst LA series, OpenBench Logic Sniffer & other `libsigrok` boards
 
 ## Why
 
@@ -29,7 +44,7 @@ Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scale
 | **Windows / macOS / Linux setup** | Prebuilt installers (Apple Silicon + Intel macOS, Windows, Linux); bundled `fx2lafw` + automated `libwdi` WinUSB (no Zadig) | Manual Zadig driver setup on Windows; older macOS builds | Polished installers with bundled drivers | Package managers / manual macOS builds |
 | **Large-capture performance** | 60 fps Rust 32-ary mipmap summary trees + smooth camera glide | Qt software canvas; can slow down on deep captures | Fast GPU-accelerated canvas | Fast native C/GTK for large RTL dumps |
 | **Channels** | Up to 64 digital channels + synchronized analog tracks | Digital + analog via `libsigrok` | Digital + analog on Saleae devices | Arbitrary RTL signals & multi-bit buses |
-| **Simulation & files** | `.sr` (PulseView/sigrok), `.fst`, `.vcd`, `.ghw` (4-state `X`/`Z`, bus diamonds, `$scope` picker) | `.sr`, `.vcd`, CSV/raw | `.sal`, CSV/VCD export | `.fst`, `.vcd`, `.ghw`, `.lxt2` |
+| **Simulation & files** | `.sr` (PulseView/sigrok), `.csv` (Saleae/DSView/Kingst/scopes), `.fst`, `.vcd`, `.ghw` (4-state `X`/`Z`, bus diamonds, `$scope` picker) | `.sr`, `.vcd`, CSV/raw | `.sal`, CSV/VCD export | `.fst`, `.vcd`, `.ghw`, `.lxt2` |
 | **Engineering verification** | Capture Diff (incl. Sim-vs-Hardware), Timing Contracts, Pipeline Tracer, standalone Rust CLI for CI/HIL | Manual inspection + separate `sigrok-cli` | Python gRPC automation API | Visual inspection / Tcl scripts |
 | **Themes** | Dark, Light & System (WCAG-AA canvas) | OS / Qt theme | Dark / Light | Configurable classic palette |
 | **License** | MIT | GPL-3.0+ | Proprietary | GPL-2.0+ |

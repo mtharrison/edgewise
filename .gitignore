@@ -6,6 +6,8 @@ native/*.node
 native/*.exe
 firmware/
 /sigrok-decoders/
+site/viewer/
+src/web/wasm/
 
 # Shared Claude Code skills and commands (overrides a global ignore); keep personal settings out
 !.claude/
