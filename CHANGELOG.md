@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.0.0-beta.6 — Web Viewer, Drag-and-Drop, CSV Import & Full Sigrok Parity
+
+### Protocol Decoders & Sigrok Parity
+- **Sigrok Python Host Full Parity (#211)**: Achieved 77/77 verbatim annotation parity (`11,640,039` annotations, `0` crashes, `0` truncations, `0` diffs) against `sigrok-cli` 0.7.2 / `libsigrokdecode` 0.5.3 across `sigrok-dumps-0.1.0`. Fixed `wait()` semantics (`skip: 0`, negative `skip`, level/no-edge conditions, first-char operator parsing), raw `(ss, es)` span preservation (with crisp 2 px tick rendering for zero-width annotations), `annotation_rows` fallbacks, pre-`start()` `SRD_CONF_SAMPLERATE` metadata, unassigned optional channels (`0xff`), option coercion, and `OUTPUT_PYTHON` rich-type serialization. Added `*Json` N-API bridge methods with token-checked `try/finally` busy cleanup, raised transition/annotation/Python-output caps (with explicit truncation propagation), raised the default decode timeout to 120 s, and added `scripts/verify-sigrok-dumps.mjs`.
+- **Native I²C, I²S, SPI & UART Decoder Parity (#210)**: Brought all 52 native-covered `sigrok-dumps-0.1.0` captures to passing parity and 32/32 stacked `ProtocolFrame` runs to verbatim equality. Fixed I²C spurious leading `STOP`, 8th-edge byte/frame emission, and EOF clamping; added I²S `ProtocolFrame` output, `bits: 0` auto slot-width detection, and Philips word alignment; fixed SPI final bit-width estimation, `BITS`/`TRANSFER` frames, and CS-coincident clock edges; added UART dual-channel `tx` decoding, EOF byte handling, dual parity+framing errors, `BREAK`/`STOPBIT` emission, `Zero`/`One`/`Ignore` parity modes, and sigrok-compatible bit sampling points; hardened `decoders::query()` for zero-width and overlapping annotations.
+
+### Capture Loading & CLI
+- **`.sr` Streaming Loader & CLI Decode Parity (#209)**: Streamed `.sr` zip logic entries in `unitsize`-aligned 4 MiB chunks (cutting `dcf77_1800s.sr` peak RAM from ~3.8 GB to ~1.99 GB), clamped channel counts to `unitsize * 8`, validated `.sr` format `version` (`1`/`2`), and fell back to the first `[device ...]` section. Added `--samplerate <RATE>` override and missing-rate warnings to `edgewise decode`, probe-name / `D<n>` / index resolution in `--config` JSON across `decode`, `report`, and `diff`, and explicit exit-code-2 validation for out-of-range channel indices (76/76 `sigrok-dumps-0.1.0` archives load cleanly).
+- **CSV Capture Import (#197)**: Added `.csv` import to both the desktop open dialog and the web viewer (Saleae Logic 2 transition-based ZOH, sigrok/PulseView uniform, DSView uniform, and analog oscilloscope midpoint-thresholded tracks).
+
+### Desktop App & Web Viewer
+- **Read-Only WASM Web Viewer (#197, #198)**: Added a 100%-local browser viewer at `edgewiselogic.dev/viewer/` compiled via `crates/logic-wasm` (no uploads), with the built-in 400k-sample mixed-signal demo, all 9 native Rust decoders, Auto-Detect, glide-zoom, measurements, markers, diff, contracts, and pipeline views, plus horizontal swipe-back navigation guards while scrubbing.
+- **Drag-and-Drop Capture Opening (#200)**: Enabled OS file drag-and-drop onto the desktop window for `.sr`, `.csv`, `.fst`, `.vcd`, and `.ghw` captures with a visual drop overlay, multi-file selection of the first supported capture, unsupported-extension rejection that preserves the open capture, a `will-navigate` guard, and safe coexistence with gutter track reordering.
+
+### Docs & Website
+- **60 fps Hero Motion Clip & Site Updates (#196, #197, #201)**: Replaced the static hero screenshot on `edgewiselogic.dev` and `README.md` with a looping 60 fps glide-zoom clip (Pause/Play control and `prefers-reduced-motion` fallback), added a "Will this work with my board?" section and local-only callout, and split the GitHub Pages workflow into separate `build` and `deploy` jobs to prevent artifact races.
+- **Chinese Site Localization (#212)**: Added Traditional (`zh-Hant`) and Simplified (`zh-Hans`) Chinese pages for `edgewiselogic.dev` and `pulseview-alternative.html` with mutual `hreflang` alternates, a 3-way `EN | 繁體 | 简体` switcher, localized OS-detected download labels, updated `sitemap.xml`, and recursive `stamp-site.mjs` version stamping.
+
 ## v1.0.0-beta.5 — Linux Packaging & Simulation Hardening
 
 ### Linux
