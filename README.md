@@ -10,7 +10,7 @@
   <a href="#edgewise-vs-pulseview-saleae-logic-2--gtkwave">Comparison</a> · <a href="#switching-from-pulseview">Switching from PulseView</a> · <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Decoders</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
 </p>
 
-![Edgewise open-source logic analyzer and PulseView alternative showing a mixed-signal capture with auto-detected UART, I²C, SPI, and PWM decoders, synchronized analog voltage tracks, and overview markers](docs/screenshot.png)
+![Edgewise 60 fps glide-zoom demo diving from a full mixed-signal capture into decoded UART, I²C, SPI, and PWM frames with synchronized analog voltage tracks](docs/media/hero-glide.gif)
 
 ## Why
 

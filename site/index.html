@@ -117,8 +117,29 @@
         </div>
 
         <figure class="hero-shot">
-          <img src="./assets/screenshot.png" alt="Edgewise open-source logic analyzer showing a mixed-signal capture with auto-detected UART, I2C, SPI, and PWM decoders, synchronized analog voltage tracks, and overview markers" width="1440" height="940">
-          <figcaption>Mixed-signal capture with one-click Auto-Detect (UART, I²C, SPI, PWM), synchronized analog voltage tracks, unified markers, and overview strip.</figcaption>
+          <div class="hero-media">
+            <video
+              class="hero-video"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="metadata"
+              poster="./assets/screenshot.png"
+              width="1440"
+              height="940"
+              aria-label="Edgewise 60 fps glide-zoom demo diving from a full mixed-signal capture into decoded UART, I2C, SPI, and PWM frames with analog tracks"
+            >
+              <source src="./assets/hero-glide.webm" type="video/webm">
+              <source src="./assets/hero-glide.mp4" type="video/mp4">
+              <img src="./assets/screenshot.png" alt="Edgewise open-source logic analyzer showing a mixed-signal capture with auto-detected UART, I2C, SPI, and PWM decoders, synchronized analog voltage tracks, and overview markers" width="1440" height="940">
+            </video>
+            <img class="hero-still-reduced" src="./assets/screenshot.png" alt="Edgewise open-source logic analyzer showing a mixed-signal capture with auto-detected UART, I2C, SPI, and PWM decoders, synchronized analog voltage tracks, and overview markers" width="1440" height="940">
+          </div>
+          <figcaption class="hero-caption">
+            <span>10-second 60&nbsp;fps glide-zoom demo — diving from a full mixed-signal capture into decoded UART, I²C, SPI, and PWM frames, panning smoothly, and hovering pulse measurements.</span>
+            <button type="button" class="hero-play-toggle" id="hero-play-toggle" aria-label="Pause demo video" aria-pressed="false">Pause</button>
+          </figcaption>
         </figure>
       </div>
     </section>
@@ -334,6 +355,42 @@
         try { localStorage.setItem('edgewise-theme', next); } catch (e) {}
         syncLabel();
       });
+    })();
+  </script>
+  <script>
+    (function () {
+      var video = document.querySelector('.hero-video');
+      var toggle = document.getElementById('hero-play-toggle');
+      if (!video || !toggle) return;
+      var mq = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+      function syncState() {
+        var paused = video.paused;
+        toggle.textContent = paused ? 'Play' : 'Pause';
+        toggle.setAttribute('aria-pressed', paused ? 'true' : 'false');
+        toggle.setAttribute('aria-label', paused ? 'Play demo video' : 'Pause demo video');
+      }
+      function applyMotionPref() {
+        if (mq && mq.matches) {
+          video.pause();
+        } else {
+          var p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        }
+        syncState();
+      }
+      toggle.addEventListener('click', function () {
+        if (video.paused) {
+          var p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        } else {
+          video.pause();
+        }
+        syncState();
+      });
+      video.addEventListener('play', syncState);
+      video.addEventListener('pause', syncState);
+      if (mq && mq.addEventListener) mq.addEventListener('change', applyMotionPref);
+      applyMotionPref();
     })();
   </script>
   <script src="./download.js" defer></script>

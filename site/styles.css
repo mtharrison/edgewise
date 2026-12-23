@@ -395,10 +395,63 @@ h1 {
   box-shadow: var(--shadow-frame);
 }
 
+.hero-media {
+  position: relative;
+  aspect-ratio: 1440 / 940;
+  background: var(--panel);
+}
+
+.hero-shot video,
 .hero-shot img {
   display: block;
   width: 100%;
   height: auto;
+}
+
+.hero-shot .hero-still-reduced {
+  display: none;
+}
+
+.hero-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.hero-play-toggle {
+  flex-shrink: 0;
+  padding: 0.25rem 0.65rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-2);
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 0.76rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.hero-play-toggle:hover {
+  background: var(--panel-3);
+  border-color: var(--border-hover);
+  color: var(--text);
+}
+
+.hero-play-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-shot .hero-video,
+  .hero-shot .hero-play-toggle {
+    display: none;
+  }
+
+  .hero-shot .hero-still-reduced {
+    display: block;
+  }
 }
 
 .hero-shot figcaption {
