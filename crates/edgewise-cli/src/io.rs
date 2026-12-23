@@ -12,14 +12,34 @@ pub struct LoadedCapture {
 
 /// Load a `.sr`, `.fst`, `.vcd`, or `.ghw` capture file, applying an optional non-destructive glitch filter.
 pub fn load_capture(path: &Path, glitch_filter_samples: u64) -> Result<LoadedCapture, CliError> {
+    load_capture_with_rate(path, glitch_filter_samples, None)
+}
+
+/// Load a `.sr`, `.fst`, `.vcd`, or `.ghw` capture file with an optional sample rate override
+/// (supported for `.sr` captures) and optional non-destructive glitch filter.
+pub fn load_capture_with_rate(
+    path: &Path,
+    glitch_filter_samples: u64,
+    samplerate_override: Option<u64>,
+) -> Result<LoadedCapture, CliError> {
     if !path.exists() {
         return Err(CliError(format!("Capture file not found: {}", path.display())));
     }
     let (mut capture, raw_names) = if logic_core::sim::is_sim_file(path) {
+        if samplerate_override.is_some() {
+            return Err(CliError("--samplerate override is only supported for .sr captures".into()));
+        }
         let loaded = logic_core::sim::load_sim_file(path, None).map_err(CliError)?;
         (loaded.capture, loaded.channel_names)
     } else {
-        logic_core::formats::load_sr(path).map_err(CliError)?
+        let loaded = logic_core::formats::load_sr_with_rate_override(path, samplerate_override).map_err(CliError)?;
+        if !loaded.has_samplerate && samplerate_override.is_none() {
+            eprintln!(
+                "Warning: {} is missing samplerate metadata; defaulting to 1 MHz (pass --samplerate <RATE> to override)",
+                path.display()
+            );
+        }
+        (loaded.capture, loaded.names)
     };
     if glitch_filter_samples > 1 {
         let snap = capture.snapshot();

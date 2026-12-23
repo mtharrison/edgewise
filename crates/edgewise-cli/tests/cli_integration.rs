@@ -688,3 +688,175 @@ fn error_exit_codes_for_invalid_contracts_and_fail_on_error_decode() {
     assert_eq!(res_empty.status.code(), Some(2));
 }
 
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+fn write_stored_zip(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let name_b = name.as_bytes();
+        let offset = out.len() as u32;
+        let crc = crc32(data);
+        let len = data.len() as u32;
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // method: stored
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_b);
+        out.extend_from_slice(data);
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&0u16.to_le_bytes()); // flags
+        central.extend_from_slice(&0u16.to_le_bytes()); // method
+        central.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        central.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_b);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    // End of central directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk
+    out.extend_from_slice(&0u16.to_le_bytes()); // cd disk
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    std::fs::write(path, out).expect("write stored zip");
+}
+
+#[test]
+fn decode_resolves_probe_names_rejects_oob_channels_and_overrides_samplerate() {
+    let dir = TempDir::new("decode-cli-fixes");
+    let cap = build_i2c_capture(10_000_000, &[0xA0, 0x10], false, 0);
+    let names = vec![
+        "SCL".into(),
+        "SDA".into(),
+        "D2".into(),
+        "D3".into(),
+        "D4".into(),
+        "D5".into(),
+        "D6".into(),
+        "D7".into(),
+    ];
+    let (sr_path, _) = save_both_formats(&dir, "named", &cap, &names);
+
+    // CLI-1: probe name strings resolve cleanly and match numeric indices.
+    let by_idx = run_cli(&[
+        "decode",
+        sr_path.to_str().unwrap(),
+        "--config",
+        r#"{"kind":"i2c","scl":0,"sda":1,"format":"hex"}"#,
+    ]);
+    let by_name = run_cli(&[
+        "decode",
+        sr_path.to_str().unwrap(),
+        "--config",
+        r#"{"kind":"i2c","scl":"scl","sda":"SDA","format":"hex"}"#,
+    ]);
+    assert_eq!(by_idx.status.code(), Some(0), "stderr: {}", stderr_str(&by_idx));
+    assert_eq!(by_name.status.code(), Some(0), "stderr: {}", stderr_str(&by_name));
+    let j_idx: serde_json::Value = serde_json::from_str(&stdout_str(&by_idx)).unwrap();
+    let j_name: serde_json::Value = serde_json::from_str(&stdout_str(&by_name)).unwrap();
+    assert_eq!(j_idx["count"], j_name["count"]);
+    assert!(j_name["count"].as_u64().unwrap() > 0);
+
+    // CLI-2: out-of-range channel index and unknown probe name return exit code 2.
+    let oob = run_cli(&[
+        "decode",
+        sr_path.to_str().unwrap(),
+        "--config",
+        r#"{"kind":"i2c","scl":20,"sda":1}"#,
+    ]);
+    assert_eq!(oob.status.code(), Some(2));
+    assert!(stderr_str(&oob).contains("out of range"), "stderr: {}", stderr_str(&oob));
+
+    let bad_name = run_cli(&[
+        "decode",
+        sr_path.to_str().unwrap(),
+        "--config",
+        r#"{"kind":"i2c","scl":"NO_SUCH_PROBE","sda":1}"#,
+    ]);
+    assert_eq!(bad_name.status.code(), Some(2));
+    assert!(stderr_str(&bad_name).contains("NO_SUCH_PROBE"), "stderr: {}", stderr_str(&bad_name));
+
+    // CLI-3 / SR-1: --samplerate overrides missing metadata cleanly.
+    let no_rate_path = dir.join("missing_rate.sr");
+    write_stored_zip(
+        &no_rate_path,
+        &[
+            ("version", b"1"),
+            (
+                "metadata",
+                b"[device 1]\ncapturefile=logic-1\ntotal probes=2\nunitsize=1\nprobe1=SCL\nprobe2=SDA\n",
+            ),
+            ("logic-1", &[0x03, 0x03, 0x03, 0x03]),
+        ],
+    );
+
+    let warn_run = run_cli(&[
+        "decode",
+        no_rate_path.to_str().unwrap(),
+        "--config",
+        r#"{"kind":"i2c","scl":"SCL","sda":"SDA"}"#,
+    ]);
+    assert_eq!(warn_run.status.code(), Some(0), "stderr: {}", stderr_str(&warn_run));
+    assert!(stderr_str(&warn_run).contains("missing samplerate"), "stderr: {}", stderr_str(&warn_run));
+    let j_warn: serde_json::Value = serde_json::from_str(&stdout_str(&warn_run)).unwrap();
+    assert_eq!(j_warn["samplerate"], 1_000_000);
+
+    let ovr_run = run_cli(&[
+        "decode",
+        no_rate_path.to_str().unwrap(),
+        "--samplerate",
+        "16MHz",
+        "--config",
+        r#"{"kind":"i2c","scl":"SCL","sda":"SDA"}"#,
+    ]);
+    assert_eq!(ovr_run.status.code(), Some(0), "stderr: {}", stderr_str(&ovr_run));
+    assert!(!stderr_str(&ovr_run).contains("missing samplerate"), "unexpected warning: {}", stderr_str(&ovr_run));
+    let j_ovr: serde_json::Value = serde_json::from_str(&stdout_str(&ovr_run)).unwrap();
+    assert_eq!(j_ovr["samplerate"], 16_000_000);
+
+    let bad_rate = run_cli(&[
+        "decode",
+        no_rate_path.to_str().unwrap(),
+        "--samplerate",
+        "0",
+        "--config",
+        r#"{"kind":"i2c","scl":0,"sda":1}"#,
+    ]);
+    assert_eq!(bad_rate.status.code(), Some(2));
+}
+

@@ -623,6 +623,15 @@ pub fn save_sr_with_session(
     Ok(())
 }
 
+/// Result of loading a sigrok `.sr` archive, including whether `samplerate`
+/// was explicitly present in the archive metadata.
+pub struct LoadedSr {
+    pub capture: Capture,
+    pub names: Vec<String>,
+    pub session: Option<EdgewiseSession>,
+    pub has_samplerate: bool,
+}
+
 pub fn load_sr(path: &Path) -> Result<(Capture, Vec<String>), String> {
     let (cap, names, _) = load_sr_with_session(path)?;
     Ok((cap, names))
@@ -632,14 +641,22 @@ pub fn load_sr(path: &Path) -> Result<(Capture, Vec<String>), String> {
 /// session metadata. Plain PulseView / `sigrok-cli` files without `edgewise.json`
 /// return `None` for the session with zero errors.
 pub fn load_sr_with_session(path: &Path) -> Result<(Capture, Vec<String>, Option<EdgewiseSession>), String> {
+    let loaded = load_sr_with_rate_override(path, None)?;
+    Ok((loaded.capture, loaded.names, loaded.session))
+}
+
+/// Load a sigrok `.sr` archive from disk with an optional sample rate override
+/// (useful for `.sr` files whose metadata omits `samplerate`).
+pub fn load_sr_with_rate_override(path: &Path, rate_override: Option<u64>) -> Result<LoadedSr, String> {
     let label = path.display().to_string();
     let file = std::fs::File::open(path).map_err(|x| format!("Opening {label}: {x}"))?;
-    load_sr_from_reader(file, &label)
+    load_sr_from_reader_with_rate_override(file, &label, rate_override)
 }
 
 /// Load a sigrok `.sr` archive from raw bytes (used by the in-browser WebAssembly viewer).
 pub fn load_sr_bytes(bytes: &[u8], label: &str) -> Result<(Capture, Vec<String>, Option<EdgewiseSession>), String> {
-    load_sr_from_reader(std::io::Cursor::new(bytes), label)
+    let loaded = load_sr_from_reader_with_rate_override(std::io::Cursor::new(bytes), label, None)?;
+    Ok((loaded.capture, loaded.names, loaded.session))
 }
 
 /// Load a sigrok `.sr` archive from any seekable reader along with optional `edgewise.json`.
@@ -647,31 +664,85 @@ pub fn load_sr_from_reader<R: Read + std::io::Seek>(
     reader: R,
     label: &str,
 ) -> Result<(Capture, Vec<String>, Option<EdgewiseSession>), String> {
+    let loaded = load_sr_from_reader_with_rate_override(reader, label, None)?;
+    Ok((loaded.capture, loaded.names, loaded.session))
+}
+
+/// Load a sigrok `.sr` archive from any seekable reader with an optional sample rate
+/// override and metadata presence tracking.
+pub fn load_sr_from_reader_with_rate_override<R: Read + std::io::Seek>(
+    reader: R,
+    label: &str,
+    rate_override: Option<u64>,
+) -> Result<LoadedSr, String> {
     let e = |err: &dyn std::fmt::Display| format!("Opening {label}: {err}");
+    if let Some(r) = rate_override {
+        if r == 0 {
+            return Err(format!("Opening {label}: samplerate override must be > 0"));
+        }
+    }
     let mut zip = zip::ZipArchive::new(reader).map_err(|x| e(&x))?;
+
+    match zip.by_name("version") {
+        Ok(mut entry) => {
+            let mut ver = String::new();
+            entry.read_to_string(&mut ver).map_err(|x| e(&x))?;
+            let trimmed = ver.trim();
+            if trimmed != "1" && trimmed != "2" {
+                return Err(format!("Opening {label}: unsupported sigrok session version '{trimmed}'"));
+            }
+        }
+        Err(zip::result::ZipError::FileNotFound) => {}
+        Err(err) => return Err(e(&err)),
+    }
+
     let mut meta = String::new();
     zip.by_name("metadata").map_err(|x| e(&x))?.read_to_string(&mut meta).map_err(|x| e(&x))?;
 
-    let mut kv = BTreeMap::new();
-    let mut section = String::new();
+    let mut device_sections: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    let mut cur_idx: Option<usize> = None;
     for line in meta.lines() {
         let line = line.trim();
-        if line.starts_with('[') {
-            section = line.to_string();
-        } else if let Some((k, v)) = line.split_once('=') {
-            if section == "[device 1]" {
-                kv.insert(k.trim().to_string(), v.trim().to_string());
+        if line.starts_with('[') && line.ends_with(']') {
+            if line.starts_with("[device ") {
+                let idx = device_sections
+                    .iter()
+                    .position(|(name, _)| name == line)
+                    .unwrap_or_else(|| {
+                        device_sections.push((line.to_string(), BTreeMap::new()));
+                        device_sections.len() - 1
+                    });
+                cur_idx = Some(idx);
+            } else {
+                cur_idx = None;
             }
+        } else if let (Some(idx), Some((k, v))) = (cur_idx, line.split_once('=')) {
+            device_sections[idx].1.insert(k.trim().to_string(), v.trim().to_string());
         }
     }
+    let kv = device_sections
+        .iter()
+        .position(|(name, _)| name == "[device 1]")
+        .map(|i| device_sections.swap_remove(i).1)
+        .or_else(|| {
+            if device_sections.is_empty() {
+                None
+            } else {
+                Some(device_sections.remove(0).1)
+            }
+        })
+        .unwrap_or_default();
+
     let probes: usize = kv.get("total probes").and_then(|v| v.parse().ok()).unwrap_or(8);
     let unitsize: usize = kv.get("unitsize").and_then(|v| v.parse().ok()).unwrap_or(1);
     if unitsize == 0 {
         return Err(format!("Opening {label}: invalid unitsize 0"));
     }
-    let rate = kv.get("samplerate").and_then(|v| parse_rate(v)).unwrap_or(1_000_000);
+    let parsed_rate = kv.get("samplerate").and_then(|v| parse_rate(v));
+    let has_samplerate = parsed_rate.is_some();
+    let rate = rate_override.or(parsed_rate).unwrap_or(1_000_000);
     let base = kv.get("capturefile").cloned().unwrap_or_else(|| "logic-1".into());
-    let channels = probes.min(MAX_CHANNELS);
+    let channels = probes.min(unitsize.saturating_mul(8)).min(MAX_CHANNELS);
     let names: Vec<String> = (1..=channels)
         .map(|i| kv.get(&format!("probe{i}")).cloned().unwrap_or_else(|| format!("D{}", i - 1)))
         .collect();
@@ -691,23 +762,50 @@ pub fn load_sr_from_reader<R: Read + std::io::Seek>(
 
     let cap = Capture::new(rate, channels);
     let keep = unitsize_for_channels(channels);
-    let mut buf = Vec::new();
+    const STREAM_CHUNK_TARGET: usize = 4 * 1024 * 1024;
+    let chunk_bytes = (STREAM_CHUNK_TARGET / unitsize).max(1) * unitsize;
+    let mut read_buf = vec![0u8; chunk_bytes];
+    let mut carry: Vec<u8> = Vec::with_capacity(unitsize);
+    let mut repack_buf: Vec<u8> = Vec::new();
+    let copy_n = unitsize.min(keep);
+    let pad_n = keep.saturating_sub(unitsize);
+
     for (_, name) in parts {
-        buf.clear();
-        zip.by_name(&name).map_err(|x| e(&x))?.read_to_end(&mut buf).map_err(|x| e(&x))?;
-        if unitsize == keep {
-            cap.append(&buf);
-        } else {
-            // Repack each sample to `keep` bytes (truncating >64ch or zero-padding odd widths like 3/5/6/7 bytes).
-            let samples = buf.len() / unitsize;
-            let mut v = Vec::with_capacity(samples * keep);
-            let copy_n = unitsize.min(keep);
-            let pad_n = keep.saturating_sub(unitsize);
-            for s in buf.chunks_exact(unitsize) {
-                v.extend_from_slice(&s[..copy_n]);
-                v.resize(v.len() + pad_n, 0);
+        let mut entry = zip.by_name(&name).map_err(|x| e(&x))?;
+        loop {
+            let start = carry.len();
+            if start > 0 {
+                read_buf[..start].copy_from_slice(&carry);
+                carry.clear();
             }
-            cap.append(&v);
+            let n = entry.read(&mut read_buf[start..]).map_err(|x| e(&x))?;
+            if n == 0 {
+                if start > 0 {
+                    carry.extend_from_slice(&read_buf[..start]);
+                }
+                break;
+            }
+            let total = start + n;
+            let aligned_len = (total / unitsize) * unitsize;
+            if aligned_len > 0 {
+                let aligned = &read_buf[..aligned_len];
+                if unitsize == keep {
+                    cap.append(aligned);
+                } else {
+                    // Repack each sample to `keep` bytes (truncating >64ch or zero-padding odd widths like 3/5/6/7 bytes).
+                    let samples = aligned.len() / unitsize;
+                    repack_buf.clear();
+                    repack_buf.reserve(samples * keep);
+                    for s in aligned.chunks_exact(unitsize) {
+                        repack_buf.extend_from_slice(&s[..copy_n]);
+                        repack_buf.resize(repack_buf.len() + pad_n, 0);
+                    }
+                    cap.append(&repack_buf);
+                }
+            }
+            if aligned_len < total {
+                carry.extend_from_slice(&read_buf[aligned_len..total]);
+            }
         }
     }
 
@@ -765,7 +863,7 @@ pub fn load_sr_from_reader<R: Read + std::io::Seek>(
         }
     }
 
-    Ok((cap, names, session))
+    Ok(LoadedSr { capture: cap, names, session, has_samplerate })
 }
 
 /// Load a Value Change Dump (.vcd), FST (.fst), or GHW (.ghw) simulation file into a
@@ -1498,5 +1596,156 @@ Time(s),CLK,DATA\n\
         assert!(load_csv_bytes(b"; only comments\n\n", "comments.csv").is_err());
         assert!(load_csv_bytes(b"Time [s]\n0\n1\n", "nocols.csv").is_err());
         assert!(load_csv_bytes(&[0xff, 0xfe, 0x00], "binary.csv").is_err());
+    }
+
+    #[test]
+    fn sr_missing_samplerate_tracks_presence_and_supports_override() {
+        let path = std::env::temp_dir().join("edgewise-sr-no-rate.sr");
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("version", opts).unwrap();
+            zip.write_all(b"1").unwrap();
+            zip.start_file("metadata", opts).unwrap();
+            zip.write_all(b"[global]\nsigrok version = 0.2.0\n[device 1]\ncapturefile = logic-1\ntotal probes = 2\nunitsize = 1\nprobe1 = SCK\nprobe2 = SD\n").unwrap();
+            zip.start_file("logic-1", opts).unwrap();
+            zip.write_all(&[0x00, 0x01, 0x02, 0x03]).unwrap();
+            zip.finish().unwrap();
+        }
+
+        let loaded = load_sr_with_rate_override(&path, None).unwrap();
+        assert!(!loaded.has_samplerate);
+        assert_eq!(loaded.capture.snapshot().meta.samplerate, 1_000_000);
+        assert_eq!(loaded.names, vec!["SCK", "SD"]);
+
+        let overridden = load_sr_with_rate_override(&path, Some(16_000_000)).unwrap();
+        assert!(!overridden.has_samplerate);
+        assert_eq!(overridden.capture.snapshot().meta.samplerate, 16_000_000);
+        assert_eq!(overridden.capture.snapshot().len, 4);
+
+        assert!(load_sr_with_rate_override(&path, Some(0)).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sr_clamps_channels_to_unitsize_bits() {
+        let path = std::env::temp_dir().join("edgewise-sr-clamp-unitsize.sr");
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("version", opts).unwrap();
+            zip.write_all(b"1").unwrap();
+            zip.start_file("metadata", opts).unwrap();
+            zip.write_all(
+                b"[global]\nsigrok version = 0.2.0\n[device 1]\ndriver = ols\ncapturefile = logic-1\nunitsize = 1\ntotal probes = 32\nsamplerate = 50 MHz\nprobe1 = USB_DM\nprobe2 = USB_DP\nprobe3 = SPI_NCS\nprobe4 = SPI_SCK\nprobe5 = SPI_MOSI\nprobe6 = SPI_MISO\n",
+            ).unwrap();
+            zip.start_file("logic-1", opts).unwrap();
+            zip.write_all(&[0x05, 0x1A, 0x3F]).unwrap();
+            zip.finish().unwrap();
+        }
+
+        let loaded = load_sr_with_rate_override(&path, None).unwrap();
+        assert!(loaded.has_samplerate);
+        let snap = loaded.capture.snapshot();
+        assert_eq!(snap.meta.channels, 8);
+        assert_eq!(snap.meta.unitsize, 1);
+        assert_eq!(snap.meta.samplerate, 50_000_000);
+        assert_eq!(
+            loaded.names,
+            vec!["USB_DM", "USB_DP", "SPI_NCS", "SPI_SCK", "SPI_MOSI", "SPI_MISO", "D6", "D7"]
+        );
+        assert_eq!(snap.len, 3);
+        assert_eq!(snap.get(0), 0x05);
+        assert_eq!(snap.get(1), 0x1A);
+        assert_eq!(snap.get(2), 0x3F);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sr_v2_streams_across_unaligned_chunk_boundaries_and_device_fallback() {
+        let mut buf = Vec::new();
+        {
+            let cursor = std::io::Cursor::new(&mut buf);
+            let mut zip = zip::ZipWriter::new(cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("version", opts).unwrap();
+            zip.write_all(b"2").unwrap();
+            zip.start_file("metadata", opts).unwrap();
+            // No [device 1] — must fall back to [device 2].
+            zip.write_all(
+                b"[global]\nsigrok version=0.5.2\n[device 2]\ncapturefile=logic-1\ntotal probes=32\nsamplerate=4 MHz\nunitsize=4\nprobe1=A\n",
+            ).unwrap();
+            // 3 samples of 4 bytes split across unaligned zip chunks: 5 + 2 + 5 = 12 bytes.
+            zip.start_file("logic-1-1", opts).unwrap();
+            zip.write_all(&[0x11, 0x22, 0x33, 0x44, 0xAA]).unwrap();
+            zip.start_file("logic-1-2", opts).unwrap();
+            zip.write_all(&[0xBB, 0xCC]).unwrap();
+            zip.start_file("logic-1-3", opts).unwrap();
+            zip.write_all(&[0xDD, 0x01, 0x02, 0x03, 0x04]).unwrap();
+            zip.finish().unwrap();
+        }
+
+        let loaded = load_sr_from_reader_with_rate_override(std::io::Cursor::new(&buf), "split.sr", None).unwrap();
+        assert!(loaded.has_samplerate);
+        let snap = loaded.capture.snapshot();
+        assert_eq!(snap.meta.samplerate, 4_000_000);
+        assert_eq!(snap.meta.channels, 32);
+        assert_eq!(snap.meta.unitsize, 4);
+        assert_eq!(loaded.names[0], "A");
+        assert_eq!(snap.len, 3);
+        assert_eq!(snap.get(0), 0x4433_2211);
+        assert_eq!(snap.get(1), 0xDDCC_BBAA);
+        assert_eq!(snap.get(2), 0x0403_0201);
+
+        // Unsupported version must fail cleanly.
+        let mut bad = Vec::new();
+        {
+            let cursor = std::io::Cursor::new(&mut bad);
+            let mut zip = zip::ZipWriter::new(cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("version", opts).unwrap();
+            zip.write_all(b"99").unwrap();
+            zip.start_file("metadata", opts).unwrap();
+            zip.write_all(b"[device 1]\ncapturefile=logic-1\ntotal probes=8\nunitsize=1\n").unwrap();
+            zip.finish().unwrap();
+        }
+        let err = load_sr_bytes(&bad, "bad-ver.sr").err().expect("expected error for version 99");
+        assert!(err.contains("unsupported sigrok session version '99'"), "{err}");
+    }
+
+    #[test]
+    fn sr_streaming_handles_multi_buffer_repacked_unitsize() {
+        // Exceed 4 MiB streaming buffer with unitsize=3 (repacked to 4 bytes).
+        let n_samples = 1_500_000usize; // 4.5 MB raw
+        let mut raw = Vec::with_capacity(n_samples * 3);
+        for i in 0..n_samples {
+            let v = (i as u32).wrapping_mul(0x0101_0103) & 0x00FF_FFFF;
+            raw.extend_from_slice(&v.to_le_bytes()[..3]);
+        }
+        let mut buf = Vec::new();
+        {
+            let cursor = std::io::Cursor::new(&mut buf);
+            let mut zip = zip::ZipWriter::new(cursor);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("version", opts).unwrap();
+            zip.write_all(b"1").unwrap();
+            zip.start_file("metadata", opts).unwrap();
+            zip.write_all(b"[device 1]\ncapturefile=logic-1\ntotal probes=24\nsamplerate=1 MHz\nunitsize=3\n").unwrap();
+            zip.start_file("logic-1", opts).unwrap();
+            zip.write_all(&raw).unwrap();
+            zip.finish().unwrap();
+        }
+        let loaded = load_sr_from_reader_with_rate_override(std::io::Cursor::new(&buf), "big3.sr", None).unwrap();
+        let snap = loaded.capture.snapshot();
+        assert_eq!(snap.meta.channels, 24);
+        assert_eq!(snap.meta.unitsize, 4);
+        assert_eq!(snap.len as usize, n_samples);
+        for idx in [0usize, 1, 1_398_100, 1_398_101, 1_398_102, n_samples - 1] {
+            let want = ((idx as u32).wrapping_mul(0x0101_0103) & 0x00FF_FFFF) as u64;
+            assert_eq!(snap.get(idx as u64), want, "mismatch at sample {idx}");
+        }
     }
 }

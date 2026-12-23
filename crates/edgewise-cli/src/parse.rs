@@ -146,10 +146,140 @@ pub fn parse_pulse_trigger(spec: &str) -> Result<PulseTrigger, CliError> {
     Ok(PulseTrigger { channel, high, mode, duration_s })
 }
 
-/// Parse one or more decoder config arguments (file paths or inline JSON).
+fn resolve_channel_field(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    channel_names: &[String],
+    channel_count: usize,
+    ctx: &str,
+) -> Result<(), CliError> {
+    let Some(val) = map.get(key) else {
+        return Ok(());
+    };
+    if val.is_null() {
+        return Ok(());
+    }
+    let ch_ref: ChannelRef = serde_json::from_value(val.clone())
+        .map_err(|e| CliError(format!("Invalid channel '{key}' in {ctx}: {e}")))?;
+    let idx = ch_ref.resolve(channel_names, channel_count, &format!("{ctx} '{key}'"))?;
+    map.insert(key.to_string(), serde_json::Value::from(idx));
+    Ok(())
+}
+
+fn validate_decoder_channels(cfg: &DecoderConfig, channel_count: usize, ctx: &str) -> Result<(), CliError> {
+    let cap = channel_count.min(MAX_CHANNELS);
+    let check = |idx: u8, field: &str| -> Result<(), CliError> {
+        if (idx as usize) >= cap {
+            return Err(CliError(format!(
+                "{ctx} '{field}' channel index {idx} out of range (capture has {cap} channels)"
+            )));
+        }
+        Ok(())
+    };
+    let check_opt = |opt: Option<u8>, field: &str| -> Result<(), CliError> {
+        match opt {
+            Some(idx) => check(idx, field),
+            None => Ok(()),
+        }
+    };
+    match cfg {
+        DecoderConfig::Uart(c) => check(c.channel, "channel"),
+        DecoderConfig::I2c(c) => {
+            check(c.scl, "scl")?;
+            check(c.sda, "sda")
+        }
+        DecoderConfig::Spi(c) => {
+            check(c.clk, "clk")?;
+            check_opt(c.mosi, "mosi")?;
+            check_opt(c.miso, "miso")?;
+            check_opt(c.cs, "cs")
+        }
+        DecoderConfig::Can(c) => check(c.channel, "channel"),
+        DecoderConfig::OneWire(c) => check(c.channel, "channel"),
+        DecoderConfig::I2s(c) => {
+            check(c.sck, "sck")?;
+            check(c.ws, "ws")?;
+            check(c.sd, "sd")
+        }
+        DecoderConfig::Parallel(c) => {
+            for (i, &ch) in c.channels.iter().enumerate() {
+                check(ch, &format!("channels[{i}]"))?;
+            }
+            check_opt(c.clk, "clk")?;
+            check_opt(c.enable, "enable")
+        }
+        DecoderConfig::Ws2812(c) => check(c.channel, "channel"),
+        DecoderConfig::Pwm(c) => check(c.channel, "channel"),
+    }
+}
+
+fn parse_single_decoder_config(
+    value: serde_json::Value,
+    channel_names: &[String],
+    channel_count: usize,
+    ctx: &str,
+) -> Result<DecoderConfig, CliError> {
+    let serde_json::Value::Object(mut map) = value else {
+        return Err(CliError(format!("Invalid decoder config in {ctx}: expected a JSON object")));
+    };
+    let kind = map
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase());
+    match kind.as_deref() {
+        Some("uart") => {
+            resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "tx", channel_names, channel_count, ctx)?;
+        }
+        Some("i2c") => {
+            resolve_channel_field(&mut map, "scl", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "sda", channel_names, channel_count, ctx)?;
+        }
+        Some("spi") => {
+            resolve_channel_field(&mut map, "clk", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "mosi", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "miso", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "cs", channel_names, channel_count, ctx)?;
+        }
+        Some("can") | Some("onewire") | Some("ws2812") | Some("pwm") => {
+            resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
+        }
+        Some("i2s") => {
+            resolve_channel_field(&mut map, "sck", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "ws", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "sd", channel_names, channel_count, ctx)?;
+        }
+        Some("parallel") => {
+            resolve_channel_field(&mut map, "clk", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "enable", channel_names, channel_count, ctx)?;
+            if let Some(ch_val) = map.get_mut("channels") {
+                if let serde_json::Value::Array(arr) = ch_val {
+                    for (i, item) in arr.iter_mut().enumerate() {
+                        let ch_ref: ChannelRef = serde_json::from_value(item.clone())
+                            .map_err(|e| CliError(format!("Invalid channel 'channels[{i}]' in {ctx}: {e}")))?;
+                        let idx = ch_ref.resolve(channel_names, channel_count, &format!("{ctx} 'channels[{i}]'"))?;
+                        *item = serde_json::Value::from(idx);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let cfg: DecoderConfig = serde_json::from_value(serde_json::Value::Object(map))
+        .map_err(|e| CliError(format!("Invalid decoder config in {ctx}: {e}")))?;
+    validate_decoder_channels(&cfg, channel_count, ctx)?;
+    Ok(cfg)
+}
+
+/// Parse one or more decoder config arguments (file paths or inline JSON),
+/// resolving numeric indices or probe names and validating channel bounds.
 /// Each JSON document may be a single DecoderConfig, an array of DecoderConfig,
 /// or an object `{ "decoders": [ ... ] }`.
-pub fn load_decoder_configs(inputs: &[String]) -> Result<Vec<DecoderConfig>, CliError> {
+pub fn load_decoder_configs(
+    inputs: &[String],
+    channel_names: &[String],
+    channel_count: usize,
+) -> Result<Vec<DecoderConfig>, CliError> {
     let mut out = Vec::new();
     for raw in inputs {
         let trimmed = raw.trim();
@@ -166,20 +296,27 @@ pub fn load_decoder_configs(inputs: &[String]) -> Result<Vec<DecoderConfig>, Cli
         match value {
             serde_json::Value::Array(arr) => {
                 for (i, item) in arr.into_iter().enumerate() {
-                    let cfg: DecoderConfig = serde_json::from_value(item)
-                        .map_err(|e| CliError(format!("Invalid decoder config #{i} in {label}: {e}")))?;
-                    out.push(cfg);
+                    let ctx = format!("decoder config #{i} in {label}");
+                    out.push(parse_single_decoder_config(item, channel_names, channel_count, &ctx)?);
                 }
             }
             serde_json::Value::Object(mut map) => {
                 if let Some(decs) = map.remove("decoders") {
-                    let list: Vec<DecoderConfig> = serde_json::from_value(decs)
-                        .map_err(|e| CliError(format!("Invalid 'decoders' array in {label}: {e}")))?;
-                    out.extend(list);
+                    let serde_json::Value::Array(arr) = decs else {
+                        return Err(CliError(format!("Invalid 'decoders' array in {label}: expected an array")));
+                    };
+                    for (i, item) in arr.into_iter().enumerate() {
+                        let ctx = format!("decoder config #{i} in {label}");
+                        out.push(parse_single_decoder_config(item, channel_names, channel_count, &ctx)?);
+                    }
                 } else {
-                    let cfg: DecoderConfig = serde_json::from_value(serde_json::Value::Object(map))
-                        .map_err(|e| CliError(format!("Invalid decoder config in {label}: {e}")))?;
-                    out.push(cfg);
+                    let ctx = format!("decoder config in {label}");
+                    out.push(parse_single_decoder_config(
+                        serde_json::Value::Object(map),
+                        channel_names,
+                        channel_count,
+                        &ctx,
+                    )?);
                 }
             }
             _ => {
@@ -414,5 +551,54 @@ mod tests {
         assert!(!pt.high);
         assert_eq!(pt.mode, PulseMode::Greater);
         assert!((pt.duration_s - 25e-6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn decoder_config_resolves_probe_names_and_validates_bounds() {
+        let names: Vec<String> = vec!["SCL".into(), "SDA".into(), "SCK".into(), "MOSI".into()];
+
+        let list = load_decoder_configs(
+            &[
+                r#"{"kind":"i2c","scl":"scl","sda":"SDA","format":"hex"}"#.into(),
+                r#"[{"kind":"spi","clk":"SCK","mosi":"MOSI","miso":null,"cs":"D3"}]"#.into(),
+                r#"{"decoders":[{"kind":"parallel","channels":["SCL","SDA",2]}]}"#.into(),
+            ],
+            &names,
+            4,
+        )
+        .unwrap();
+        assert_eq!(list.len(), 3);
+        match &list[0] {
+            DecoderConfig::I2c(c) => {
+                assert_eq!(c.scl, 0);
+                assert_eq!(c.sda, 1);
+            }
+            other => panic!("expected i2c, got {other:?}"),
+        }
+        match &list[1] {
+            DecoderConfig::Spi(c) => {
+                assert_eq!(c.clk, 2);
+                assert_eq!(c.mosi, Some(3));
+                assert_eq!(c.miso, None);
+                assert_eq!(c.cs, Some(3));
+            }
+            other => panic!("expected spi, got {other:?}"),
+        }
+        match &list[2] {
+            DecoderConfig::Parallel(c) => assert_eq!(c.channels, vec![0, 1, 2]),
+            other => panic!("expected parallel, got {other:?}"),
+        }
+
+        // Out-of-range integer channel index must fail cleanly.
+        let err_oob = load_decoder_configs(&[r#"{"kind":"i2c","scl":20,"sda":1}"#.into()], &names, 4).unwrap_err();
+        assert!(err_oob.0.contains("out of range"), "{err_oob}");
+
+        // Unknown probe name must fail cleanly.
+        let err_name = load_decoder_configs(&[r#"{"kind":"i2c","scl":"NOPE","sda":1}"#.into()], &names, 4).unwrap_err();
+        assert!(err_name.0.contains("NOPE"), "{err_name}");
+
+        // Defaulted channel index beyond capture channel count must fail cleanly.
+        let err_def = load_decoder_configs(&[r#"{"kind":"i2c"}"#.into()], &["ONLY".into()], 1).unwrap_err();
+        assert!(err_def.0.contains("out of range"), "{err_def}");
     }
 }
