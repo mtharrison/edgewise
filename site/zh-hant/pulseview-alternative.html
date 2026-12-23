@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edgewise vs. PulseView：開源邏輯分析儀完整比較與遷移指南</title>
+  <meta name="description" content="從 PulseView 遷移到 Edgewise：原生 Apple Silicon macOS 安裝檔、Windows 免 Zadig 自動裝驅動、Linux udev 設定、FX2 / Saleae 相容板支援、沿用 sigrok 解碼器、.sr 雙向相容，並一次取代 PulseView + GTKWave。">
+  <link rel="canonical" href="https://edgewiselogic.dev/zh-hant/pulseview-alternative.html">
+  <link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/pulseview-alternative.html">
+  <link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/pulseview-alternative.html">
+  <link rel="alternate" hreflang="zh-Hans" href="https://edgewiselogic.dev/zh-hans/pulseview-alternative.html">
+  <link rel="alternate" hreflang="x-default" href="https://edgewiselogic.dev/pulseview-alternative.html">
+  <link rel="icon" href="/favicon.ico" sizes="48x48">
+  <link rel="icon" type="image/png" sizes="96x96" href="/assets/favicon-96.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/logo.svg">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+
+  <meta property="og:type" content="article">
+  <meta property="og:locale" content="zh_TW">
+  <meta property="og:locale:alternate" content="zh_HK">
+  <meta property="og:locale:alternate" content="zh_SG">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:site_name" content="Edgewise">
+  <meta property="og:title" content="Edgewise vs. PulseView：開源邏輯分析儀完整比較與遷移指南">
+  <meta property="og:description" content="無縫替代 PulseView：提供原生 Apple Silicon macOS 安裝檔、Windows 免 Zadig WinUSB 輔助安裝、FX2 / Saleae 相容板支援、堆疊式 sigrok 解碼器、.sr 雙向相容及 FST/VCD/GHW 模擬檢視。">
+  <meta property="og:url" content="https://edgewiselogic.dev/zh-hant/pulseview-alternative.html">
+  <meta property="og:image" content="https://edgewiselogic.dev/assets/screenshot.png">
+  <meta property="og:image:alt" content="Edgewise 開源邏輯分析儀介面，顯示 UART、I2C、SPI 與 PWM 解碼訊號">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Edgewise vs. PulseView：開源邏輯分析儀完整比較與遷移指南">
+  <meta name="twitter:description" content="現代化 MIT 授權 PulseView 替代方案，支援 macOS Apple Silicon、免 Zadig 的 Windows 與 Linux。相容 .sr 擷取檔與 130+ 款 sigrok Python 解碼器。">
+  <meta name="twitter:image" content="https://edgewiselogic.dev/assets/screenshot.png">
+
+  <link rel="stylesheet" href="../styles.css">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('edgewise-theme');
+        if (t === 'dark' || t === 'light') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Edgewise",
+    "inLanguage": "zh-Hant",
+    "description": "以 Rust 與 Electron/React 打造的 MIT 授權開源邏輯分析儀與現代化 PulseView 替代方案。",
+    "url": "https://edgewiselogic.dev/zh-hant/",
+    "downloadUrl": "https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1",
+    "screenshot": "https://edgewiselogic.dev/assets/screenshot.png",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Windows, Linux",
+    "softwareVersion": "1.0.0-beta.1",
+    "license": "https://opensource.org/licenses/MIT",
+    "codeRepository": "https://github.com/mtharrison/edgewise",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "inLanguage": "zh-Hant",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Edgewise 支援約 US$5 的 FX2 / Saleae 相容邏輯分析儀嗎？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "支援。Edgewise 透過 nusb 原生驅動 CY7C68013A FX2 開發板，並使用安裝檔內建的 sigrok 開源 fx2lafw 韌體（附 GPL-2.0-or-later 授權與原始碼壓縮檔），在首次擷取時自動上傳韌體。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "在 Windows 上使用 FX2 邏輯分析儀需要 Zadig 嗎？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "不需要。Edgewise 隨附選填的白名單制 WinUSB 驅動安裝輔助程式（crates/edgewise-winusb，基於 libwdi），可從 NSIS 安裝程式或應用程式內橫幅僅針對已知的 FX2 與 Saleae VID:PID 綁定 WinUSB。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Edgewise 提供原生 macOS Apple Silicon 安裝檔嗎？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "有。GitHub Releases 提供預編譯的 arm64（Apple Silicon）與 x64（Intel）.dmg 安裝檔，透過 nusb 直接存取 USB，無需 Rosetta、Homebrew Qt 編譯或手動建置 libsigrok。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Edgewise 可以開啟與儲存 PulseView 的 .sr 擷取檔嗎？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "可以。Edgewise 可原生開啟既有 .sr 封裝檔並保留通道名稱、取樣率與數位／類比資料流。儲存時會將選填的工作區中繼資料寫入 edgewise.json 項目，PulseView 與 sigrok-cli 會自動忽略並照常開啟。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Edgewise 如何在維持 MIT 授權的同時執行 sigrok 的 130+ 款 Python 解碼器？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Edgewise 透過獨立行程的 Python 工作程序以 NDJSON IPC 執行 sigrokdecode API v3 解碼器（包含堆疊式 OUTPUT_PYTHON 串接），不將任何 GPL 程式碼連結進採 MIT 授權的 crates/logic-core。這些解碼器未隨附於安裝檔中，需自行具備 Python 3 與 sigrok／PulseView 安裝，或手動指定 sigrok 解碼器資料夾。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Edgewise 可以同時取代 PulseView 與 GTKWave 嗎？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "可以。除了即時硬體擷取外，Edgewise 亦透過 wellen 開啟 .fst、.vcd 與 .ghw RTL 模擬檔，提供延遲載入的 $scope 階層瀏覽、匯流排菱形顯示、四態 X/Z 標記與模擬對硬體波形比對。"
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳至主要內容</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="../assets/logo.svg" alt="Edgewise 標誌" width="26" height="26">
+        <span>Edgewise</span>
+      </a>
+      <nav class="nav" aria-label="主導覽">
+        <a href="./#features">功能特色</a>
+        <a href="./#comparison">工具比較</a>
+        <a href="./pulseview-alternative.html" aria-current="page">PulseView 指南</a>
+        <a href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">版本下載</a>
+        <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+        <div class="lang-switch" role="navigation" aria-label="切換語言">
+          <a href="../pulseview-alternative.html" hreflang="en" lang="en">EN</a>
+          <a href="./pulseview-alternative.html" hreflang="zh-Hant" lang="zh-Hant" aria-current="true">繁體</a>
+          <a href="../zh-hans/pulseview-alternative.html" hreflang="zh-Hans" lang="zh-Hans">简体</a>
+        </div>
+        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="切換配色主題">主題</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container container-narrow">
+        <div class="eyebrow">
+          <span class="eyebrow-dot" aria-hidden="true"></span>
+          <span>PulseView 替代方案與遷移指南 · v1.0.0-beta.1</span>
+        </div>
+        <h1>Edgewise vs. PulseView</h1>
+        <p class="hero-lead">
+          Edgewise 是一款採用 MIT 授權、以 Rust 與 Electron/React 打造的開源邏輯分析儀。其設計目標是成為日常硬體除錯中可無縫取代 <strong>PulseView</strong> 的現代化方案 — 同時還能開啟 <strong>GTKWave</strong> 模擬波形（<code>.fst</code>、<code>.vcd</code>、<code>.ghw</code>），並透過獨立的 <code>edgewise</code> CLI 執行無介面的 CI 自動檢查。
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" data-os-download href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">下載 v1.0.0-beta.1</a>
+          <a class="btn" href="./#comparison">完整功能比較表</a>
+          <a class="btn" href="./">返回首頁總覽</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container container-narrow prose">
+        <h2 id="platform-setup">平台安裝與設定（macOS、Windows、Linux）</h2>
+        <p>預編譯的桌面版安裝檔與獨立 CLI 壓縮檔均發佈於 <a href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">GitHub Releases</a>。</p>
+
+        <h3>macOS（Apple Silicon 與 Intel）</h3>
+        <ul>
+          <li>直接下載原生 <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-arm64.dmg"><code>arm64</code>（Apple Silicon）</a>或 <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-x64.dmg"><code>x64</code>（Intel）</a><code>.dmg</code> — 無需 Rosetta、Homebrew Qt 編譯或手動建置 <code>libsigrok</code>。</li>
+          <li>原生 USB 裝置（FX2、Saleae Logic&nbsp;8、Sipeed SLogic）透過 <code>nusb</code> 直接通訊，不需安裝任何核心延伸模組（kext）。</li>
+          <li>Raspberry Pi Pico（<code>sigrok-pico</code> / <code>gusmanb</code>）透過 macOS 標準 USB CDC 序列埠連線。</li>
+        </ul>
+
+        <h3 id="windows-setup">Windows（免用 Zadig）</h3>
+        <ul>
+          <li>下載 <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-win-x64.exe"><code>.exe</code> NSIS 安裝程式</a>。</li>
+          <li>Edgewise 內建選填、白名單制的 WinUSB 驅動安裝輔助程式（<code>crates/edgewise-winusb</code>，基於 <code>libwdi</code>），只會將 WinUSB 綁定到已知的 FX2 與 Saleae VID:PID。</li>
+          <li>在安裝過程中或當板子需要 WinUSB 時透過應用程式內橫幅執行即可 — 免去手動下載 Zadig，也不必猜測該替換哪個 USB 介面。</li>
+          <li>Edgewise 的原生 FX2 驅動會在 bulk IN 端點啟用 WinUSB <code>RAW_IO</code> 並配置專用讀取執行緒，確保擷取不掉資料。</li>
+          <li>Windows 版本目前尚未進行程式碼簽章，SmartScreen 可能會顯示未知的發行者：請選擇<strong>其他資訊 → 仍要執行</strong>。Windows&nbsp;11 上的「智慧應用程式控制」仍可能會封鎖部分功能。</li>
+        </ul>
+
+        <h3 id="linux-usb-access">Linux（<code>AppImage</code> 與 <code>.deb</code>）</h3>
+        <ul>
+          <li>下載 <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-x86_64.AppImage"><code>.AppImage</code></a> 或 <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-amd64.deb"><code>.deb</code></a> 套件。</li>
+          <li>Linux 需要先設定 <code>udev</code> 規則（授予裝置存取權限的系統設定），一般使用者才能開啟 USB 分析儀。beta&nbsp;4 之後的 <code>.deb</code> 套件會自動安裝<a href="https://github.com/mtharrison/edgewise/blob/main/build/linux/60-edgewise.rules">該規則</a>。若使用 AppImage、CLI 或較舊的 <code>.deb</code>，請先手動加入一次，再重新插拔分析儀：</li>
+        </ul>
+        <pre><code>curl -fsSL https://raw.githubusercontent.com/mtharrison/edgewise/main/build/linux/60-edgewise.rules | sudo tee /etc/udev/rules.d/60-edgewise.rules
+sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
+
+        <h2 id="hardware-compatibility">硬體相容性：FX2、Saleae 相容板與 sigrok 裝置</h2>
+        <p>Edgewise 支援大多數 PulseView 使用者實驗桌上已有的硬體：</p>
+        <ul>
+          <li><strong>約 US$5 的 FX2 /「Saleae 相容板」（<code>CY7C68013A</code>，8 通道 @ 24&nbsp;MHz）</strong>：透過 <code>nusb</code> 搭配 sigrok 開源 <code>fx2lafw</code> 韌體原生驅動。安裝檔已內建 <code>fx2lafw</code>（含 GPL-2.0-or-later 授權與原始碼壓縮檔），因此裸板在首次擷取時會自動上傳韌體。搜尋順序為：Edgewise 韌體資料夾（<code>File → Open Firmware Folder</code>）、內建副本、既有的 PulseView / <code>sigrok-firmware</code> 路徑。</li>
+          <li><strong>原廠 Saleae Logic&nbsp;8（第二代，<code>21a9:1004</code>）</strong>：8 個數位通道全數原生支援最高 25&nbsp;MS/s。Edgewise 不會散佈 Saleae 的韌體或 FPGA 位元流；首次擷取前會先詢問您的同意，再從本機已安裝的 Saleae Logic&nbsp;2 複製。擷取期間請關閉 Saleae Logic&nbsp;2。</li>
+          <li><strong>Raspberry Pi Pico</strong>：原生支援透過 USB CDC 序列埠連接 <code>sigrok-pico</code> 與 <code>gusmanb/logicanalyzer</code> V6.0+ 韌體。</li>
+          <li><strong>Sipeed SLogic</strong>：提供 <strong>SLogic Combo&nbsp;8</strong>（最高 160&nbsp;MS/s）與 <strong>SLogic16U3</strong>（透過 USB&nbsp;3.0 最高 800&nbsp;MS/s）原生 USB 驅動，並可在 UI 與 CLI 中設定 <code>0.0–6.0&nbsp;V</code> 電壓門檻。</li>
+          <li><strong>DSLogic、Kingst、OLS 及其他 <code>sigrok-cli</code> 分析儀</strong>：安裝 <a href="https://sigrok.org/wiki/Downloads"><code>sigrok-cli</code></a> 後，Edgewise 會自動偵測並從所有 sigrok 支援的硬體進行擷取。FX2 板卡會同時出現在原生與 <code>sigrok-cli</code> 清單中，方便您比較兩種路徑。</li>
+        </ul>
+
+        <h2 id="sigrok-decoders">沿用 sigrok 的 130+ 款 Python 解碼器（無 GPL 授權感染風險）</h2>
+        <p>Edgewise 提供三個層級的協定解碼器：</p>
+        <ol>
+          <li><strong>9 款原生 Rust 解碼器</strong>（UART、I²C、SPI、CAN&nbsp;2.0A/B、1-Wire、I²S、Parallel、WS2812、PWM）— 支援即時搜尋、RGB 色票預覽、CRC-15 校驗與一鍵自動偵測（<code>⌘⇧A</code>）。</li>
+          <li><strong>130+ 款 sigrok Python 解碼器（含堆疊式解碼器）</strong>— 透過獨立行程的 Python <code>sigrokdecode</code> API&nbsp;v3 宿主程序（<code>resources/sigrok-host</code>）經由 NDJSON IPC 執行，支援 64 通道轉換事件與可搶佔式取消。原生 Rust 解碼器（<code>i2c</code>、<code>spi</code>、<code>uart</code>、<code>onewire_link</code>、<code>can</code>）與 Python 解碼器皆支援 <code>OUTPUT_PYTHON</code> 堆疊訊框串接。解碼器未隨安裝檔附帶：您需要 Python 3 與 sigrok 解碼器資料夾。Edgewise 會自動偵測標準 PulseView 與 sigrok 安裝路徑，亦可於 <strong>Analyzers → More → Folder…</strong> 手動指定。</li>
+          <li><strong>自訂 JavaScript 解碼器與腳本</strong> — 在隔離的 <code>node:vm</code> 執行環境中支援原始或堆疊式解碼器熱重載（詳見 <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md"><code>examples/scripts/README.md</code></a>）。</li>
+        </ol>
+        <div class="callout">
+          <p><strong>MIT 授權安全邊界：</strong>由於 Python <code>sigrokdecode</code> 工作程序以獨立行程透過 NDJSON IPC 運作，沒有任何 GPL 程式碼會被連結進 Edgewise 採 MIT 授權的 <code>crates/logic-core</code>。</p>
+        </div>
+
+        <h2 id="sr-sessions">開啟與儲存 <code>.sr</code> 工作階段檔案</h2>
+        <p>Edgewise 原生讀寫標準 sigrok <code>.sr</code> 壓縮封裝檔（<code>⌘O</code> / <code>⌘S</code>）：</p>
+        <ul>
+          <li><strong>開啟 PulseView 擷取檔</strong>：直接載入任何 <code>.sr</code> 檔案，通道名稱、取樣率與數位／類比取樣資料會立即匯入。</li>
+          <li><strong>儲存向下相容的工作階段</strong>：當您在 Edgewise 中儲存 <code>.sr</code> 檔案時，工作區狀態（標記、書籤、通道配色、排序、解碼器設定）會寫入 <code>.sr</code> zip 封裝內選填的 <code>edgewise.json</code> 項目（已清除本機檔案路徑與機密資訊）。PulseView 與 <code>sigrok-cli</code> 會忽略未知項目並正常開啟波形。</li>
+        </ul>
+
+        <h2 id="pulseview-and-gtkwave">以單一工作流程取代 PulseView + GTKWave</h2>
+        <p>許多嵌入式與 FPGA 團隊必須在 PulseView（實機量測）與 GTKWave（Verilator、Icarus Verilog、GHDL 或 cocotb 模擬）之間來回切換。Edgewise 在同一個介面中涵蓋兩者：</p>
+        <ul>
+          <li><strong>原生 RTL 波形載入</strong>：透過 <code>wellen</code> 直接開啟 <code>.fst</code>、<code>.vcd</code> 與 <code>.ghw</code> 檔案，在可搜尋的<strong>訊號選取器（Signal Picker）</strong>中延遲展開 <code>$scope</code> 階層，並以斜角<strong>匯流排菱形</strong>搭配<strong>四態 <code>X</code> / <code>Z</code></strong> 標記檢視多位元向量。</li>
+          <li><strong>模擬對硬體波形比對（Sim-vs-Hardware Diff）</strong>：在 <strong>Diff</strong> 分頁中將 <code>.fst</code>、<code>.vcd</code> 或 <code>.ghw</code> 模擬波形釘選為<strong>黃金參考（Golden Reference）</strong>，再以半透明<strong>幽靈疊加（Ghost Overlays）</strong>、邊緣偏移容忍值與 <strong>Myers 協定差異比對</strong>直接對照實機擷取，標示如 <code>ACK → NACK</code> 等回歸問題。</li>
+          <li><strong>時序規範與 CI 門禁</strong>：在 <code>.edgewise/contracts.json</code> 中定義 setup、hold、handshake 與脈寬範圍，於波形上互動式驗證，並透過獨立的 <a href="https://github.com/mtharrison/edgewise/blob/main/docs/cli.md"><code>edgewise</code> CLI</a> 在 GitHub Actions 中執行相同的規範與比對檢查。</li>
+        </ul>
+
+        <h2 id="faq">常見問題</h2>
+        <div class="faq-list">
+          <div class="faq-item">
+            <h3>Edgewise 支援約 US$5 的 FX2 / Saleae 相容邏輯分析儀嗎？</h3>
+            <p>支援。CY7C68013A FX2 開發板會透過 <code>nusb</code> 搭配內建的 <code>fx2lafw</code> 韌體原生驅動，並在首次擷取時自動上傳韌體。</p>
+          </div>
+          <div class="faq-item">
+            <h3>在 Windows 上需要 Zadig 嗎？</h3>
+            <p>不需要。Edgewise 內建選填的白名單制 <code>libwdi</code> WinUSB 輔助程式，可從安裝程式或應用程式內橫幅僅針對已知的 FX2 與 Saleae VID:PID 綁定 WinUSB。</p>
+          </div>
+          <div class="faq-item">
+            <h3>有提供原生 macOS Apple Silicon 安裝檔嗎？</h3>
+            <p>有。GitHub Releases 上同時發佈 <code>arm64</code>（Apple Silicon）與 <code>x64</code>（Intel）<code>.dmg</code> 安裝檔，透過 <code>nusb</code> 直接支援 USB。</p>
+          </div>
+          <div class="faq-item">
+            <h3>PulseView 還能開啟 Edgewise 儲存的 <code>.sr</code> 檔案嗎？</h3>
+            <p>可以。Edgewise 寫入標準 sigrok <code>.sr</code> 壓縮檔，選填的工作區狀態則存放在 <code>edgewise.json</code> 項目中，PulseView 與 <code>sigrok-cli</code> 會安全忽略。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-row">
+        <div>Edgewise <code>v1.0.0-beta.1</code> · MIT 授權</div>
+        <div class="footer-links">
+          <a href="./">首頁總覽</a>
+          <a href="https://github.com/mtharrison/edgewise/releases">版本下載</a>
+          <a href="https://github.com/mtharrison/edgewise/blob/main/docs/cli.md">CLI 文件</a>
+          <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md">腳本文件</a>
+          <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+          <a href="../pulseview-alternative.html" hreflang="en" lang="en">English</a>
+          <a href="../zh-hans/pulseview-alternative.html" hreflang="zh-Hans" lang="zh-Hans">简体中文</a>
+        </div>
+      </div>
+      <p class="footer-note">
+        macOS 版本已進行程式碼簽章並通過 Apple 公證。Windows 版本目前尚未簽章：請參閱 <a href="#windows-setup">Windows 安裝說明</a>。
+      </p>
+      <p class="footer-note">
+        Edgewise 為獨立的開源專案，與 Saleae, Inc. 無任何關聯，亦未受其贊助或背書。「Saleae」與「Logic」為 Saleae, Inc. 之商標，於此僅用於標示相容的硬體與軟體。
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('theme-toggle');
+      if (!btn) return;
+      function effectiveTheme() {
+        var attr = document.documentElement.getAttribute('data-theme');
+        if (attr === 'dark' || attr === 'light') return attr;
+        return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      }
+      function syncLabel() {
+        var current = effectiveTheme();
+        btn.textContent = current === 'dark' ? '淺色主題' : '深色主題';
+        btn.setAttribute('aria-pressed', current === 'light' ? 'true' : 'false');
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var next = effectiveTheme() === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('edgewise-theme', next); } catch (e) {}
+        syncLabel();
+      });
+    })();
+  </script>
+  <script src="../download.js" defer></script>
+</body>
+</html>

@@ -36,6 +36,30 @@
   color-scheme: dark;
 }
 
+:lang(zh-Hant) {
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang TC', 'Hiragino Sans CNS', 'Microsoft JhengHei', 'Noto Sans TC', 'Segoe UI', sans-serif;
+}
+
+:lang(zh-Hans) {
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', 'Segoe UI', sans-serif;
+}
+
+:lang(zh) h1 {
+  letter-spacing: -0.01em;
+  line-height: 1.24;
+  text-wrap: balance;
+}
+
+:lang(zh) h2 {
+  letter-spacing: -0.005em;
+  line-height: 1.3;
+}
+
+:lang(zh) .hero-lead,
+:lang(zh) .section-lead {
+  line-height: 1.7;
+}
+
 @media (prefers-color-scheme: light) {
   :root:not([data-theme='dark']) {
     --bg: #ffffff;
@@ -238,12 +262,49 @@ pre code {
 .nav a {
   color: var(--text-2);
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .nav a:hover,
 .nav a[aria-current='page'] {
   color: var(--text);
   text-decoration: none;
+}
+
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.lang-switch a {
+  padding: 0.3rem 0.5rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--text-2);
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.lang-switch a + a {
+  border-left: 1px solid var(--border);
+}
+
+.lang-switch a:hover {
+  background: var(--panel-2);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.lang-switch a[aria-current='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
 }
 
 .theme-toggle {
@@ -258,6 +319,7 @@ pre code {
   font: inherit;
   font-size: 0.82rem;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
@@ -819,15 +881,10 @@ thead th.col-edgewise {
 }
 
 @media (max-width: 900px) {
-  .card-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 680px) {
   .header-inner {
     height: auto;
-    padding: 0.7rem 0;
+    padding-top: 0.7rem;
+    padding-bottom: 0.7rem;
     flex-wrap: wrap;
   }
 
@@ -837,6 +894,12 @@ thead th.col-edgewise {
     flex-wrap: wrap;
   }
 
+  .card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
   .hero {
     padding: 2.75rem 0 2.5rem;
   }

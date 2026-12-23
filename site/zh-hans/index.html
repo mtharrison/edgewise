@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta name="google-site-verification" content="HV3OD-ECG2qUAZQ7nXmFzQVxcbIp0UfXoF7gnBoReuw" />
+  <meta name="google-site-verification" content="CmyZVczWR4juhk9lCTU6HQEQ4DUKXTLQzhZRxwi6uRE" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edgewise：开源逻辑分析仪与 PulseView 现代化替代方案</title>
+  <meta name="description" content="免费开源的跨平台逻辑分析仪（macOS、Windows、Linux）。支持 FX2 / Saleae 兼容板、Saleae Logic 8、Raspberry Pi Pico、Sipeed SLogic 与 sigrok 硬件。内置 9 款协议解码器，并可复用 sigrok 的 130+ 款解码器。">
+  <link rel="canonical" href="https://edgewiselogic.dev/zh-hans/">
+  <link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/">
+  <link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/">
+  <link rel="alternate" hreflang="zh-Hans" href="https://edgewiselogic.dev/zh-hans/">
+  <link rel="alternate" hreflang="x-default" href="https://edgewiselogic.dev/">
+  <link rel="icon" href="/favicon.ico" sizes="48x48">
+  <link rel="icon" type="image/png" sizes="96x96" href="/assets/favicon-96.png">
+  <link rel="icon" type="image/svg+xml" href="../assets/logo.svg">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_SG">
+  <meta property="og:locale:alternate" content="zh_TW">
+  <meta property="og:locale:alternate" content="zh_HK">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:site_name" content="Edgewise">
+  <meta property="og:title" content="Edgewise：开源逻辑分析仪与 PulseView 现代化替代方案">
+  <meta property="og:description" content="60 fps Rust 逻辑分析仪，支持 FX2、Saleae Logic 8、Pico、SLogic 与 sigrok 硬件。64 数字通道 + 模拟轨、内置 + sigrok 解码器、FST/VCD/GHW 仿真文件、波形对比、时序约束与 CLI。">
+  <meta property="og:url" content="https://edgewiselogic.dev/zh-hans/">
+  <meta property="og:image" content="https://edgewiselogic.dev/assets/screenshot.png">
+  <meta property="og:image:alt" content="Edgewise 逻辑分析仪界面：展示混合信号采集、自动检测的 UART、I2C、SPI 与 PWM 解码器、同步模拟轨及总览标记">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Edgewise：开源逻辑分析仪与 PulseView 现代化替代方案">
+  <meta name="twitter:description" content="60 fps Rust 逻辑分析仪，支持 FX2、Saleae Logic 8、Pico、SLogic 与 sigrok 硬件。64 数字通道 + 模拟轨、内置 + sigrok 解码器、FST/VCD/GHW 仿真与 CLI。">
+  <meta name="twitter:image" content="https://edgewiselogic.dev/assets/screenshot.png">
+
+  <link rel="stylesheet" href="../styles.css">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('edgewise-theme');
+        if (t === 'dark' || t === 'light') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "Edgewise",
+    "alternateName": ["Edgewise Logic", "edgewiselogic.dev"],
+    "inLanguage": "zh-Hans",
+    "url": "https://edgewiselogic.dev/zh-hans/"
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Edgewise",
+    "inLanguage": "zh-Hans",
+    "description": "采用 MIT 许可证与 Rust 核心的现代化开源逻辑分析仪与 PulseView 替代方案：原生支持 FX2、Saleae Logic 8、Raspberry Pi Pico、Sipeed SLogic 与 sigrok 硬件，提供 64 个数字通道 + 模拟电压轨、9 款内置协议解码器并支持调用本机 sigrok 解码器、FST/VCD/GHW RTL 仿真文件、波形对比、时序约束与独立 CLI。",
+    "url": "https://edgewiselogic.dev/zh-hans/",
+    "downloadUrl": "https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1",
+    "screenshot": "https://edgewiselogic.dev/assets/screenshot.png",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Windows, Linux",
+    "softwareVersion": "1.0.0-beta.1",
+    "license": "https://opensource.org/licenses/MIT",
+    "codeRepository": "https://github.com/mtharrison/edgewise",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳至主要内容</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="../assets/logo.svg" alt="Edgewise 标志" width="26" height="26">
+        <span>Edgewise</span>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a href="#features">功能特性</a>
+        <a href="#comparison">工具对比</a>
+        <a href="../viewer/">在线查看器</a>
+        <a href="./pulseview-alternative.html">PulseView 指南</a>
+        <a href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">版本下载</a>
+        <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+        <div class="lang-switch" role="navigation" aria-label="切换语言">
+          <a href="../" hreflang="en" lang="en">EN</a>
+          <a href="../zh-hant/" hreflang="zh-Hant" lang="zh-Hant">繁體</a>
+          <a href="./" hreflang="zh-Hans" lang="zh-Hans" aria-current="true">简体</a>
+        </div>
+        <button type="button" class="theme-toggle" id="theme-toggle" aria-label="切换配色主题">主题</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>v1.0.0-beta.1 · MIT 许可证 · macOS、Windows &amp; Linux</span>
+          </div>
+          <h1>现代化的开源逻辑分析仪与 PulseView 替代方案。</h1>
+          <p class="hero-lead">
+            基于 60&nbsp;fps Rust 核心与 Electron/React 界面构建。原生驱动约 US$5 的 FX2 开发板、原厂 Saleae Logic&nbsp;8、Raspberry Pi Pico、Sipeed SLogic（最高 800&nbsp;MS/s）以及 <code>sigrok-cli</code> 硬件；也可直接打开 <code>.fst</code>、<code>.vcd</code>、<code>.ghw</code> RTL 仿真波形，并通过独立的 <code>edgewise</code> CLI 在 CI 流程中执行自动化验证。
+          </p>
+          <div class="actions">
+            <a class="btn btn-primary" data-os-download href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">下载 v1.0.0-beta.1</a>
+            <a class="btn" href="../viewer/">免安装・浏览器实测波形</a>
+            <a class="btn" href="#will-it-work">支持我的开发板吗？</a>
+          </div>
+          <div class="downloads-strip" aria-label="v1.0.0-beta.1 直接下载">
+            <span data-downloads-label>直接下载：</span>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-arm64.dmg" data-os-key="mac-arm64">macOS Apple Silicon (.dmg)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-x64.dmg" data-os-key="mac-x64">macOS Intel (.dmg)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-win-x64.exe" data-os-key="win-x64">Windows (.exe)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-x86_64.AppImage" data-os-key="linux-appimage">Linux (.AppImage)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-linux-amd64.deb">Linux (.deb)</a>
+            <a href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">独立 CLI</a>
+          </div>
+        </div>
+
+        <figure class="hero-shot">
+          <div class="hero-media">
+            <video
+              class="hero-video"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="metadata"
+              poster="../assets/screenshot.png"
+              width="1440"
+              height="940"
+              aria-label="Edgewise 60 fps 平滑缩放演示：从完整混合信号采集画面深入查看 UART、I2C、SPI 与 PWM 解码帧及模拟电压轨"
+            >
+              <source src="../assets/hero-glide.webm" type="video/webm">
+              <source src="../assets/hero-glide.mp4" type="video/mp4">
+              <img src="../assets/screenshot.png" alt="Edgewise 开源逻辑分析仪界面：混合信号采集搭配自动检测的 UART、I2C、SPI 与 PWM 解码器、同步模拟电压轨与总览标记" width="1440" height="940">
+            </video>
+            <img class="hero-still-reduced" src="../assets/screenshot.png" alt="Edgewise 开源逻辑分析仪界面：混合信号采集搭配自动检测的 UART、I2C、SPI 与 PWM 解码器、同步模拟电压轨与总览标记" width="1440" height="940">
+          </div>
+          <figcaption class="hero-caption">
+            <span>10 秒 60&nbsp;fps 平滑缩放演示 — 从完整混合信号波形深入查看 UART、I²C、SPI 与 PWM 解码帧，流畅平移并即时测量脉宽。</span>
+            <button type="button" class="hero-play-toggle" id="hero-play-toggle" aria-label="暂停演示视频" aria-pressed="false">暂停</button>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="will-it-work">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">安装前先实测</p>
+          <h2>这能搭配我手上的开发板使用吗？</h2>
+          <p class="section-lead">请查看下方实时 USB 硬件支持列表，或直接把现有工具导出的采集文件拖进浏览器，立即体验 60&nbsp;fps 平滑缩放与协议解码。</p>
+        </div>
+
+        <div class="compat-grid">
+          <article class="compat-card compat-card-featured">
+            <span class="card-tag">免安装 · WebAssembly</span>
+            <h3>在在线查看器打开您的采集文件</h3>
+            <p>拖入现有逻辑分析仪、示波器或 RTL 仿真器导出的文件，或直接探索预置的混合信号演示文件（UART、I²C、SPI、PWM + 模拟轨）：</p>
+            <ul class="compat-formats">
+              <li><code>.sr</code> — PulseView、<code>sigrok-cli</code>、Edgewise</li>
+              <li><code>.csv</code> — Saleae Logic&nbsp;2、DSView、KingstVIS、示波器</li>
+              <li><code>.vcd</code> / <code>.fst</code> / <code>.ghw</code> — Saleae 导出文件、Verilator、Icarus、GHDL、cocotb</li>
+            </ul>
+            <div class="privacy-callout" role="note">
+              <svg class="privacy-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="m9 12 2 2 4-4"/>
+              </svg>
+              <div>
+                <strong>100% 本地运行 — 数据绝不离开您的浏览器。</strong>
+                <span>Edgewise 的 Rust 引擎通过 WebAssembly 在本地运行。零上传、零服务器、零遥测 — 适用于专有硬件、NDA 固件与离线采集文件。</span>
+              </div>
+            </div>
+            <div class="compat-actions">
+              <a class="btn btn-primary" href="../viewer/">打开在线查看器（英文界面）&rarr;</a>
+            </div>
+          </article>
+
+          <article class="compat-card">
+            <span class="card-tag">桌面应用 · 实时 USB</span>
+            <h3>实时硬件采集支持</h3>
+            <p>浏览器无法直接加载原生 USB 驱动程序，因此实时采集请使用免费、MIT 许可的桌面版应用：</p>
+            <ul class="compat-formats">
+              <li><strong>原生支持（即插即用）：</strong>约 US$5 的 FX2 / Saleae 兼容板（内置 <code>fx2lafw</code> 固件 + Windows 自动安装 WinUSB，免用 Zadig）、原厂 Saleae Logic&nbsp;8、Raspberry Pi Pico（<code>sigrok-pico</code> / <code>gusmanb</code>）、Sipeed SLogic（最高 800&nbsp;MS/s）</li>
+              <li><strong>通过 <code>sigrok-cli</code>：</strong>DreamSourceLab DSLogic、Kingst LA 系列、OpenBench Logic Sniffer 及其他 <code>libsigrok</code> 支持的板卡</li>
+            </ul>
+            <div class="compat-actions">
+              <a class="btn" data-os-download href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">下载桌面版</a>
+              <a class="btn" href="./pulseview-alternative.html">PulseView 迁移指南</a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">架构与核心能力</p>
+          <h2>专为深度采集、混合信号与从实验台到 CI 的自动化验证而设计。</h2>
+          <p class="section-lead">克制精准的仪器级界面，底层采用零拷贝 Rust 引擎 — 面对数百万条采样依然即时响应，且不被单一硬件厂商绑定。</p>
+        </div>
+
+        <div class="card-grid">
+          <article class="card">
+            <span class="card-tag">60 fps Rust 核心</span>
+            <h3>64 个数字通道 + 模拟电压轨</h3>
+            <p>分块式 32 叉树 Rust mipmap 摘要结构，让数百万条采样下的缩放与 van Wijk &amp; Nuij 平滑运镜维持 60&nbsp;fps，并搭配同步 <code>f32</code> 模拟电压轨与即时悬停脉宽测量。</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">跨厂商硬件支持</span>
+            <h3>原生 FX2、Saleae、Pico &amp; SLogic — 免用 Zadig</h3>
+            <p>原生 <code>nusb</code> 驱动支持约 US$5 的 FX2 开发板（内置 <code>fx2lafw</code> 固件，Windows 另附白名单 <code>libwdi</code> WinUSB 安装助手）、原厂 Saleae Logic&nbsp;8、Raspberry Pi Pico、Sipeed SLogic（最高 800&nbsp;MS/s）以及 <code>sigrok-cli</code> 分析仪。</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">协议解码器</span>
+            <h3>9 款内置解码器 + 实时 JS + 现有 sigrok 解码器</h3>
+            <p>内置 9 款原生 Rust 解码器（支持一键自动检测），并可在隔离的 <code>node:vm</code> 环境中编写与热重载自定义 JS 解码器。若系统已安装 Python 3 与 sigrok 或 PulseView，还能以独立进程调用 130+ 款 sigrok 堆叠解码器，不将任何 GPL 代码链接进 <code>logic-core</code>。</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">RTL + 实机硬件</span>
+            <h3>通过 <code>wellen</code> 读取 <code>.fst</code> / <code>.vcd</code> / <code>.ghw</code> 与仿真对硬件对比</h3>
+            <p>原生打开 Verilator、Icarus Verilog、GHDL 与 cocotb 仿真波形，支持懒加载的 <code>$scope</code> 信号选择器、斜角总线菱形显示、四态 <code>X</code>/<code>Z</code> 叠加标记，并能以黄金参考波形直接对比实机采集结果。</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">工程验证</span>
+            <h3>波形对比、时序约束与跨总线因果追踪</h3>
+            <p>支持半透明幽灵波形叠加与 Myers 协议差异对比（例如 <code>ACK → NACK</code>），可配置 setup/hold/handshake 时序约束（Timing Contracts）并内置采样率量化防呆，还能追踪跨总线的因果延迟弧线。</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">CI &amp; HIL</span>
+            <h3>独立 <code>edgewise</code> CLI 与 Pico HIL 测试台</h3>
+            <p><code>crates/edgewise-cli</code> 完全不依赖 Electron 或 Node.js：提供 <code>devices</code>、<code>capture</code>、<code>decode</code>、<code>check</code>、<code>diff</code> 与 <code>report</code> 命令，可输出 JSON、CSV、JUnit XML 与 Markdown，适用于 PR 门禁与 HIL 测试台。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="comparison">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">客观对比</p>
+          <h2>Edgewise vs. PulseView、Saleae Logic 2 &amp; GTKWave</h2>
+          <p class="section-lead">从硬件覆盖面、解码器生态、安装门槛、仿真文件兼容性到自动化验证能力的全面对比。</p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">对比项</th>
+                <th scope="col" class="col-edgewise">Edgewise</th>
+                <th scope="col">PulseView</th>
+                <th scope="col">Saleae Logic 2</th>
+                <th scope="col">GTKWave</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>硬件支持</td>
+                <td class="col-edgewise">原生 FX2（<code>fx2lafw</code>）、Saleae Logic&nbsp;8、Raspberry Pi Pico、Sipeed SLogic + <code>sigrok-cli</code>（DSLogic、Kingst、OLS 等）</td>
+                <td>广泛的 <code>libsigrok</code> 硬件支持</td>
+                <td>仅限 Saleae 硬件</td>
+                <td>仅限离线仿真文件</td>
+              </tr>
+              <tr>
+                <td>协议解码器</td>
+                <td class="col-edgewise">内置 9 款原生 Rust + 热重载自定义 JS 解码器；也可从现有 sigrok 或 PulseView 安装加载 130+ 款 Python 堆叠解码器</td>
+                <td>130+ 款 sigrok Python 解码器（支持堆叠）</td>
+                <td>内置 C++ + Python High-Level Analyzers</td>
+                <td>外部事务过滤器（Transaction Filters）</td>
+              </tr>
+              <tr>
+                <td>Windows / macOS / Linux 安装体验</td>
+                <td class="col-edgewise">预编译安装包（macOS Apple Silicon + Intel、Windows、Linux）；内置 <code>fx2lafw</code> + 自动化 <code>libwdi</code> WinUSB（免 Zadig）</td>
+                <td>Windows 需手动通过 Zadig 安装驱动；macOS 版本较旧</td>
+                <td>精美安装包并内置驱动</td>
+                <td>通过包管理器或手动编译 macOS 版本</td>
+              </tr>
+              <tr>
+                <td>大文件性能</td>
+                <td class="col-edgewise">60&nbsp;fps Rust 32 叉树 mipmap 摘要结构 + 平滑运镜缩放</td>
+                <td>Qt 软件绘图画布；深度采集时可能变慢</td>
+                <td>快速的 GPU 加速画布</td>
+                <td>原生 C/GTK，适合大型 RTL 转储文件</td>
+              </tr>
+              <tr>
+                <td>通道数</td>
+                <td class="col-edgewise">最多 64 个数字通道 + 同步模拟电压轨</td>
+                <td>通过 <code>libsigrok</code> 支持数字 + 模拟</td>
+                <td>Saleae 设备支持数字 + 模拟</td>
+                <td>任意 RTL 信号与多位总线</td>
+              </tr>
+              <tr>
+                <td>仿真与文件格式</td>
+                <td class="col-edgewise"><code>.sr</code>（PulseView/sigrok）、<code>.csv</code>（Saleae/DSView/Kingst/示波器）、<code>.fst</code>、<code>.vcd</code>、<code>.ghw</code>（四态 <code>X</code>/<code>Z</code>、总线菱形、<code>$scope</code> 选择器）</td>
+                <td><code>.sr</code>、<code>.vcd</code>、CSV/raw</td>
+                <td><code>.sal</code>、可导出 CSV/VCD</td>
+                <td><code>.fst</code>、<code>.vcd</code>、<code>.ghw</code>、<code>.lxt2</code></td>
+              </tr>
+              <tr>
+                <td>工程验证能力</td>
+                <td class="col-edgewise">波形对比（含仿真对硬件）、时序约束、因果追踪、适用于 CI/HIL 的独立 Rust CLI</td>
+                <td>人工查看 + 另行使用 <code>sigrok-cli</code></td>
+                <td>Python gRPC 自动化 API</td>
+                <td>目视检查 / Tcl 脚本</td>
+              </tr>
+              <tr>
+                <td>主题外观</td>
+                <td class="col-edgewise">深色、浅色与跟随系统（WCAG-AA 对比画布）</td>
+                <td>操作系统 / Qt 主题</td>
+                <td>深色 / 浅色</td>
+                <td>可自定义的传统配色</td>
+              </tr>
+              <tr>
+                <td>开源许可证</td>
+                <td class="col-edgewise">MIT</td>
+                <td>GPL-3.0+</td>
+                <td>专有软件</td>
+                <td>GPL-2.0+</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="switching-from-pulseview">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">无缝迁移</p>
+          <h2>从 PulseView 切换至 Edgewise</h2>
+          <p class="section-lead">保留您现有的硬件、<code>.sr</code> 采集文件以及 sigrok 的 130+ 款 Python 解码器 — 无需再与 Zadig 或过时的 macOS 版本折腾。</p>
+        </div>
+
+        <div class="step-grid">
+          <article class="step-card">
+            <h3>直接打开 <code>.sr</code> 采集文件</h3>
+            <p>按下 <code>⌘O</code> / <code>Ctrl+O</code> 即可原生加载现有 PulseView 与 <code>sigrok-cli</code> 会话归档，完整保留通道名称、采样率及数字／模拟数据流。</p>
+          </article>
+          <article class="step-card">
+            <h3>复用 sigrok 的 130+ 款 Python 解码器</h3>
+            <p>除了 Edgewise 内置的 9 款原生 Rust 解码器，也可直接运行本机 PulseView 或 sigrok 安装的 <code>sigrokdecode</code> API v3 解码器（含堆叠式 <code>OUTPUT_PYTHON</code> 串接）。这些解码器未随安装包附带，需自行安装 Python 3。</p>
+          </article>
+          <article class="step-card">
+            <h3>插上现有硬件即可使用，免用 Zadig</h3>
+            <p>约 US$5 的 FX2 裸板搭配内置 <code>fx2lafw</code> 固件与白名单制 Windows WinUSB 自动安装程序（<code>libwdi</code>）即可开箱使用，Linux 只需配置<a href="./pulseview-alternative.html#linux-usb-access">一次性 USB 权限规则</a>；Pico、SLogic、Saleae Logic&nbsp;8 与 <code>sigrok-cli</code> 分析仪也都就绪。</p>
+          </article>
+          <article class="step-card">
+            <h3>保存向后兼容的 <code>.sr</code> 文件</h3>
+            <p>Edgewise 会将工作区状态（标记、配色、解码器、布局）写入可选的 <code>edgewise.json</code> 归档条目中，因此保存的采集文件仍可在 PulseView 与 <code>sigrok-cli</code> 中正常打开。</p>
+          </article>
+        </div>
+
+        <a class="btn btn-primary" href="./pulseview-alternative.html">阅读 PulseView 替代方案与迁移指南</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-row">
+        <div>Edgewise <code>v1.0.0-beta.1</code> · MIT 许可证</div>
+        <div class="footer-links">
+          <a href="../viewer/">在线查看器</a>
+          <a href="https://github.com/mtharrison/edgewise/releases">版本下载</a>
+          <a href="./pulseview-alternative.html">PulseView 指南</a>
+          <a href="https://github.com/mtharrison/edgewise/blob/main/docs/cli.md">CLI 文档</a>
+          <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md">脚本文档</a>
+          <a href="https://github.com/mtharrison/edgewise">GitHub</a>
+          <a href="../" hreflang="en" lang="en">English</a>
+          <a href="../zh-hant/" hreflang="zh-Hant" lang="zh-Hant">繁體中文</a>
+        </div>
+      </div>
+      <p class="footer-note">
+        macOS 版本已完成代码签名并通过 Apple 公证。Windows 版本目前尚未签名：请参阅 <a href="./pulseview-alternative.html#windows-setup">Windows 安装说明</a>。
+      </p>
+      <p class="footer-note">
+        Edgewise 是独立的开源项目，与 Saleae, Inc. 无任何关联，亦未受其赞助或背书。“Saleae” 和 “Logic” 是 Saleae, Inc. 的商标，此处仅用于标识兼容的硬件与软件。
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('theme-toggle');
+      if (!btn) return;
+      function effectiveTheme() {
+        var attr = document.documentElement.getAttribute('data-theme');
+        if (attr === 'dark' || attr === 'light') return attr;
+        return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      }
+      function syncLabel() {
+        var current = effectiveTheme();
+        btn.textContent = current === 'dark' ? '浅色主题' : '深色主题';
+        btn.setAttribute('aria-pressed', current === 'light' ? 'true' : 'false');
+      }
+      syncLabel();
+      btn.addEventListener('click', function () {
+        var next = effectiveTheme() === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('edgewise-theme', next); } catch (e) {}
+        syncLabel();
+      });
+    })();
+  </script>
+  <script>
+    (function () {
+      var video = document.querySelector('.hero-video');
+      var toggle = document.getElementById('hero-play-toggle');
+      if (!video || !toggle) return;
+      var mq = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+      function syncState() {
+        var paused = video.paused;
+        toggle.textContent = paused ? '播放' : '暂停';
+        toggle.setAttribute('aria-pressed', paused ? 'true' : 'false');
+        toggle.setAttribute('aria-label', paused ? '播放演示视频' : '暂停演示视频');
+      }
+      function applyMotionPref() {
+        if (mq && mq.matches) {
+          video.pause();
+        } else {
+          var p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        }
+        syncState();
+      }
+      toggle.addEventListener('click', function () {
+        if (video.paused) {
+          var p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        } else {
+          video.pause();
+        }
+        syncState();
+      });
+      video.addEventListener('play', syncState);
+      video.addEventListener('pause', syncState);
+      if (mq && mq.addEventListener) mq.addEventListener('change', applyMotionPref);
+      applyMotionPref();
+    })();
+  </script>
+  <script src="../download.js" defer></script>
+</body>
+</html>
