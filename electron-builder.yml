@@ -36,6 +36,11 @@ mac:
 linux:
   target: [AppImage, deb]
   category: Development
+toolsets:
+  # The default AppImage launcher needs libfuse2, which Ubuntu desktops since
+  # 22.04 don't include, so the app never opens. This one has it built in.
+  # electron-builder marks it beta; scripts/check-bundle.mjs checks the result.
+  appimage: '1.0.3'
 deb:
   # Lets non-root users open USB analyzers. AppImages can't install system files;
   # the README tells those users to add the same rule by hand.

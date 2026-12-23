@@ -1,9 +1,10 @@
 // Run after `npm run package`: fails unless every unpacked app under dist/
 // ships the fx2lafw firmware for each supported FX2 board, plus its license,
 // README and source tarball (see scripts/fetch-firmware.mjs). On Linux it also
-// fails unless the .deb installs the udev rule that lets non-root users open them.
+// fails unless the .deb installs the udev rule that lets non-root users open them,
+// and unless the AppImage opens without libfuse2, which Ubuntu desktops lack.
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 
 // The firmware files named in the FX2 profile table.
@@ -61,6 +62,25 @@ if (process.platform === 'linux') {
     } else {
       failed = true
       console.error(`check-bundle: ${deb} is missing ${rule.slice(1)}`)
+    }
+  }
+  const appImages = readdirSync('dist').filter((f) => f.endsWith('.AppImage'))
+  if (appImages.length === 0) {
+    failed = true
+    console.error('check-bundle: no .AppImage under dist/')
+  }
+  for (const appImage of appImages) {
+    // The launcher is the first part of the file, under 1 MB. The kind that needs
+    // libfuse2 loads it by name at run time, so it isn't listed as a dependency.
+    const launcher = Buffer.alloc(1024 * 1024)
+    const fd = openSync(join('dist', appImage), 'r')
+    readSync(fd, launcher, 0, launcher.length, 0)
+    closeSync(fd)
+    if (launcher.includes('libfuse.so.2')) {
+      failed = true
+      console.error(`check-bundle: ${appImage} needs libfuse2 (see toolsets.appimage in electron-builder.yml)`)
+    } else {
+      console.log(`check-bundle: ${appImage} opens without libfuse2`)
     }
   }
 }
