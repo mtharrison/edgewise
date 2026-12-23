@@ -140,6 +140,40 @@ async function main() {
     await page.screenshot({ path: shotPath })
     console.log('Saved screenshot:', shotPath)
 
+    // Regression check: prevent horizontal trackpad/touch swipes from triggering Back/Forward navigation.
+    const swipeGuard = await page.evaluate(() => {
+      const htmlOverscroll = getComputedStyle(document.documentElement).overscrollBehaviorX
+      const bodyOverscroll = getComputedStyle(document.body).overscrollBehaviorX
+      const plot = document.querySelector('.plot')
+      const plotTouchAction = plot ? getComputedStyle(plot).touchAction : null
+      const dispatchLeftSwipe = (selector) => {
+        const target = document.querySelector(selector)
+        if (!target) return null
+        const ev = new WheelEvent('wheel', { deltaX: -120, deltaY: 0, bubbles: true, cancelable: true })
+        target.dispatchEvent(ev)
+        return ev.defaultPrevented
+      }
+      return {
+        htmlOverscroll,
+        bodyOverscroll,
+        plotTouchAction,
+        plotPrevented: dispatchLeftSwipe('.plot'),
+        gutterPrevented: dispatchLeftSwipe('.gutter'),
+        topbarPrevented: dispatchLeftSwipe('.topbar')
+      }
+    })
+    if (
+      swipeGuard.htmlOverscroll !== 'none' ||
+      swipeGuard.bodyOverscroll !== 'none' ||
+      swipeGuard.plotTouchAction !== 'none' ||
+      !swipeGuard.plotPrevented ||
+      !swipeGuard.gutterPrevented ||
+      !swipeGuard.topbarPrevented
+    ) {
+      throw new Error(`Swipe-back guard check failed: ${JSON.stringify(swipeGuard)}`)
+    }
+    console.log('Swipe-back guard verified:', JSON.stringify(swipeGuard))
+
     // Regression check: editing a decoder in read-only mode refreshes status.decodeGen and table rows.
     const beforeGen = await page.evaluate(async () => (await window.edgewise.call('status')).decodeGen)
     const baudInput = page.locator('.right .card', { hasText: 'UART' }).locator('input').first()

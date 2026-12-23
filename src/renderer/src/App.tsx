@@ -224,11 +224,28 @@ export function App() {
       const file = e.dataTransfer?.files?.[0]
       if (file) void openDroppedFile(file)
     }
+    // Prevent horizontal trackpad/touch swipes from triggering browser Back/Forward navigation
+    // (especially in Safari and when wheel events hit gutter/header/edges outside .plot).
+    const onGlobalWheel = (e: WheelEvent) => {
+      if (e.deltaX === 0) return
+      let el = e.target as HTMLElement | null
+      while (el && el !== document.body && el !== document.documentElement) {
+        const overflowX = getComputedStyle(el).overflowX
+        if ((overflowX === 'auto' || overflowX === 'scroll') && el.scrollWidth > el.clientWidth) {
+          const canScrollLeft = e.deltaX < 0 && el.scrollLeft > 0
+          const canScrollRight = e.deltaX > 0 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1
+          if (canScrollLeft || canScrollRight) return
+        }
+        el = el.parentElement
+      }
+      e.preventDefault()
+    }
     if (bridge.readOnly) {
       window.addEventListener('dragenter', onDragEnter)
       window.addEventListener('dragover', onDragOver)
       window.addEventListener('dragleave', onDragLeave)
       window.addEventListener('drop', onDrop)
+      window.addEventListener('wheel', onGlobalWheel, { passive: false })
     }
 
     const offMenu = bridge.onMenu((cmd) => {
@@ -255,6 +272,7 @@ export function App() {
         window.removeEventListener('dragover', onDragOver)
         window.removeEventListener('dragleave', onDragLeave)
         window.removeEventListener('drop', onDrop)
+        window.removeEventListener('wheel', onGlobalWheel)
       }
       offMenu()
     }
