@@ -252,3 +252,18 @@ The system SHALL natively detect and capture from Raspberry Pi Pico and Pico 2 l
 #### Scenario: Non-analyzer serial port ignored
 - **WHEN** a non-Pico USB serial adapter (such as FTDI or CP210x) or a RP2040 board not running `sigrok-pico` or `gusmanb` firmware is connected
 - **THEN** it does not appear in the device list
+
+### Requirement: Linux USB device permissions
+On Linux, the `.deb` package SHALL install Edgewise's udev rule and reload/trigger udev rules in its post-install hook so connected analyzers work immediately. AppImage builds SHALL bundle the same rule; on a USB/serial permission error, Edgewise SHALL offer a **Grant USB access** action that pipes the bundled rule to `pkexec` over stdin and rescans, falling back to copying the manual command if `pkexec` is unavailable.
+
+#### Scenario: Debian package activates udev rules immediately
+- **WHEN** the `.deb` package is installed on a Linux system with `udevadm`
+- **THEN** its post-install hook reloads udev rules and triggers `usb` and `tty` events so connected analyzers are accessible without replugging
+
+#### Scenario: One-click USB access setup on Linux AppImage
+- **WHEN** opening a native analyzer on Linux fails with a permission error and the user clicks **Grant USB access** and approves the Polkit prompt
+- **THEN** Edgewise installs `/etc/udev/rules.d/60-edgewise.rules` from its bundled rules over stdin, reloads and triggers udev rules, rescans automatically, and clears the banner
+
+#### Scenario: Polkit unavailable falls back cleanly
+- **WHEN** the user clicks **Grant USB access** on a Linux system where `pkexec` is not installed
+- **THEN** the banner offers a one-click copy button for the manual udev setup command and a **Rescan** button

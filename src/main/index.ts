@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFi
 import { homedir } from 'os'
 import { join } from 'path'
 import { resolveWinusbHelperPath, runElevatedWinusbInstall, type WinUsbInstallResult } from './winusb'
+import { installLinuxUdevRules, resolveUdevRulesPath, type LinuxUdevInstallResult } from './linux-udev'
 import { SigrokHost, type SigrokDecoderConfig, type SigrokDecoderInfo } from './sigrok-host'
 import {
   runCustomDecoder,
@@ -190,6 +191,29 @@ async function installWinusbDriver(
   return runElevatedWinusbInstall(deviceId, { helperPath })
 }
 
+async function installLinuxUdevHandler(
+  deviceName: string,
+  confirmPrompt = false
+): Promise<LinuxUdevInstallResult> {
+  if (confirmPrompt && win) {
+    const r = await dialog.showMessageBox(win, {
+      type: 'question',
+      message: `Grant Linux USB access for ${deviceName}?`,
+      detail:
+        'Linux requires a udev rule so non-root users can open USB logic analyzers.\n\n' +
+        'Edgewise will install its bundled 60-edgewise.rules into /etc/udev/rules.d/ using administrator approval (pkexec) and reload udev rules immediately.',
+      buttons: ['Grant USB access', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1
+    })
+    if (r.response !== 0) {
+      return { status: 'cancelled', message: 'USB permission setup was cancelled.' }
+    }
+  }
+  const rulesPath = resolveUdevRulesPath(app.isPackaged, process.resourcesPath ?? '', app.getAppPath())
+  return installLinuxUdevRules({ rulesPath })
+}
+
 function send(cmd: string) {
   win?.webContents.send('menu', cmd)
 }
@@ -291,6 +315,9 @@ app.whenReady().then(() => {
   ipcMain.handle('firmware:missing', (_e, file: string) => chooseFirmware(file))
   ipcMain.handle('winusb:install', (_e, deviceId: string, deviceName: string, confirm?: boolean) =>
     installWinusbDriver(deviceId, deviceName, Boolean(confirm))
+  )
+  ipcMain.handle('linux-udev:install', (_e, deviceName: string, confirm?: boolean) =>
+    installLinuxUdevHandler(deviceName, Boolean(confirm))
   )
   ipcMain.handle('sigrok:listDecoders', (_e, forceRefresh?: boolean) => sigrokHost.listDecoders(Boolean(forceRefresh)))
   ipcMain.handle('sigrok:setDecodersDir', (_e, dir: string | null) => {

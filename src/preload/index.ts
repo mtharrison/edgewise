@@ -14,6 +14,8 @@ const bridge = {
   chooseFirmware: (file: string): Promise<boolean> => ipcRenderer.invoke('firmware:missing', file),
   installUsbDriver: (deviceId: string, deviceName: string, confirm?: boolean) =>
     ipcRenderer.invoke('winusb:install', deviceId, deviceName, confirm),
+  installLinuxUdevRules: (deviceName: string, confirm?: boolean) =>
+    ipcRenderer.invoke('linux-udev:install', deviceName, confirm),
   sigrokListDecoders: (forceRefresh?: boolean) => ipcRenderer.invoke('sigrok:listDecoders', forceRefresh),
   sigrokSetDecodersDir: (dir: string | null) => ipcRenderer.invoke('sigrok:setDecodersDir', dir),
   sigrokChooseDecodersDir: () => ipcRenderer.invoke('sigrok:chooseDecodersDir'),
@@ -36,7 +38,7 @@ const bridge = {
     ipcRenderer.on('menu', h)
     return () => ipcRenderer.removeListener('menu', h)
   },
-  platform: process.platform
+  platform: process.env.EDGEWISE_PLATFORM || process.platform
 }
 
 export type Bridge = typeof bridge

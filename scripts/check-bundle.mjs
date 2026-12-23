@@ -47,6 +47,15 @@ for (const dir of resources) {
       console.log(`check-bundle: ${helper} ok`)
     }
   }
+  if (/linux[^/\\]*unpacked/i.test(dir)) {
+    const rules = join(dir, 'linux', '60-edgewise.rules')
+    if (!existsSync(rules)) {
+      failed = true
+      console.error(`check-bundle: ${rules} is missing`)
+    } else {
+      console.log(`check-bundle: ${rules} ok`)
+    }
+  }
 }
 if (process.platform === 'linux') {
   const rule = './usr/lib/udev/rules.d/60-edgewise.rules'
@@ -62,6 +71,18 @@ if (process.platform === 'linux') {
     } else {
       failed = true
       console.error(`check-bundle: ${deb} is missing ${rule.slice(1)}`)
+    }
+    try {
+      const postinst = execFileSync('dpkg-deb', ['--info', join('dist', deb), 'postinst'], { encoding: 'utf8' })
+      if (postinst.includes('udevadm control --reload-rules')) {
+        console.log(`check-bundle: ${deb} postinst reloads udev rules`)
+      } else {
+        failed = true
+        console.error(`check-bundle: ${deb} postinst does not run udevadm control --reload-rules`)
+      }
+    } catch {
+      failed = true
+      console.error(`check-bundle: ${deb} is missing postinst hook`)
     }
   }
   const appImages = readdirSync('dist').filter((f) => f.endsWith('.AppImage'))

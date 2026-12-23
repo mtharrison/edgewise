@@ -22,6 +22,9 @@ extraResources:
   - from: resources/sigrok-host
     to: sigrok-host
     filter: ['worker.py', 'README.txt']
+  - from: build/linux
+    to: linux
+    filter: ['60-edgewise.rules']
 npmRebuild: false
 afterPack: scripts/after-pack.mjs
 artifactName: ${productName}-${version}-${os}-${arch}.${ext}
@@ -42,9 +45,11 @@ toolsets:
   # electron-builder marks it beta; scripts/check-bundle.mjs checks the result.
   appimage: '1.0.3'
 deb:
-  # Lets non-root users open USB analyzers. AppImages can't install system files;
-  # the README tells those users to add the same rule by hand.
+  # Lets non-root users open USB analyzers. afterInstall reloads/triggers udev
+  # rules immediately for plugged-in boards; AppImages bundle the same rules file
+  # for one-click pkexec setup inside the app.
   fpm: ['build/linux/60-edgewise.rules=/usr/lib/udev/rules.d/60-edgewise.rules']
+  afterInstall: build/linux/after-install.sh
 win:
   target: nsis
   # Sign bundled native addons (.node) alongside .exe binaries when Windows

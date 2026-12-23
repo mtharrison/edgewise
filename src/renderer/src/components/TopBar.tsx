@@ -23,7 +23,9 @@ import { bridge } from '../api'
 import {
   clearCapture,
   copyDiagnosticReport,
+  dismissLinuxUdevPrompt,
   dismissOverrunRetry,
+  installLinuxUsbAccess,
   installUsbDriver,
   isBusy,
   openFile,
@@ -33,6 +35,7 @@ import {
   setGlitchFilter,
   setPulseTrigger,
   setTrigger,
+  toast,
   toggleCapture
 } from '../actions'
 import { fmtCount, fmtFreq, fmtRate, fmtTime } from '../format'
@@ -214,6 +217,81 @@ export function WinUsbDriverBanner() {
       >
         <ShieldCheck size={13} />
         {installingDriver ? 'Installing USB driver…' : 'Install USB driver'}
+      </button>
+    </div>
+  )
+}
+
+export function LinuxUdevBanner() {
+  const devices = useStore((s) => s.devices)
+  const deviceId = useStore((s) => s.deviceId)
+  const deviceConnected = useStore((s) => s.deviceConnected)
+  const installingUdev = useStore((s) => s.installingUdev)
+  const linuxUdevPromptDeviceId = useStore((s) => s.linuxUdevPromptDeviceId)
+  const linuxUdevFallbackCmd = useStore((s) => s.linuxUdevFallbackCmd)
+  const scanning = useStore((s) => s.scanning)
+  const busy = isBusy(useStore((s) => s.status))
+  const dev = devices.find((d) => d.id === deviceId)
+
+  if (!deviceConnected || !dev || linuxUdevPromptDeviceId !== dev.id) return null
+
+  return (
+    <div className="winusb-banner" role="alert" data-testid="linux-udev-banner">
+      <AlertTriangle size={15} className="winusb-banner-icon" />
+      <div className="winusb-banner-text">
+        {linuxUdevFallbackCmd ? (
+          <>Polkit (pkexec) wasn&apos;t found. Run the udev setup command in a terminal, then rescan.</>
+        ) : (
+          <>
+            <strong>{dev.name}</strong> needs Linux USB permission before Edgewise can open it.
+          </>
+        )}
+      </div>
+      {linuxUdevFallbackCmd ? (
+        <>
+          <button
+            className="winusb-install-btn"
+            data-testid="linux-udev-copy-btn"
+            onClick={async () => {
+              await bridge.copyText(linuxUdevFallbackCmd)
+              toast('Setup command copied')
+            }}
+          >
+            <ClipboardCheck size={13} />
+            Copy setup command
+          </button>
+          <button
+            className="winusb-install-btn"
+            data-testid="linux-udev-rescan-btn"
+            onClick={async () => {
+              await refreshDevices({ rescan: true })
+              dismissLinuxUdevPrompt()
+            }}
+            disabled={scanning || busy}
+          >
+            <RefreshCw size={13} />
+            Rescan
+          </button>
+        </>
+      ) : (
+        <button
+          className="winusb-install-btn"
+          data-testid="linux-udev-grant-btn"
+          onClick={() => installLinuxUsbAccess(dev)}
+          disabled={installingUdev || busy}
+        >
+          <ShieldCheck size={13} />
+          {installingUdev ? 'Granting USB access…' : 'Grant USB access'}
+        </button>
+      )}
+      <button
+        className="icon-btn ghost overrun-banner-dismiss"
+        data-testid="linux-udev-dismiss"
+        title="Dismiss"
+        aria-label="Dismiss notification"
+        onClick={dismissLinuxUdevPrompt}
+      >
+        <X size={14} />
       </button>
     </div>
   )

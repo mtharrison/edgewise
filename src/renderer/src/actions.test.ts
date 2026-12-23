@@ -5,6 +5,7 @@ vi.mock('./api', () => ({
   bridge: {
     chooseFirmware: vi.fn(),
     installUsbDriver: vi.fn(),
+    installLinuxUdevRules: vi.fn(),
     confirmClear: vi.fn(),
     copyText: vi.fn(),
     saveDialog: vi.fn(),
@@ -12,7 +13,8 @@ vi.mock('./api', () => ({
     sigrokSetDecodersDir: vi.fn(),
     sigrokAddDecoder: vi.fn(),
     sigrokRemoveDecoder: vi.fn(),
-    sigrokDecode: vi.fn()
+    sigrokDecode: vi.fn(),
+    platform: 'linux'
   },
   engine: {
     clear: vi.fn(),
@@ -45,10 +47,13 @@ import {
   copyDiagnosticReport,
   cycleTrigger,
   DECODER_DEFAULTS,
+  dismissLinuxUdevPrompt,
   dismissOverrunRetry,
   exportDecoded,
   initSigrokHost,
+  installLinuxUsbAccess,
   installUsbDriver,
+  isLinuxUsbPermissionError,
   nextLowerSamplerate,
   retryAtLowerRate,
   jumpToSegment,
@@ -1195,5 +1200,95 @@ describe('FX2 overrun lower-rate retry (#72)', () => {
     dismissOverrunRetry()
     expect(useStore.getState().overrunRetry).toBeNull()
     expect(useStore.getState().status.samples).toBe(100)
+  })
+})
+
+describe('Linux udev USB permission banner (#185)', () => {
+  const fx2Board: DeviceInfo = {
+    id: 'fx2:0925:3881:2',
+    name: 'Saleae Logic (FX2 clone)',
+    driver: 'fx2lafw',
+    channels: 8,
+    samplerates: [1_000_000, 12_000_000, 24_000_000],
+    defaultSamplerate: 24_000_000,
+    note: null,
+    missingFirmware: null
+  }
+
+  beforeEach(() => {
+    vi.mocked(bridge.installLinuxUdevRules).mockReset()
+    vi.mocked(engine.start).mockReset()
+    vi.mocked(engine.status).mockResolvedValue(status())
+    useStore.setState({
+      installingUdev: false,
+      linuxUdevPromptDeviceId: null,
+      linuxUdevFallbackCmd: null
+    })
+  })
+
+  it('detects permission errors and prompts on pollStatus error for native Linux boards', async () => {
+    expect(isLinuxUsbPermissionError('Opening device: Permission denied (os error 13)')).toBe(true)
+    expect(isLinuxUsbPermissionError('Device disconnected')).toBe(false)
+
+    vi.mocked(engine.listDevices).mockResolvedValueOnce([fx2Board, demo])
+    await refreshDevices()
+    selectDevice(fx2Board.id)
+
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({ state: 'running', captureId: 201, samples: 0, samplerate: 24_000_000 })
+    )
+    await pollStatus()
+    vi.mocked(engine.status).mockResolvedValueOnce(
+      status({
+        state: 'error',
+        captureId: 201,
+        samples: 0,
+        samplerate: 24_000_000,
+        message: 'Opening device: Permission denied (os error 13)'
+      })
+    )
+    await pollStatus()
+
+    expect(useStore.getState().linuxUdevPromptDeviceId).toBe(fx2Board.id)
+    expect(useStore.getState().linuxUdevFallbackCmd).toBeNull()
+
+    // Dismissing clears both fields cleanly.
+    dismissLinuxUdevPrompt()
+    expect(useStore.getState().linuxUdevPromptDeviceId).toBeNull()
+    expect(useStore.getState().linuxUdevFallbackCmd).toBeNull()
+  })
+
+  it('handles installed, cancelled, and no_pkexec outcomes in installLinuxUsbAccess', async () => {
+    vi.mocked(engine.listDevices).mockResolvedValue([fx2Board, demo])
+    await refreshDevices()
+    selectDevice(fx2Board.id)
+    useStore.setState({ linuxUdevPromptDeviceId: fx2Board.id })
+
+    // Cancelled keeps the prompt visible.
+    vi.mocked(bridge.installLinuxUdevRules).mockResolvedValueOnce({
+      status: 'cancelled',
+      message: 'USB permission setup was cancelled.'
+    })
+    expect(await installLinuxUsbAccess(fx2Board)).toBe(false)
+    expect(useStore.getState().linuxUdevPromptDeviceId).toBe(fx2Board.id)
+
+    // no_pkexec switches the banner to fallback command mode.
+    vi.mocked(bridge.installLinuxUdevRules).mockResolvedValueOnce({
+      status: 'no_pkexec',
+      message: 'Polkit (pkexec) is not available.',
+      fallbackCommand: 'curl ... | sudo tee /etc/udev/rules.d/60-edgewise.rules'
+    })
+    expect(await installLinuxUsbAccess(fx2Board)).toBe(false)
+    expect(useStore.getState().linuxUdevFallbackCmd).toContain('60-edgewise.rules')
+
+    // Installed rescans and clears both prompt and fallback command.
+    vi.mocked(bridge.installLinuxUdevRules).mockResolvedValueOnce({
+      status: 'installed',
+      message: 'Linux USB permissions installed.'
+    })
+    expect(await installLinuxUsbAccess(fx2Board, { maxRescanAttempts: 1, rescanDelayMs: 0 })).toBe(true)
+    expect(useStore.getState().linuxUdevPromptDeviceId).toBeNull()
+    expect(useStore.getState().linuxUdevFallbackCmd).toBeNull()
+    expect(useStore.getState().toast).toBe(`USB access granted for ${fx2Board.name}`)
   })
 })
