@@ -1,24 +1,58 @@
 (function () {
   var VERSION = '1.0.0-beta.1';
   var BASE = 'https://github.com/mtharrison/edgewise/releases/download/v' + VERSION + '/';
+  var htmlLang = (document.documentElement.getAttribute('lang') || '').toLowerCase();
+  var LOCALE = /^zh-(hant|tw|hk|mo)\b/.test(htmlLang)
+    ? 'zh-hant'
+    : (/^zh\b/.test(htmlLang) ? 'zh-hans' : 'en');
+  var STRINGS = {
+    en: {
+      directTitle: 'Direct download: ',
+      otherPlatforms: 'Other platforms:'
+    },
+    'zh-hant': {
+      directTitle: '直接下載：',
+      otherPlatforms: '其他平台：'
+    },
+    'zh-hans': {
+      directTitle: '直接下载：',
+      otherPlatforms: '其他平台：'
+    }
+  };
   var TARGETS = {
     'mac-arm64': {
-      label: 'Download for macOS (Apple Silicon)',
+      labels: {
+        en: 'Download for macOS (Apple Silicon)',
+        'zh-hant': '下載 macOS 版 (Apple Silicon)',
+        'zh-hans': '下载 macOS 版 (Apple Silicon)'
+      },
       href: BASE + 'Edgewise-' + VERSION + '-mac-arm64.dmg',
       file: 'Edgewise-' + VERSION + '-mac-arm64.dmg'
     },
     'mac-x64': {
-      label: 'Download for macOS (Intel)',
+      labels: {
+        en: 'Download for macOS (Intel)',
+        'zh-hant': '下載 macOS 版 (Intel)',
+        'zh-hans': '下载 macOS 版 (Intel)'
+      },
       href: BASE + 'Edgewise-' + VERSION + '-mac-x64.dmg',
       file: 'Edgewise-' + VERSION + '-mac-x64.dmg'
     },
     'win-x64': {
-      label: 'Download for Windows (.exe)',
+      labels: {
+        en: 'Download for Windows (.exe)',
+        'zh-hant': '下載 Windows 版 (.exe)',
+        'zh-hans': '下载 Windows 版 (.exe)'
+      },
       href: BASE + 'Edgewise-' + VERSION + '-win-x64.exe',
       file: 'Edgewise-' + VERSION + '-win-x64.exe'
     },
     'linux-appimage': {
-      label: 'Download for Linux (.AppImage)',
+      labels: {
+        en: 'Download for Linux (.AppImage)',
+        'zh-hant': '下載 Linux 版 (.AppImage)',
+        'zh-hans': '下载 Linux 版 (.AppImage)'
+      },
       href: BASE + 'Edgewise-' + VERSION + '-linux-x86_64.AppImage',
       file: 'Edgewise-' + VERSION + '-linux-x86_64.AppImage'
     }
@@ -53,14 +87,16 @@
   function applyTarget(key) {
     var target = key && TARGETS[key];
     if (!target) return;
+    var s = STRINGS[LOCALE];
+    var label = target.labels[LOCALE] || target.labels.en;
     var btns = document.querySelectorAll('[data-os-download]');
     for (var i = 0; i < btns.length; i++) {
-      btns[i].textContent = target.label;
+      btns[i].textContent = label;
       btns[i].setAttribute('href', target.href);
-      btns[i].setAttribute('title', 'Direct download: ' + target.file);
+      btns[i].setAttribute('title', s.directTitle + target.file);
     }
     var stripLabel = document.querySelector('[data-downloads-label]');
-    if (stripLabel) stripLabel.textContent = 'Other platforms:';
+    if (stripLabel) stripLabel.textContent = s.otherPlatforms;
     var links = document.querySelectorAll('.downloads-strip a[data-os-key]');
     for (var j = 0; j < links.length; j++) {
       var isCurrent = links[j].getAttribute('data-os-key') === key;

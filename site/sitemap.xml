@@ -1,9 +1,46 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://edgewiselogic.dev/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://edgewiselogic.dev/zh-hans/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://edgewiselogic.dev/"/>
+  </url>
+  <url>
+    <loc>https://edgewiselogic.dev/zh-hant/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://edgewiselogic.dev/zh-hans/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://edgewiselogic.dev/"/>
+  </url>
+  <url>
+    <loc>https://edgewiselogic.dev/zh-hans/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://edgewiselogic.dev/zh-hans/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://edgewiselogic.dev/"/>
   </url>
   <url>
     <loc>https://edgewiselogic.dev/pulseview-alternative.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/pulseview-alternative.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/pulseview-alternative.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://edgewiselogic.dev/zh-hans/pulseview-alternative.html"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://edgewiselogic.dev/pulseview-alternative.html"/>
+  </url>
+  <url>
+    <loc>https://edgewiselogic.dev/zh-hant/pulseview-alternative.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/pulseview-alternative.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/pulseview-alternative.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://edgewiselogic.dev/zh-hans/pulseview-alternative.html"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://edgewiselogic.dev/pulseview-alternative.html"/>
+  </url>
+  <url>
+    <loc>https://edgewiselogic.dev/zh-hans/pulseview-alternative.html</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/pulseview-alternative.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/pulseview-alternative.html"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://edgewiselogic.dev/zh-hans/pulseview-alternative.html"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://edgewiselogic.dev/pulseview-alternative.html"/>
   </url>
 </urlset>
