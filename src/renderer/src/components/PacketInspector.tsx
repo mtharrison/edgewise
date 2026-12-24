@@ -31,7 +31,9 @@ const AUTO_HINT: Record<string, string> = {
   pwm: 'Cycle groups',
   usb_signalling: 'SOP … EOP packets',
   usb_packet: 'USB packets',
-  usb_request: 'USB transfers & requests'
+  usb_request: 'USB transfers & requests',
+  jtag: 'TAP scan bursts',
+  dcf77: 'Minute time frames'
 }
 
 const PAGE_WINDOW = 300

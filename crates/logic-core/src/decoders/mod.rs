@@ -3,10 +3,12 @@
 
 pub(crate) mod adns5020;
 pub(crate) mod can;
+pub(crate) mod dcf77;
 pub(crate) mod edid;
 pub(crate) mod i2c;
 pub(crate) mod i2cfilter;
 pub(crate) mod i2s;
+pub(crate) mod jtag;
 pub(crate) mod jtag_stm32;
 pub(crate) mod mlx90614;
 pub(crate) mod mxc6225xu;
@@ -30,10 +32,12 @@ use std::sync::atomic::AtomicBool;
 
 pub use adns5020::Adns5020Config;
 pub use can::CanConfig;
+pub use dcf77::Dcf77Config;
 pub use edid::EdidConfig;
 pub use i2c::I2cConfig;
 pub use i2cfilter::I2cFilterConfig;
 pub use i2s::{I2sConfig, I2sVariant};
+pub use jtag::JtagConfig;
 pub use jtag_stm32::JtagStm32Config;
 pub use mlx90614::Mlx90614Config;
 pub use mxc6225xu::Mxc6225xuConfig;
@@ -232,6 +236,8 @@ pub enum DecoderConfig {
     Parallel(ParallelConfig),
     Ws2812(Ws2812Config),
     Pwm(PwmConfig),
+    Jtag(JtagConfig),
+    Dcf77(Dcf77Config),
     I2cFilter(I2cFilterConfig),
     #[serde(rename = "jtag_stm32")]
     JtagStm32(JtagStm32Config),
@@ -265,6 +271,8 @@ impl DecoderConfig {
             DecoderConfig::Parallel(_) => "Parallel",
             DecoderConfig::Ws2812(_) => "WS2812",
             DecoderConfig::Pwm(_) => "PWM",
+            DecoderConfig::Jtag(_) => "JTAG",
+            DecoderConfig::Dcf77(_) => "DCF77",
             DecoderConfig::I2cFilter(_) => "I²C Filter",
             DecoderConfig::JtagStm32(_) => "JTAG STM32",
             DecoderConfig::Rtc8564(_) => "RTC-8564",
@@ -293,8 +301,10 @@ impl DecoderConfig {
             DecoderConfig::I2s(c) => Some(c.format),
             DecoderConfig::Parallel(c) => Some(c.format),
             DecoderConfig::UsbPacket(c) => Some(c.format),
+            DecoderConfig::Jtag(c) => Some(c.format),
             DecoderConfig::Ws2812(_)
             | DecoderConfig::Pwm(_)
+            | DecoderConfig::Dcf77(_)
             | DecoderConfig::I2cFilter(_)
             | DecoderConfig::JtagStm32(_)
             | DecoderConfig::Rtc8564(_)
@@ -329,6 +339,8 @@ impl DecoderConfig {
             DecoderConfig::Parallel(_) => vec!["Data"],
             DecoderConfig::Ws2812(_) => vec!["Pixels", "Events"],
             DecoderConfig::Pwm(_) => vec!["Cycles"],
+            DecoderConfig::Jtag(_) => vec!["TDI", "TDO", "States"],
+            DecoderConfig::Dcf77(_) => vec!["Time", "Fields", "Bits"],
             DecoderConfig::I2cFilter(_) => vec!["Filtered"],
             DecoderConfig::JtagStm32(_) => vec!["IR", "DR", "Fields"],
             DecoderConfig::Rtc8564(_) => vec!["Date/Time", "Registers", "Fields"],
@@ -357,6 +369,7 @@ impl DecoderConfig {
             DecoderConfig::I2s(_) => Some("i2s"),
             DecoderConfig::UsbSignalling(_) => Some("usb_signalling"),
             DecoderConfig::UsbPacket(_) => Some("usb_packet"),
+            DecoderConfig::Jtag(_) => Some("jtag"),
             #[cfg(test)]
             DecoderConfig::TestStacked(c) => match c.output_protocol.as_deref() {
                 Some("i2c") => Some("i2c"),
@@ -535,6 +548,8 @@ impl DecoderConfig {
             DecoderConfig::Ws2812(c) => ws2812::decode(c, snap, cancel, &mut out),
             DecoderConfig::Pwm(c) => pwm::decode(c, snap, cancel, &mut out),
             DecoderConfig::UsbSignalling(c) => usb_signalling::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
+            DecoderConfig::Jtag(c) => jtag::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
+            DecoderConfig::Dcf77(c) => dcf77::decode(c, snap, cancel, &mut out),
             DecoderConfig::I2cFilter(_)
             | DecoderConfig::JtagStm32(_)
             | DecoderConfig::Rtc8564(_)
@@ -1070,11 +1085,15 @@ mod tests {
                 && f.data.get(1).and_then(|v| v.as_bool()) == Some(true)
         }));
 
-        // CAN and I2S output protocols declared
+        // CAN, I2S, and JTAG output protocols declared
         let can_cfg = DecoderConfig::Can(can::CanConfig::default());
         assert_eq!(can_cfg.output_protocol(), Some("can"));
         let i2s_cfg = DecoderConfig::I2s(i2s::I2sConfig::default());
         assert_eq!(i2s_cfg.output_protocol(), Some("i2s"));
+        let jtag_cfg = DecoderConfig::Jtag(jtag::JtagConfig::default());
+        assert_eq!(jtag_cfg.output_protocol(), Some("jtag"));
+        let dcf77_cfg = DecoderConfig::Dcf77(dcf77::Dcf77Config::default());
+        assert_eq!(dcf77_cfg.output_protocol(), None);
     }
 
     #[test]

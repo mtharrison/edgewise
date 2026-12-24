@@ -130,8 +130,8 @@ describe('native-to-native stacked decoder infrastructure', () => {
   })
 
   it('derives logic decoders and compatible native stacked decoders from metadata catalog', () => {
-    expect(NATIVE_LOGIC_DECODERS.length).toBe(10)
-    expect(NATIVE_DECODER_CATALOG.length).toBe(22)
+    expect(NATIVE_LOGIC_DECODERS.length).toBe(12)
+    expect(NATIVE_DECODER_CATALOG.length).toBe(24)
 
     // Built-in 3-level USB stack compatibility: usb_signalling -> usb_packet -> usb_request
     const usbSigParent: DecoderInst = {
@@ -188,6 +188,15 @@ describe('native-to-native stacked decoder infrastructure', () => {
     expect(i2cMatches.map((m) => m.kind)).toEqual(['edid', 'i2cfilter', 'mlx90614', 'mxc6225xu', 'rtc8564', 'nunchuk'])
     const spiMatches = compatibleNativeStackedDecoders(spiParent)
     expect(spiMatches.map((m) => m.kind)).toEqual(['adns5020', 'spiflash'])
+    const jtagParent: DecoderInst = {
+      id: 5,
+      name: 'JTAG',
+      color: '#a78bfa',
+      config: { kind: 'jtag', tck: 0, tms: 1, tdi: 2, tdo: 3, trst: null, srst: null, format: 'hex' },
+      rows: ['TDI', 'TDO', 'States'],
+      visible: true
+    }
+    expect(compatibleNativeStackedDecoders(jtagParent).map((m) => m.kind)).toEqual(['jtag_stm32'])
     const uartMatches = compatibleNativeStackedDecoders(uartParent)
     expect(uartMatches.map((m) => m.kind)).toEqual(['pan1321'])
     expect(compatibleNativeStackedDecoders(pwmParent)).toEqual([])

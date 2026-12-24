@@ -57,6 +57,8 @@ fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String {
         DecoderConfig::Ws2812(c) => format!("{kind} · {}", ch(c.channel)),
         DecoderConfig::Pwm(c) => format!("{kind} · {}", ch(c.channel)),
         DecoderConfig::UsbSignalling(c) => format!("{kind} · {}/{} · {}", ch(c.dp), ch(c.dm), c.signalling),
+        DecoderConfig::Jtag(c) => format!("{kind} · TCK {}", ch(c.tck)),
+        DecoderConfig::Dcf77(c) => format!("{kind} · {}", ch(c.channel)),
         #[allow(unreachable_patterns)]
         _ => kind.to_string(),
     }
@@ -89,6 +91,8 @@ fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::Ws2812(c) => Some(c.channel),
         DecoderConfig::Pwm(c) => Some(c.channel),
         DecoderConfig::UsbSignalling(c) => Some(c.dp),
+        DecoderConfig::Jtag(c) => Some(c.tck),
+        DecoderConfig::Dcf77(c) => Some(c.channel),
         #[allow(unreachable_patterns)]
         _ => None,
     }
@@ -161,6 +165,21 @@ fn remap_decoder_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS])
             n.dp = r(c.dp)?;
             n.dm = r(c.dm)?;
             DecoderConfig::UsbSignalling(n)
+        }
+        DecoderConfig::Jtag(c) => {
+            let mut n = c.clone();
+            n.tck = r(c.tck)?;
+            n.tms = r(c.tms)?;
+            n.tdi = ro(c.tdi)?;
+            n.tdo = ro(c.tdo)?;
+            n.trst = ro(c.trst)?;
+            n.srst = ro(c.srst)?;
+            DecoderConfig::Jtag(n)
+        }
+        DecoderConfig::Dcf77(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            DecoderConfig::Dcf77(n)
         }
         #[allow(unreachable_patterns)]
         other => other.clone(),
