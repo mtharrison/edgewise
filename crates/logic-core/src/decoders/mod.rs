@@ -20,6 +20,7 @@ pub(crate) mod pwm;
 pub(crate) mod rtc8564;
 pub(crate) mod spi;
 pub(crate) mod spiflash;
+pub(crate) mod timing;
 pub(crate) mod uart;
 pub(crate) mod usb_packet;
 pub(crate) mod usb_request;
@@ -49,6 +50,7 @@ pub use pwm::PwmConfig;
 pub use rtc8564::Rtc8564Config;
 pub use spi::SpiConfig;
 pub use spiflash::SpiFlashConfig;
+pub use timing::{TimingConfig, TimingEdge};
 pub use uart::{Parity, UartConfig};
 pub use usb_packet::UsbPacketConfig;
 pub use usb_request::UsbRequestConfig;
@@ -236,6 +238,7 @@ pub enum DecoderConfig {
     Parallel(ParallelConfig),
     Ws2812(Ws2812Config),
     Pwm(PwmConfig),
+    Timing(TimingConfig),
     Jtag(JtagConfig),
     Dcf77(Dcf77Config),
     I2cFilter(I2cFilterConfig),
@@ -271,6 +274,7 @@ impl DecoderConfig {
             DecoderConfig::Parallel(_) => "Parallel",
             DecoderConfig::Ws2812(_) => "WS2812",
             DecoderConfig::Pwm(_) => "PWM",
+            DecoderConfig::Timing(_) => "Timing",
             DecoderConfig::Jtag(_) => "JTAG",
             DecoderConfig::Dcf77(_) => "DCF77",
             DecoderConfig::I2cFilter(_) => "I²C Filter",
@@ -304,6 +308,7 @@ impl DecoderConfig {
             DecoderConfig::Jtag(c) => Some(c.format),
             DecoderConfig::Ws2812(_)
             | DecoderConfig::Pwm(_)
+            | DecoderConfig::Timing(_)
             | DecoderConfig::Dcf77(_)
             | DecoderConfig::I2cFilter(_)
             | DecoderConfig::JtagStm32(_)
@@ -339,6 +344,7 @@ impl DecoderConfig {
             DecoderConfig::Parallel(_) => vec!["Data"],
             DecoderConfig::Ws2812(_) => vec!["Pixels", "Events"],
             DecoderConfig::Pwm(_) => vec!["Cycles"],
+            DecoderConfig::Timing(_) => vec!["Delta / Freq", "Edge Count", "Jitter"],
             DecoderConfig::Jtag(_) => vec!["TDI", "TDO", "States"],
             DecoderConfig::Dcf77(_) => vec!["Time", "Fields", "Bits"],
             DecoderConfig::I2cFilter(_) => vec!["Filtered"],
@@ -547,6 +553,7 @@ impl DecoderConfig {
             DecoderConfig::Parallel(c) => parallel::decode(c, snap, cancel, &mut out),
             DecoderConfig::Ws2812(c) => ws2812::decode(c, snap, cancel, &mut out),
             DecoderConfig::Pwm(c) => pwm::decode(c, snap, cancel, &mut out),
+            DecoderConfig::Timing(c) => timing::decode(c, snap, cancel, &mut out),
             DecoderConfig::UsbSignalling(c) => usb_signalling::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::Jtag(c) => jtag::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::Dcf77(c) => dcf77::decode(c, snap, cancel, &mut out),
@@ -1094,6 +1101,13 @@ mod tests {
         assert_eq!(jtag_cfg.output_protocol(), Some("jtag"));
         let dcf77_cfg = DecoderConfig::Dcf77(dcf77::Dcf77Config::default());
         assert_eq!(dcf77_cfg.output_protocol(), None);
+        let timing_cfg = DecoderConfig::Timing(timing::TimingConfig::default());
+        assert_eq!(timing_cfg.output_protocol(), None);
+        assert!(!timing_cfg.is_stacked());
+        assert_eq!(timing_cfg.rows(), vec!["Delta / Freq", "Edge Count", "Jitter"]);
+        let timing_json = serde_json::to_string(&timing_cfg).unwrap();
+        let timing_back: DecoderConfig = serde_json::from_str(&timing_json).unwrap();
+        assert_eq!(timing_back.kind_name(), "Timing");
     }
 
     #[test]

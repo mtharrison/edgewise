@@ -262,6 +262,7 @@ export type NativeDecoderKind =
   | 'parallel'
   | 'ws2812'
   | 'pwm'
+  | 'timing'
   | 'jtag'
   | 'dcf77'
   | 'i2cfilter'
@@ -348,8 +349,11 @@ export type DecoderConfig = NativeDecoderConfig | SigrokDecoderConfig
 export type NativeFieldDef = {
   key: string
   label: string
-  type: 'channel' | 'channel?' | 'channels' | 'number' | 'baud' | 'select' | 'bool' | 'text'
+  type: 'channel' | 'channel?' | 'channels' | 'number' | 'number?' | 'baud' | 'select' | 'bool' | 'text'
   options?: [string | number, string][]
+  min?: number
+  integer?: boolean
+  placeholder?: string
 }
 
 export interface NativeDecoderMeta {
@@ -538,6 +542,35 @@ export const NATIVE_DECODER_CATALOG: readonly NativeDecoderMeta[] = [
     ],
     channelKeys: ['channel'],
     summary: (c, name) => `${name(c.channel)}`
+  },
+  {
+    kind: 'timing',
+    name: 'Timing',
+    desc: 'Edge counter, period/frequency, A→B skew & jitter analysis',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'timing', data: 0, secondary: null, edge: 'rising', avgWindow: 16, jitterWarnPct: null },
+    fields: [
+      { key: 'data', label: 'Signal', type: 'channel' },
+      { key: 'secondary', label: 'Secondary', type: 'channel?' },
+      {
+        key: 'edge',
+        label: 'Edge',
+        type: 'select',
+        options: [
+          ['rising', 'Rising'],
+          ['falling', 'Falling'],
+          ['both', 'Both']
+        ]
+      },
+      { key: 'avgWindow', label: 'Avg window (0=all)', type: 'number', min: 0, integer: true },
+      { key: 'jitterWarnPct', label: 'Jitter warn (%)', type: 'number?', placeholder: 'Off' }
+    ],
+    channelKeys: ['data', 'secondary'],
+    summary: (c, name) => {
+      const sec = typeof c.secondary === 'number' && c.secondary !== c.data ? `→${name(c.secondary)}` : ''
+      return `${name(c.data)}${sec} · ${String(c.edge ?? 'rising')}`
+    }
   },
   {
     kind: 'jtag',

@@ -56,6 +56,10 @@ fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String {
         DecoderConfig::Parallel(c) => format!("{kind} · {}-bit", c.channels.len()),
         DecoderConfig::Ws2812(c) => format!("{kind} · {}", ch(c.channel)),
         DecoderConfig::Pwm(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::Timing(c) => match c.secondary {
+            Some(sec) if sec != c.data => format!("{kind} · {}→{}", ch(c.data), ch(sec)),
+            _ => format!("{kind} · {}", ch(c.data)),
+        },
         DecoderConfig::UsbSignalling(c) => format!("{kind} · {}/{} · {}", ch(c.dp), ch(c.dm), c.signalling),
         DecoderConfig::Jtag(c) => format!("{kind} · TCK {}", ch(c.tck)),
         DecoderConfig::Dcf77(c) => format!("{kind} · {}", ch(c.channel)),
@@ -90,6 +94,7 @@ fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::Parallel(c) => c.channels.first().copied(),
         DecoderConfig::Ws2812(c) => Some(c.channel),
         DecoderConfig::Pwm(c) => Some(c.channel),
+        DecoderConfig::Timing(c) => Some(c.data),
         DecoderConfig::UsbSignalling(c) => Some(c.dp),
         DecoderConfig::Jtag(c) => Some(c.tck),
         DecoderConfig::Dcf77(c) => Some(c.channel),
@@ -159,6 +164,12 @@ fn remap_decoder_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS])
             let mut n = c.clone();
             n.channel = r(c.channel)?;
             DecoderConfig::Pwm(n)
+        }
+        DecoderConfig::Timing(c) => {
+            let mut n = c.clone();
+            n.data = r(c.data)?;
+            n.secondary = ro(c.secondary)?;
+            DecoderConfig::Timing(n)
         }
         DecoderConfig::UsbSignalling(c) => {
             let mut n = c.clone();

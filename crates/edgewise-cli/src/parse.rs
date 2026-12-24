@@ -210,6 +210,10 @@ fn validate_decoder_channels(cfg: &DecoderConfig, channel_count: usize, ctx: &st
         }
         DecoderConfig::Ws2812(c) => check(c.channel, "channel"),
         DecoderConfig::Pwm(c) => check(c.channel, "channel"),
+        DecoderConfig::Timing(c) => {
+            check(c.data, "data")?;
+            check_opt(c.secondary, "secondary")
+        }
         DecoderConfig::UsbSignalling(c) => {
             check(c.dp, "dp")?;
             check(c.dm, "dm")
@@ -304,6 +308,11 @@ fn parse_single_decoder_spec(
         }
         Some("can") | Some("onewire") | Some("ws2812") | Some("pwm") | Some("dcf77") => {
             resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
+        }
+        Some("timing") => {
+            resolve_channel_field(&mut map, "data", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "secondary", channel_names, channel_count, ctx)?;
         }
         Some("jtag") => {
             resolve_channel_field(&mut map, "tck", channel_names, channel_count, ctx)?;
@@ -881,6 +890,40 @@ mod tests {
         // Defaulted channel index beyond capture channel count must fail cleanly.
         let err_def = load_decoder_configs(&[r#"{"kind":"i2c"}"#.into()], &["ONLY".into()], 1).unwrap_err();
         assert!(err_def.0.contains("out of range"), "{err_def}");
+
+        // Timing decoder probe-name resolution, optional secondary channel, and options.
+        let timing_cfgs = load_decoder_configs(
+            &[
+                r#"{"kind":"timing","data":"SCK","secondary":"MOSI","edge":"both","avgWindow":0,"jitterWarnPct":5.0}"#.into(),
+                r#"{"kind":"timing","data":"SCL"}"#.into(),
+            ],
+            &names,
+            4,
+        )
+        .unwrap();
+        assert_eq!(timing_cfgs.len(), 2);
+        match &timing_cfgs[0] {
+            DecoderConfig::Timing(c) => {
+                assert_eq!(c.data, 2);
+                assert_eq!(c.secondary, Some(3));
+                assert_eq!(c.edge, logic_core::decoders::TimingEdge::Both);
+                assert_eq!(c.avg_window, 0);
+                assert_eq!(c.jitter_warn_pct, Some(5.0));
+            }
+            other => panic!("expected timing, got {other:?}"),
+        }
+        match &timing_cfgs[1] {
+            DecoderConfig::Timing(c) => {
+                assert_eq!(c.data, 0);
+                assert_eq!(c.secondary, None);
+                assert_eq!(c.edge, logic_core::decoders::TimingEdge::Rising);
+                assert_eq!(c.avg_window, 16);
+                assert_eq!(c.jitter_warn_pct, None);
+            }
+            other => panic!("expected timing, got {other:?}"),
+        }
+        let err_timing_oob = load_decoder_configs(&[r#"{"kind":"timing","data":0,"secondary":9}"#.into()], &names, 4).unwrap_err();
+        assert!(err_timing_oob.0.contains("out of range"), "{err_timing_oob}");
     }
 
     #[test]

@@ -219,6 +219,7 @@ pub(crate) fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::Parallel(c) => c.channels.first().copied(),
         DecoderConfig::Ws2812(c) => Some(c.channel),
         DecoderConfig::Pwm(c) => Some(c.channel),
+        DecoderConfig::Timing(c) => Some(c.data),
         DecoderConfig::Jtag(c) => Some(c.tck),
         DecoderConfig::Dcf77(c) => Some(c.channel),
         #[allow(unreachable_patterns)]
@@ -290,6 +291,12 @@ pub(crate) fn remap_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNEL
             n.channel = r(c.channel)?;
             DecoderConfig::Pwm(n)
         }
+        DecoderConfig::Timing(c) => {
+            let mut n = c.clone();
+            n.data = r(c.data)?;
+            n.secondary = ro(c.secondary)?;
+            DecoderConfig::Timing(n)
+        }
         DecoderConfig::Jtag(c) => {
             let mut n = c.clone();
             n.tck = r(c.tck)?;
@@ -329,6 +336,10 @@ pub(crate) fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String 
         DecoderConfig::Parallel(c) => format!("{kind} · {}-bit", c.channels.len()),
         DecoderConfig::Ws2812(c) => format!("{kind} · {}", ch(c.channel)),
         DecoderConfig::Pwm(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::Timing(c) => match c.secondary {
+            Some(sec) if sec != c.data => format!("{kind} · {}→{}", ch(c.data), ch(sec)),
+            _ => format!("{kind} · {}", ch(c.data)),
+        },
         DecoderConfig::Jtag(c) => format!("{kind} · TCK {}", ch(c.tck)),
         DecoderConfig::Dcf77(c) => format!("{kind} · {}", ch(c.channel)),
         #[allow(unreachable_patterns)]

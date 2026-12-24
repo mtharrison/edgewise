@@ -334,7 +334,7 @@ function Analyzers() {
         </div>
       )}
       {decoders.length === 0 && !autoDetect && (
-        <div className="hint">Click Auto to detect protocols automatically, or add UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM, JTAG or DCF77.</div>
+        <div className="hint">Click Auto to detect protocols automatically, or add UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM, Timing, JTAG or DCF77.</div>
       )}
       <div className="cards">
         {(() => {
@@ -774,8 +774,16 @@ function AnalyzerCard({
                       </button>
                     </div>
                   )
+                } else if (f.type === 'number?') {
+                  input = (
+                    <OptionalNumberInput
+                      value={typeof v === 'number' ? v : null}
+                      placeholder={f.placeholder}
+                      onCommit={update}
+                    />
+                  )
                 } else {
-                  input = <NumberInput value={Number(v)} onCommit={update} />
+                  input = <NumberInput value={Number(v)} min={f.min} integer={f.integer} onCommit={update} />
                 }
                 return (
                   <label key={f.key} className={`form-row ${f.type === 'bool' ? 'bool' : ''}`}>
@@ -831,12 +839,62 @@ function TextOptionInput({ value, onCommit, testId }: { value: string; onCommit:
   )
 }
 
-function NumberInput({ value, onCommit }: { value: number; onCommit: (v: number) => void }) {
+function OptionalNumberInput({
+  value,
+  placeholder,
+  onCommit
+}: {
+  value: number | null
+  placeholder?: string
+  onCommit: (v: number | null) => void
+}) {
+  const [text, setText] = useState(value === null ? '' : String(value))
+  useEffect(() => setText(value === null ? '' : String(value)), [value])
+  const commit = () => {
+    const trimmed = text.trim()
+    if (trimmed === '') {
+      if (value !== null) onCommit(null)
+      return
+    }
+    const n = Number(trimmed)
+    if (isFinite(n) && n === 0) {
+      if (value !== null) onCommit(null)
+      else setText('')
+      return
+    }
+    if (isFinite(n) && n > 0 && n !== value) onCommit(n)
+    else setText(value === null ? '' : String(value))
+  }
+  return (
+    <input
+      className="mono"
+      placeholder={placeholder}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === 'Enter' && commit()}
+    />
+  )
+}
+
+function NumberInput({
+  value,
+  min,
+  integer,
+  onCommit
+}: {
+  value: number
+  min?: number
+  integer?: boolean
+  onCommit: (v: number) => void
+}) {
   const [text, setText] = useState(String(value))
   useEffect(() => setText(String(value)), [value])
   const commit = () => {
     const n = Number(text)
-    if (isFinite(n) && n > 0 && n !== value) onCommit(n)
+    const ok = isFinite(n) && (min !== undefined ? n >= min : n > 0)
+    const next = integer ? Math.round(n) : n
+    if (ok && next !== value) onCommit(next)
     else setText(String(value))
   }
   return (
