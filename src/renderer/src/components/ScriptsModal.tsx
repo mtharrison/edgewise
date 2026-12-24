@@ -1,43 +1,20 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Code2, Download, FileCode2, FolderOpen, Play, RefreshCw, Upload, X } from 'lucide-react'
 import { bridge } from '../api'
 import { pollStatus, toast } from '../actions'
+import { CUSTOM_DECODER_TEMPLATES } from '../customDecoderTemplates'
 import { DECODER_COLORS, get, makeChannels, set, useStore } from '../store'
 
-const DEFAULT_DECODER_SRC = `// Edgewise Custom Protocol Decoder (API v1)
-module.exports = {
-  meta: {
-    apiVersion: 1,
-    id: 'pulse_width_custom',
-    name: 'Pulse Width (Custom)',
-    input: 'raw',
-    rows: ['Pulses', 'Summary']
-  },
-  decode(ctx) {
-    const ch = ctx.selectedChannels[0] ?? 0
-    const bit = 1n << BigInt(ch)
-    const { transitions, initialValue, samplerate, totalSamples } = ctx.getTransitions([ch])
-    let level = (initialValue & bit) !== 0n
-    let start = level ? 0 : null
-    let count = 0
-    for (const tr of transitions) {
-      const next = (tr.value & bit) !== 0n
-      if (next === level) continue
-      if (next) start = tr.sample
-      else if (start !== null) {
-        const us = samplerate > 0 ? ((tr.sample - start) / samplerate) * 1e6 : tr.sample - start
-        ctx.emit({ row: 'Pulses', start, end: tr.sample, kind: us < 2 ? 'warn' : 'data', text: \`\${us.toFixed(1)} µs\` })
-        count++
-        start = null
-      }
-      level = next
-    }
-    if (totalSamples > 0) {
-      ctx.emit({ row: 'Summary', start: 0, end: totalSamples, kind: count > 0 ? 'ack' : 'warn', text: \`\${count} pulse(s) on D\${ch}\` })
-    }
-  }
+const DEFAULT_DECODER_SRC = CUSTOM_DECODER_TEMPLATES[0].source
+
+interface SavedCustomDecoderSession {
+  source: string
+  filename: string | null
+  channels: string
+  parentId: string
 }
-`
+
+const customSessionsById = new Map<number, SavedCustomDecoderSession>()
 
 const DEFAULT_SCRIPT_EXPORT = `// Edgewise Script (API v1): Export decoded frames as JSON
 const payload = {
@@ -79,6 +56,7 @@ interface ErrorState {
 export function ScriptsModal() {
   const open = useStore((s) => s.scriptsOpen)
   const decoders = useStore((s) => s.decoders)
+  const draft = useStore((s) => s.customDecoderDraft)
   const [tab, setTab] = useState<'decoder' | 'script'>('decoder')
 
   // Custom decoder state
@@ -103,29 +81,33 @@ export function ScriptsModal() {
   const [scriptInfo, setScriptInfo] = useState<string | null>(null)
   const [scriptError, setScriptError] = useState<ErrorState | null>(null)
 
-  if (!open) return null
-
-  const close = () => set({ scriptsOpen: false })
-
   const parseChannels = (text: string): number[] =>
     text
       .split(',')
       .map((s) => Number(s.trim()))
       .filter((n) => Number.isInteger(n) && n >= 0 && n < 64)
 
-  const runDecoderWithSource = async (src: string, fileLabel?: string) => {
+  const runDecoderWithSource = async (
+    src: string,
+    opts?: { fileLabel?: string; channelsText?: string; parentIdText?: string; targetDecoderId?: number | null }
+  ) => {
     if (!bridge.pluginsRunDecoder) return toast('Custom decoders are unavailable in this build')
     setDecRunning(true)
     setDecError(null)
     setDecInfo(null)
     try {
-      const channels = parseChannels(decChannels)
+      const chText = opts?.channelsText ?? decChannels
+      const pText = opts?.parentIdText ?? parentId
+      const rawTarget = opts?.targetDecoderId !== undefined ? opts.targetDecoderId : activeCustomId
+      const liveTarget = rawTarget !== null && get().decoders.some((d) => d.id === rawTarget) ? rawTarget : null
+      const channels = parseChannels(chText)
+      const filename = opts?.fileLabel ?? (decPath ? decPath.split(/[\\/]/).pop() : 'custom-decoder.js')
       const res = await bridge.pluginsRunDecoder({
         source: src,
-        filename: fileLabel ?? (decPath ? decPath.split(/[\\/]/).pop() : 'custom-decoder.js'),
-        decoderId: activeCustomId,
+        filename,
+        decoderId: liveTarget,
         channels: channels.length > 0 ? channels : [0],
-        parentDecoderId: parentId ? Number(parentId) : null
+        parentDecoderId: pText ? Number(pText) : null
       })
       setDecLogs(res.logs)
       if (!res.ok) {
@@ -134,6 +116,12 @@ export function ScriptsModal() {
       }
       if (res.decoderId !== null && res.meta) {
         setActiveCustomId(res.decoderId)
+        customSessionsById.set(res.decoderId, {
+          source: src,
+          filename: opts?.fileLabel ?? decPath,
+          channels: chText,
+          parentId: pText
+        })
         const existing = get().decoders.find((d) => d.id === res.decoderId)
         if (existing) {
           set({
@@ -155,7 +143,8 @@ export function ScriptsModal() {
                 visible: true,
                 error: null
               }
-            ]
+            ],
+            table: { ...get().table, decoder: res.decoderId, row: 0, focus: null }
           })
         }
         await pollStatus()
@@ -166,12 +155,55 @@ export function ScriptsModal() {
     }
   }
 
+  useEffect(() => {
+    if (!open || !draft) return
+    set({ customDecoderDraft: null })
+    setTab('decoder')
+    setDecError(null)
+    setDecInfo(null)
+    setDecLogs([])
+
+    if (typeof draft.decoderId === 'number' && !draft.source) {
+      const saved = customSessionsById.get(draft.decoderId)
+      setActiveCustomId(draft.decoderId)
+      if (saved) {
+        setDecSource(saved.source)
+        setDecPath(saved.filename)
+        setDecChannels(saved.channels)
+        setParentId(saved.parentId)
+      }
+      return
+    }
+
+    const nextSource = draft.source || DEFAULT_DECODER_SRC
+    const nextChannels = draft.channels ?? '0'
+    const nextParent = draft.parentId ?? ''
+    const nextTarget = draft.decoderId ?? null
+    setDecSource(nextSource)
+    setDecPath(draft.filename ?? null)
+    setDecChannels(nextChannels)
+    setParentId(nextParent)
+    setActiveCustomId(nextTarget)
+    if (draft.autoRun) {
+      void runDecoderWithSource(nextSource, {
+        fileLabel: draft.filename?.split(/[\\/]/).pop(),
+        channelsText: nextChannels,
+        parentIdText: nextParent,
+        targetDecoderId: nextTarget
+      })
+    }
+  }, [open, draft])
+
+  if (!open) return null
+
+  const close = () => set({ scriptsOpen: false })
+
   const chooseDecoderFile = async () => {
     const picked = await bridge.pluginsChooseDecoderFile?.()
     if (!picked) return
     setDecPath(picked.path)
     setDecSource(picked.source)
-    await runDecoderWithSource(picked.source, picked.path.split(/[\\/]/).pop())
+    await runDecoderWithSource(picked.source, { fileLabel: picked.path.split(/[\\/]/).pop() })
   }
 
   const reloadDecoderFile = async () => {
@@ -179,7 +211,7 @@ export function ScriptsModal() {
     try {
       const fresh = await bridge.pluginsReadFile(decPath)
       setDecSource(fresh)
-      await runDecoderWithSource(fresh, decPath.split(/[\\/]/).pop())
+      await runDecoderWithSource(fresh, { fileLabel: decPath.split(/[\\/]/).pop() })
     } catch (e) {
       setDecError({ message: String((e as Error).message ?? e), line: null, column: null })
     }
@@ -255,7 +287,9 @@ export function ScriptsModal() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Code2 size={16} />
             <strong>Custom Decoders &amp; Scripts (API v1)</strong>
-            <span style={{ fontSize: 11, opacity: 0.7 }}>Isolated VM realm · manual run only</span>
+            <span style={{ fontSize: 11, opacity: 0.7 }}>
+              {bridge.readOnly ? 'Isolated Web Worker · 100% MIT · manual run only' : 'Isolated VM realm · manual run only'}
+            </span>
           </div>
           <button className="icon-btn ghost" onClick={close} aria-label="Close">
             <X size={15} />
@@ -273,11 +307,37 @@ export function ScriptsModal() {
 
         {tab === 'decoder' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minHeight: 0 }}>
+            <div className="template-pills">
+              <span className="muted" style={{ fontSize: 11 }}>
+                MIT templates:
+              </span>
+              {CUSTOM_DECODER_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className="pill"
+                  data-testid={`modal-template-${tpl.id}`}
+                  disabled={decRunning}
+                  title={tpl.desc}
+                  onClick={() => {
+                    setDecPath(`${tpl.id}.js`)
+                    setDecSource(tpl.source)
+                    setDecChannels(tpl.defaultChannels)
+                    setParentId(tpl.input === 'stacked' && decoders[0] ? String(decoders[0].id) : '')
+                    setActiveCustomId(null)
+                    setDecError(null)
+                    setDecInfo(null)
+                  }}
+                >
+                  {tpl.shortLabel}
+                </button>
+              ))}
+            </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-              <button className="btn" onClick={chooseDecoderFile} disabled={decRunning}>
+              <button className="btn" data-testid="custom-decoder-open-file" onClick={chooseDecoderFile} disabled={decRunning}>
                 <FolderOpen size={13} /> Open .js File…
               </button>
-              {decPath && (
+              {decPath && bridge.pluginsReadFile && (
                 <button className="btn" onClick={reloadDecoderFile} disabled={decRunning} title={decPath}>
                   <RefreshCw size={13} /> Reload File
                 </button>
@@ -285,6 +345,7 @@ export function ScriptsModal() {
               <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 4 }}>
                 Channels
                 <input
+                  data-testid="custom-decoder-channels"
                   value={decChannels}
                   onChange={(e) => setDecChannels(e.target.value)}
                   style={{ width: 64 }}
@@ -293,7 +354,7 @@ export function ScriptsModal() {
               </label>
               <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 4 }}>
                 Stack on
-                <select value={parentId} onChange={(e) => setParentId(e.target.value)}>
+                <select data-testid="custom-decoder-parent" value={parentId} onChange={(e) => setParentId(e.target.value)}>
                   <option value="">Raw channels</option>
                   {decoders.map((d) => (
                     <option key={d.id} value={String(d.id)}>
@@ -303,11 +364,14 @@ export function ScriptsModal() {
                 </select>
               </label>
               <div style={{ flex: 1 }} />
-              <button className="capture-btn" onClick={() => runDecoderWithSource(decSource)} disabled={decRunning}>
-                <span className="capture-content">
-                  <Play size={12} fill="currentColor" />
-                  {activeCustomId !== null ? 'Live-Reload' : 'Run Decoder'}
-                </span>
+              <button
+                className="run-plugin-btn"
+                data-testid="custom-decoder-run-btn"
+                onClick={() => runDecoderWithSource(decSource)}
+                disabled={decRunning}
+              >
+                <Play size={12} fill="currentColor" />
+                {activeCustomId !== null && decoders.some((d) => d.id === activeCustomId) ? 'Live-Reload' : 'Run Decoder'}
               </button>
             </div>
             <textarea
@@ -354,11 +418,9 @@ export function ScriptsModal() {
                 Example: Synth VCD
               </button>
               <div style={{ flex: 1 }} />
-              <button className="capture-btn" onClick={runScript} disabled={scriptRunning}>
-                <span className="capture-content">
-                  <Play size={12} fill="currentColor" />
-                  Run Script
-                </span>
+              <button className="run-plugin-btn" data-testid="script-runner-run-btn" onClick={runScript} disabled={scriptRunning}>
+                <Play size={12} fill="currentColor" />
+                Run Script
               </button>
             </div>
             <textarea

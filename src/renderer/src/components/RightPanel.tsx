@@ -4,9 +4,11 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Code2,
   Download,
   Eye,
   EyeOff,
+  FileCode2,
   FolderOpen,
   Layers,
   Pencil,
@@ -58,6 +60,7 @@ import { ContractsPanel } from './ContractsPanel'
 import { DiffPanel } from './DiffPanel'
 import { PacketInspector } from './PacketInspector'
 import { PipelinePanel } from './PipelinePanel'
+import { CUSTOM_DECODER_TEMPLATES, type CustomDecoderTemplate } from '../customDecoderTemplates'
 import { fmtCount, fmtFreq, fmtTime } from '../format'
 import { computeConsecutiveDeltas, computePairDelta, resolveMarkerRange, sortMarkersBySample } from '../markers'
 import { get, set, useStore, type InspectorTab } from '../store'
@@ -149,6 +152,57 @@ function Analyzers() {
       }),
     [logicSigrok, q]
   )
+  const filteredCustomTemplates = useMemo(
+    () =>
+      CUSTOM_DECODER_TEMPLATES.filter((t) => {
+        if (!q) return true
+        return (
+          t.id.toLowerCase().includes(q) ||
+          t.name.toLowerCase().includes(q) ||
+          t.shortLabel.toLowerCase().includes(q) ||
+          t.desc.toLowerCase().includes(q) ||
+          'custom'.includes(q) ||
+          'javascript'.includes(q) ||
+          'js'.includes(q)
+        )
+      }),
+    [q]
+  )
+
+  const openCustomTemplate = (tpl: CustomDecoderTemplate) => {
+    const firstParent = tpl.input === 'stacked' ? decoders[0]?.id : undefined
+    set({
+      customDecoderDraft: {
+        source: tpl.source,
+        filename: `${tpl.id}.js`,
+        channels: tpl.defaultChannels,
+        parentId: firstParent !== undefined ? String(firstParent) : '',
+        decoderId: null,
+        autoRun: false
+      },
+      scriptsOpen: true
+    })
+    setMoreOpen(false)
+    setSearchQuery('')
+  }
+
+  const loadLocalCustomJs = async () => {
+    setMoreOpen(false)
+    setSearchQuery('')
+    const picked = await bridge.pluginsChooseDecoderFile?.()
+    if (!picked) return
+    set({
+      customDecoderDraft: {
+        source: picked.source,
+        filename: picked.path,
+        channels: '0',
+        parentId: '',
+        decoderId: null,
+        autoRun: true
+      },
+      scriptsOpen: true
+    })
+  }
 
   return (
     <Section
@@ -177,7 +231,11 @@ function Analyzers() {
               setMoreOpen(!moreOpen)
               if (moreOpen) setSearchQuery('')
             }}
-            title={bridge.readOnly ? 'Browse native protocol analyzers' : 'Browse native & sigrok protocol analyzers'}
+            title={
+              bridge.readOnly
+                ? 'Browse native & custom JS protocol analyzers'
+                : 'Browse native & sigrok protocol analyzers'
+            }
           >
             <Plus size={10} />
             More
@@ -191,7 +249,9 @@ function Analyzers() {
                   type="text"
                   autoFocus
                   data-testid="analyzer-search"
-                  placeholder={bridge.readOnly ? 'Search native decoders…' : 'Search native & sigrok decoders…'}
+                  placeholder={
+                    bridge.readOnly ? 'Search native & custom JS decoders…' : 'Search native & sigrok decoders…'
+                  }
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
@@ -223,6 +283,64 @@ function Analyzers() {
                       </button>
                     ))}
                   </>
+                )}
+
+                {bridge.readOnly && (
+                  <div data-testid="web-custom-decoders-section">
+                    <div className="analyzer-group-head sigrok">
+                      <span className="custom-group-title">
+                        Custom JS
+                        <span className="analyzer-badge mit">MIT</span>
+                      </span>
+                      <div className="analyzer-group-actions">
+                        <button
+                          type="button"
+                          className="link"
+                          data-testid="web-load-custom-js-btn"
+                          title="Load a local .js custom protocol decoder (API v1)"
+                          onClick={() => void loadLocalCustomJs()}
+                        >
+                          <FolderOpen size={11} /> Load .js…
+                        </button>
+                        <button
+                          type="button"
+                          className="link"
+                          data-testid="web-open-custom-editor-btn"
+                          title="Open Custom JS Decoder Editor"
+                          onClick={() => {
+                            setMoreOpen(false)
+                            setSearchQuery('')
+                            set({ scriptsOpen: true })
+                          }}
+                        >
+                          <Code2 size={11} /> Editor
+                        </button>
+                      </div>
+                    </div>
+                    <div className="custom-js-note">
+                      Decode niche or proprietary buses locally in a lazy sandboxed Web Worker — zero extra downloads,
+                      100% MIT.
+                    </div>
+                    {filteredCustomTemplates.length === 0 ? (
+                      <div className="analyzer-empty">No custom JS templates match “{searchQuery}”.</div>
+                    ) : (
+                      filteredCustomTemplates.map((tpl) => (
+                        <button
+                          key={`custom-tpl:${tpl.id}`}
+                          type="button"
+                          className="analyzer-opt"
+                          data-testid={`custom-template-${tpl.id}`}
+                          onClick={() => openCustomTemplate(tpl)}
+                        >
+                          <span className="analyzer-opt-row">
+                            <span className="analyzer-opt-name">{tpl.name}</span>
+                            <span className="analyzer-badge">{tpl.input}</span>
+                          </span>
+                          <span className="analyzer-opt-desc">{tpl.desc}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
                 )}
 
                 {!bridge.readOnly && (
@@ -436,6 +554,9 @@ function AnalyzerCard({
     const c = d.config
     const name = (i: unknown) => (typeof i === 'number' ? byIndex.find((x) => x.index === i)?.name ?? `D${i}` : '—')
     if (isSigrokConfig(c)) {
+      if (c.decoderId.startsWith('custom:')) {
+        return c.decoderId.slice('custom:'.length)
+      }
       if (isStackedConfig(c)) {
         return parent ? `on ${parent.name}` : `stacked (${c.decoderId})`
       }
@@ -454,6 +575,7 @@ function AnalyzerCard({
   })()
 
   const sigrokCfg = isSigrokConfig(d.config) ? d.config : null
+  const isCustomCfg = Boolean(sigrokCfg && sigrokCfg.decoderId.startsWith('custom:'))
   const sigrokMeta = d.sigrokMeta
   const canStack = outputs.length > 0 && (nativeStackOptions.length > 0 || stackOptions.length > 0)
 
@@ -479,7 +601,11 @@ function AnalyzerCard({
         )}
         <span className="dot" style={{ background: d.color }} />
         <span className="card-title">{d.name}</span>
-        {sigrokCfg && <span className="analyzer-badge">sigrok</span>}
+        {isCustomCfg ? (
+          <span className="analyzer-badge mit">custom JS</span>
+        ) : sigrokCfg ? (
+          <span className="analyzer-badge">sigrok</span>
+        ) : null}
         <span className="card-sub">{summary}</span>
         {canStack && (
           <div className="stack-picker-wrap" ref={stackRef}>
@@ -601,7 +727,30 @@ function AnalyzerCard({
               <span>{d.error}</span>
             </div>
           )}
-          {sigrokCfg && sigrokMeta ? (
+          {isCustomCfg ? (
+            <div className="custom-card-actions">
+              <span className="stack-note">
+                Custom JS decoder ({bridge.readOnly ? 'Web Worker' : 'VM realm'}) · manual live-reload
+              </span>
+              <button
+                type="button"
+                className="pill"
+                data-testid={`edit-custom-decoder-${d.id}`}
+                onClick={() =>
+                  set({
+                    customDecoderDraft: {
+                      source: '',
+                      decoderId: d.id,
+                      autoRun: false
+                    },
+                    scriptsOpen: true
+                  })
+                }
+              >
+                <FileCode2 size={11} /> Edit / Reload…
+              </button>
+            </div>
+          ) : sigrokCfg && sigrokMeta ? (
             <>
               {!stacked &&
                 sigrokMeta.channels.map((ch) => {

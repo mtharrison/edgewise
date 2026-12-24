@@ -34,6 +34,24 @@ declare module '@edgewise-wasm' {
     decoderRows(config_json: string): string
     decoderBusy(id: number): boolean
     decoderFrames(id: number): string
+    addExternalDecoder(kind: string, name: string, row_names_json: string): number
+    updateExternalDecoder(id: number, name: string, row_names_json: string): void
+    setExternalDecoderBusy(id: number, busy: boolean): void
+    setExternalAnnotations(id: number, rows_json: string): void
+    setExternalFrames(id: number, frames_json: string): void
+    extractTransitions(
+      channel_mask: string,
+      max_transitions?: number
+    ): {
+      captureId: number
+      samplerate: number
+      totalSamples: number
+      channels: number
+      initialValue: string
+      truncated: boolean
+      transitionCount: number
+      data: BigUint64Array
+    }
     annotations(id: number, row: number, start: number, end: number, min_width: number, limit: number): string
     annotationPage(id: number, row: number, offset: number, limit: number): string
     annotationPageFiltered(

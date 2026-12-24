@@ -123,6 +123,15 @@ export function TopBar() {
           Local only · never uploaded
         </span>
         <ThemeMenu />
+        <button
+          className="icon-btn ghost"
+          data-testid="web-custom-decoders-btn"
+          title="Custom JS Decoders & Scripts (Web Worker)"
+          aria-label="Custom Decoders and Scripts"
+          onClick={() => set({ scriptsOpen: true })}
+        >
+          <Code2 size={15} />
+        </button>
         <button className="icon-btn ghost" title={`Command palette (${MOD}K)`} onClick={() => set({ paletteOpen: true })}>
           <Command size={15} />
         </button>

@@ -1541,6 +1541,7 @@ input[type='checkbox'] {
   align-items: center;
   gap: 3px;
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .analyzer-list {
@@ -1591,6 +1592,93 @@ input[type='checkbox'] {
   color: var(--accent-2, #a78bfa);
   border: 1px solid rgba(124, 108, 255, 0.3);
   flex-shrink: 0;
+}
+
+.analyzer-badge.mit {
+  background: rgba(81, 207, 102, 0.14);
+  color: var(--good, #51cf66);
+  border-color: rgba(81, 207, 102, 0.35);
+}
+
+.custom-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.custom-js-note {
+  padding: 3px 6px 6px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+.custom-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.template-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-2, rgba(255, 255, 255, 0.05));
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--panel-3, rgba(255, 255, 255, 0.1));
+  border-color: var(--border-strong, var(--border));
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.run-plugin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast, #0b1220);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 120ms ease;
+}
+
+.run-plugin-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.run-plugin-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .analyzer-opt-desc {

@@ -160,6 +160,15 @@ export interface OverrunRetry {
   nextSamplerate: number
 }
 
+export interface CustomDecoderDraft {
+  source: string
+  filename?: string
+  channels?: string
+  parentId?: string
+  decoderId?: number | null
+  autoRun?: boolean
+}
+
 export interface State {
   devices: DeviceInfo[]
   deviceId: string | null
@@ -217,6 +226,7 @@ export interface State {
   detecting: boolean
   paletteOpen: boolean
   scriptsOpen: boolean
+  customDecoderDraft: CustomDecoderDraft | null
   table: TableState
   toast: string | null
   overrunRetry: OverrunRetry | null
@@ -291,6 +301,7 @@ export const useStore = create<State>(() => ({
   detecting: false,
   paletteOpen: false,
   scriptsOpen: false,
+  customDecoderDraft: null,
   table: {
     decoder: null,
     row: 0,
