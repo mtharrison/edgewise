@@ -6,7 +6,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Edgewise：开源逻辑分析仪与 PulseView 现代化替代方案</title>
-  <meta name="description" content="免费开源的跨平台逻辑分析仪（macOS、Windows、Linux）。支持 FX2 / Saleae 兼容板、Saleae Logic 8、Raspberry Pi Pico、Sipeed SLogic 与 sigrok 硬件。内置 9 款协议解码器，并可复用 sigrok 的 130+ 款解码器。">
+  <meta name="description" content="免费开源的跨平台逻辑分析仪（macOS、Windows、Linux）。支持 FX2 / Saleae 兼容板、Saleae Logic 8、Raspberry Pi Pico、Sipeed SLogic 与 sigrok 硬件。内置 24 款原生 Rust 协议解码器（12 款基础 + 12 款堆叠），并可复用 sigrok 的 130+ 款解码器。">
   <link rel="canonical" href="https://edgewiselogic.dev/zh-hans/">
   <link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/">
   <link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/">
@@ -61,7 +61,7 @@
     "@type": "SoftwareApplication",
     "name": "Edgewise",
     "inLanguage": "zh-Hans",
-    "description": "采用 MIT 许可证与 Rust 核心的现代化开源逻辑分析仪与 PulseView 替代方案：原生支持 FX2、Saleae Logic 8、Raspberry Pi Pico、Sipeed SLogic 与 sigrok 硬件，提供 64 个数字通道 + 模拟电压轨、9 款内置协议解码器并支持调用本机 sigrok 解码器、FST/VCD/GHW RTL 仿真文件、波形对比、时序约束与独立 CLI。",
+    "description": "采用 MIT 许可证与 Rust 核心的现代化开源逻辑分析仪与 PulseView 替代方案：原生支持 FX2、Saleae Logic 8、Raspberry Pi Pico、Sipeed SLogic 与 sigrok 硬件，提供 64 个数字通道 + 模拟电压轨、24 款内置 MIT 原生 Rust 协议解码器（12 款基础 + 12 款堆叠）并支持调用本机 sigrok 解码器、FST/VCD/GHW RTL 仿真文件、波形对比、时序约束与独立 CLI。",
     "url": "https://edgewiselogic.dev/zh-hans/",
     "downloadUrl": "https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1",
     "screenshot": "https://edgewiselogic.dev/assets/screenshot.png",
@@ -89,6 +89,7 @@
       </a>
       <nav class="nav" aria-label="主导航">
         <a href="#features">功能特性</a>
+        <a href="#protocols">协议列表</a>
         <a href="#comparison">工具对比</a>
         <a href="../viewer/">在线查看器</a>
         <a href="./pulseview-alternative.html">PulseView 指南</a>
@@ -233,8 +234,8 @@
 
           <article class="card">
             <span class="card-tag">协议解码器</span>
-            <h3>9 款内置解码器 + 实时 JS + 现有 sigrok 解码器</h3>
-            <p>内置 9 款原生 Rust 解码器（支持一键自动检测），并可在隔离的 <code>node:vm</code> 环境中编写与热重载自定义 JS 解码器。若系统已安装 Python 3 与 sigrok 或 PulseView，还能以独立进程调用 130+ 款 sigrok 堆叠解码器，不将任何 GPL 代码链接进 <code>logic-core</code>。</p>
+            <h3>24 款内置 Rust 解码器 + 实时 JS + 现有 sigrok 解码器</h3>
+            <p>内置 24 款净室 MIT Rust 解码器（12 款基础 + 12 款堆叠，<code>sigrok-dumps-0.1.0</code> 实测 76/76 自动检测与 77/77 解码一致），在桌面端、CLI 与网页查看器中原生运行；并支持实时 JS 解码器及独立进程调用 130+ 款 sigrok 解码器，不将任何 GPL 代码链接进 <code>logic-core</code>。</p>
           </article>
 
           <article class="card">
@@ -258,7 +259,286 @@
       </div>
     </section>
 
-    <section class="section section-alt" id="comparison">
+    <section class="section section-alt" id="protocols">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">协议解码器</p>
+          <h2>内置 Rust 解码器与 sigrok Python 解码器列表</h2>
+          <p class="section-lead"><strong>24 款净室 MIT Rust 解码器</strong>（12 款基础 + 12 款堆叠）无需 Python，即可在桌面端、独立 CLI 与浏览器 WASM <a href="../viewer/">在线查看器</a> 中原生运行，并在 <code>sigrok-dumps-0.1.0</code> 上达成 <strong>76/76 自动检测与 77/77 解码一致</strong>。其余长尾协议可通过独立进程复用本机已安装的 <strong>130+ 款 sigrok Python 解码器</strong>。</p>
+        </div>
+
+        <div class="protocol-toolbar">
+          <div class="protocol-filters" role="group" aria-label="筛选协议解码器">
+            <button type="button" class="filter-pill is-active" data-filter="all" aria-pressed="true">全部</button>
+            <button type="button" class="filter-pill" data-filter="rust" aria-pressed="false">内置 Rust (24)</button>
+            <button type="button" class="filter-pill" data-filter="base" aria-pressed="false">基础 (12)</button>
+            <button type="button" class="filter-pill" data-filter="stacked" aria-pressed="false">堆叠 (12)</button>
+            <button type="button" class="filter-pill" data-filter="sigrok" aria-pressed="false">Sigrok Python (130+)</button>
+          </div>
+          <span class="protocol-count" data-protocol-count>显示 30 / 30 项</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="protocol-table">
+            <thead>
+              <tr>
+                <th scope="col">协议</th>
+                <th scope="col">解码引擎</th>
+                <th scope="col">层级 / 堆叠来源</th>
+                <th scope="col">运行环境</th>
+                <th scope="col">自动检测</th>
+                <th scope="col">功能特性</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">UART</span><code class="protocol-id">uart</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>自动波特率、5–9 位数据、<code>none</code>/<code>even</code>/<code>odd</code>/<code>zero</code>/<code>one</code>/<code>ignore</code> 校验、停止位、MSB/LSB、反相、双通道 RX/TX、ASCII/Hex/分屏终端</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">I²C</span><code class="protocol-id">i2c</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>7 位地址、读/写、重复起始位（Sr）、ACK/NACK 事件与错误高亮</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">SPI</span><code class="protocol-id">spi</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>3/4 线、CPOL/CPHA 模式 0–3、可调字长、双 MOSI/MISO 行、<code>BITS</code> 与 <code>TRANSFER</code> 帧</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">CAN 2.0A / 2.0B</span><code class="protocol-id">can</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>11 位与 29 位扩展 ID、位去填充、重同步、实时 CRC-15、ACK/NACK 与填充错误标记</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">1-Wire</span><code class="protocol-id">onewire</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>标准与超速（Overdrive）、复位/应答脉冲、ROM 命令（<code>Skip ROM</code>、<code>Match ROM</code> 等）</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">I²S 立体声音频</span><code class="protocol-id">i2s</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>Philips I²S、左对齐/右对齐、8–32 位或自动槽宽、有符号/无符号左右声道</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">并行总线 (Parallel)</span><code class="protocol-id">parallel</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>2–32 位可配置总线、时钟采样（上升/下降/双沿）或异步跳变驱动、可选使能脚</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">WS2812 / NeoPixel</span><code class="protocol-id">ws2812</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>GRB、RGB、GRBW、RGBW 解码，并在波形与表格中直接显示实时 RGB 色块</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">PWM</span><code class="protocol-id">pwm</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>逐周期占空比百分比与频率标注</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">JTAG</span><code class="protocol-id">jtag</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>IEEE 1149.1 16 状态 TAP 状态机、<code>TRST#</code>/<code>SRST#</code>、任意位宽 IR/DR TDI/TDO 扫描</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">DCF77</span><code class="protocol-id">dcf77</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>PTB 77.5 kHz 长波 1 Hz 脉宽解调、BCD 日期/时间/时区与 P1–P3 偶校验</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">USB 信号层</span><code class="protocol-id">usb_signalling</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">基础（<code>logic</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-yes">支持</span></td>
+                <td>USB 1.x/2.0 LS/FS 差分 D+/D− J/K/SE0/SE1、SOP/EOP/复位、DPLL、NRZI 与位去填充</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">USB 数据包</span><code class="protocol-id">usb_packet</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>usb_signalling</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>SYNC、PID 解码与补码校验、ADDR/ENDP/FRAME、负载分组、CRC-5 与 CRC-16</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">USB 请求层</span><code class="protocol-id">usb_request</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>usb_packet</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>SETUP/IN/OUT 事务、控制传输、标准 USB 与 HID 请求及描述符解析</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">SPI Flash</span><code class="protocol-id">spiflash</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>spi</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>JEDEC SPI NOR 指令（<code>RDID</code>、<code>REMS</code>、<code>RDSR</code>、<code>WREN</code>、<code>READ</code>、<code>PP</code>、<code>SE</code>/<code>BE</code>/<code>CE</code>）、状态位与芯片 ID 查询</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">EDID</span><code class="protocol-id">edid</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>i2c</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>VESA E-EDID 1.3/1.4 文件头、PNP 厂商 ID、显示参数、色度、时序与校验和</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">I²C 过滤器</span><code class="protocol-id">i2cfilter</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>i2c → i2c</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>按 7 位地址与方向过滤并重发 I²C 帧（如 <code>i2c → i2cfilter → edid</code> / <code>mxc6225xu</code>）</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">JTAG STM32</span><code class="protocol-id">jtag_stm32</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>jtag</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>STM32F10x IR/DR 指令、<code>IDCODE</code> 识别与 ARM ADIv5 <code>DPACC</code>/<code>APACC</code></td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">RTC-8564</span><code class="protocol-id">rtc8564</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>i2c</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>Epson RTC-8564JE/NB BCD 时钟/日历、闹钟、定时器与控制寄存器</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">MLX90614</span><code class="protocol-id">mlx90614</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>i2c</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>Melexis MLX90614 SMBus/I²C RAM/EEPROM、°C/开尔文换算与 PEC 校验</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">MXC6225XU</span><code class="protocol-id">mxc6225xu</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>i2c</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>MEMSIC MXC6225XU 加速度计 X/Y、方向、抖动与状态寄存器解析</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">Wii Nunchuk</span><code class="protocol-id">nunchuk</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>i2c</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>任天堂 Wii Nunchuk 初始化、摇杆 X/Y、10 位加速度计与 C/Z 按键</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">PAN1321</span><code class="protocol-id">pan1321</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>uart</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>Panasonic PAN1321 蓝牙 SPP 双通道 RX/TX AT 指令与设备响应</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">ADNS-5020 / 2051</span><code class="protocol-id">adns5020</code></td>
+                <td><span class="engine-badge badge-rust">内置 Rust (MIT)</span></td>
+                <td class="protocol-layer">堆叠（<code>spi</code>）</td>
+                <td>桌面端、CLI、网页</td>
+                <td><span class="protocol-auto-soft">自动建议</span></td>
+                <td>Avago ADNS-5020 / ADNS-2051 光电鼠标传感器寄存器（<code>Product_ID</code>、<code>Motion</code>、<code>Delta_X</code>/<code>Y</code>）</td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">调试与 CPU 总线</span><code class="protocol-id">swd, avr_isp, avr_pdi, arm_itm, z80, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (外部)</span></td>
+                <td class="protocol-layer">基础与堆叠</td>
+                <td>桌面端 + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>包含 <code>swd</code>、<code>avr_isp</code>、<code>avr_pdi</code>、<code>arm_itm</code>、<code>arm_etmv3</code>、<code>arm_tpiu</code>、<code>z80</code>、<code>mcs48</code>、<code>lpc</code>、<code>jtag_ejtag</code>、<code>swim</code></td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">汽车电子与工业总线</span><code class="protocol-id">lin, flexray, mdio, modbus, dmx512, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (外部)</span></td>
+                <td class="protocol-layer">基础与堆叠</td>
+                <td>桌面端 + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>包含 <code>lin</code>、<code>flexray</code>、<code>mdio</code>、<code>modbus</code>、<code>gpib</code>、<code>ieee488</code>、<code>dali</code>、<code>dmx512</code>、<code>wiegand</code>、<code>ssi32</code>、<code>stepper_motor</code></td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">射频、红外与无线</span><code class="protocol-id">ir_nec, cec, ook, nrf24l01, cc1101, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (外部)</span></td>
+                <td class="protocol-layer">基础与堆叠</td>
+                <td>桌面端 + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>包含 <code>ir_nec</code>、<code>ir_rc5</code>、<code>ir_rc6</code>、<code>cec</code>、<code>ook</code>、<code>ook_oregon</code>、<code>nrf24l01</code>、<code>cc1101</code>、<code>rfm12</code>、<code>mrf24j40</code>、<code>em4100</code>、<code>t55xx</code></td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">存储、显示与外设</span><code class="protocol-id">sdcard_spi, usb_power_delivery, ps2, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (外部)</span></td>
+                <td class="protocol-layer">基础与堆叠</td>
+                <td>桌面端 + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>包含 <code>sdcard_spi</code>、<code>sdcard_sd</code>、<code>usb_power_delivery</code>、<code>eeprom24xx</code>、<code>eeprom93xx</code>、<code>ds1307</code>、<code>lm75</code>、<code>max7219</code>、<code>st7735</code>、<code>ps2</code>、<code>midi</code>、<code>spdif</code>、<code>tdm_audio</code>、<code>ac97</code></td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">时序与信号分析</span><code class="protocol-id">timing, jitter, counter, graycode, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (外部)</span></td>
+                <td class="protocol-layer">基础与堆叠</td>
+                <td>桌面端 + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>包含 <code>timing</code>、<code>jitter</code>、<code>counter</code>、<code>guess_bitrate</code>、<code>graycode</code>、<code>miller</code>、<code>morse</code>、<code>seven_segment</code>、<code>signature</code></td>
+              </tr>
+              <tr data-group="js">
+                <td><span class="protocol-name">自定义用户解码器</span></td>
+                <td><span class="engine-badge badge-js">自定义 JS</span></td>
+                <td class="protocol-layer">基础与堆叠</td>
+                <td>桌面端</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>在隔离的空白 <code>node:vm</code> 环境中实时热重载的 JavaScript 解码器 — 详见 <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md">脚本说明</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="protocol-note">Sigrok Python 解码器未随安装包附带，而是通过独立进程加载本机已安装的 sigrok 或 PulseView 目录（需 Python 3），不会将任何 GPL 代码链接进采用 MIT 许可的 <code>crates/logic-core</code>。完整的 130+ 款清单请参阅 <a href="https://sigrok.org/wiki/Protocol_decoders">sigrok 官方协议解码器列表</a>。</p>
+      </div>
+    </section>
+
+    <section class="section" id="comparison">
       <div class="container">
         <div class="section-header">
           <p class="section-kicker">客观对比</p>
@@ -287,7 +567,7 @@
               </tr>
               <tr>
                 <td>协议解码器</td>
-                <td class="col-edgewise">内置 9 款原生 Rust + 热重载自定义 JS 解码器；也可从现有 sigrok 或 PulseView 安装加载 130+ 款 Python 堆叠解码器</td>
+                <td class="col-edgewise">内置 24 款 MIT 原生 Rust（12 款基础 + 12 款堆叠，桌面端/CLI/网页）+ 热重载自定义 JS；也可从现有 sigrok 或 PulseView 安装加载 130+ 款 Python 堆叠解码器</td>
                 <td>130+ 款 sigrok Python 解码器（支持堆叠）</td>
                 <td>内置 C++ + Python High-Level Analyzers</td>
                 <td>外部事务过滤器（Transaction Filters）</td>
@@ -347,7 +627,7 @@
       </div>
     </section>
 
-    <section class="section" id="switching-from-pulseview">
+    <section class="section section-alt" id="switching-from-pulseview">
       <div class="container">
         <div class="section-header">
           <p class="section-kicker">无缝迁移</p>
@@ -362,7 +642,7 @@
           </article>
           <article class="step-card">
             <h3>复用 sigrok 的 130+ 款 Python 解码器</h3>
-            <p>除了 Edgewise 内置的 9 款原生 Rust 解码器，也可直接运行本机 PulseView 或 sigrok 安装的 <code>sigrokdecode</code> API v3 解码器（含堆叠式 <code>OUTPUT_PYTHON</code> 串接）。这些解码器未随安装包附带，需自行安装 Python 3。</p>
+            <p>除了 Edgewise 内置的 24 款原生 Rust 解码器，也可直接运行本机 PulseView 或 sigrok 安装的 <code>sigrokdecode</code> API v3 解码器（含堆叠式 <code>OUTPUT_PYTHON</code> 串接）。这些解码器未随安装包附带，需自行安装 Python 3。</p>
           </article>
           <article class="step-card">
             <h3>插上现有硬件即可使用，免用 Zadig</h3>
@@ -460,6 +740,38 @@
       video.addEventListener('pause', syncState);
       if (mq && mq.addEventListener) mq.addEventListener('change', applyMotionPref);
       applyMotionPref();
+    })();
+  </script>
+  <script>
+    (function () {
+      var section = document.getElementById('protocols');
+      if (!section) return;
+      var pills = section.querySelectorAll('.filter-pill');
+      var rows = section.querySelectorAll('.protocol-table tbody tr');
+      var counter = section.querySelector('[data-protocol-count]');
+      var tpl = "显示 {n} / {total} 项";
+      function apply(filter) {
+        var shown = 0;
+        rows.forEach(function (row) {
+          var groups = (row.getAttribute('data-group') || '').split(/\s+/);
+          var match = filter === 'all' || groups.indexOf(filter) !== -1;
+          row.classList.toggle('is-hidden', !match);
+          if (match) shown++;
+        });
+        pills.forEach(function (p) {
+          var active = p.getAttribute('data-filter') === filter;
+          p.classList.toggle('is-active', active);
+          p.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        if (counter) {
+          counter.textContent = tpl.replace('{n}', String(shown)).replace('{total}', String(rows.length));
+        }
+      }
+      pills.forEach(function (pill) {
+        pill.addEventListener('click', function () {
+          apply(pill.getAttribute('data-filter') || 'all');
+        });
+      });
     })();
   </script>
   <script src="../download.js" defer></script>
