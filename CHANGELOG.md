@@ -1,5 +1,33 @@
 # Changelog
 
+## v1.0.0-beta.10 — 14 New Clean-Room MIT Rust Decoders & Zero-GPL Web Custom JS Plugins
+
+Expands Edgewise's built-in clean-room MIT Rust decoder library from **24 → 38 decoders (25 base + 13 stacked)** across Desktop, standalone CLI, and WASM Web Viewer, and introduces a **100% MIT, zero-GPL Custom JS decoder Web Worker runtime** in `/viewer/` (closes `#220`).
+
+### 14 New Clean-Room MIT Rust Protocol Decoders
+- **SWD, LIN & MDIO Decoders (#240)**:
+  - **SWD (`swd`)**: ARM ADIv5 Serial Wire Debug (`SWCLK`, `SWDIO`, configurable 1–4 turnaround cycles) with line reset (`>=50` cycles), `JTAG→SWD` (`0xE79E`)/`SWD→JTAG`/Dormant switches, DP/AP request parity/stop/park checks, ACK (`OK`/`WAIT`/`FAULT`/`NO REPLY`), 32-bit RDATA/WDATA + even parity, stateful `SELECT`/`CTRL/STAT.ORUNDETECT` tracking, and DP/MEM-AP register naming. Verified on 28/28 `sigrok-dumps` SWD captures.
+  - **LIN (`lin`)**: LIN 1.x/2.x / ISO 17987 with Sync Break, `0x55` auto-baud or fixed baud, 6-bit ID + P0/P1 PID parity, 0–8 data bytes, Classic (1.x) & Enhanced (2.x) carry-around checksums, and diagnostic frames (`0x3C`/`0x3D`). Verified on 5/5 `sigrok-dumps` LIN captures.
+  - **MDIO (`mdio`)**: IEEE Std 802.3 Clause 22 (`ST=01`, PHYAD/REGAD, MII register names) & Clause 45 (`ST=00`, Address/Write/Read/Post-Read-Inc, MMD device names & stateful per-`(PRTAD,DEVAD)` address tracking) with optional or strict 32-bit preamble. Verified on 6/6 `sigrok-dumps` MDIO captures.
+- **Modbus RTU, SD Card (SPI & SD Bus) & DMX512 Decoders (#238)**:
+  - **Modbus RTU (`modbus_rtu`)**: Half-duplex RS-485 or dual-channel RX/TX with configurable baud/parity/stop bits/inversion, 3.5-char inter-frame gap delimiter, Slave/Broadcast, FC01–FC2B, Exception responses, and CRC-16/Modbus (`0xA001`) validation. Verified on 7/7 `sigrok-dumps` captures (520/520 frames CRC-16 OK).
+  - **SD Card SPI Mode (`sdcard_spi`)**: Native-to-native stacked decoder on `spi` supporting 6-byte CMD/ACMD tokens (`CMD0`/`8`/`17`/`24`/`55`/`ACMD41` etc.), CRC-7, R1/R1b/R2/R3/R7 responses, `0xFE`/`0xFC`/`0xFD` data tokens, dynamic `CMD16` & register block sizes, CRC-16-CCITT, data response tokens, and consolidated busy spans. Verified on 6/6 `sigrok-dumps` captures.
+  - **SD Card SD Bus Mode (`sdcard_sd`)**: Native `CLK`/`CMD` + optional 1-bit/4-bit `DAT0`–`DAT3` decoding 48-bit CMD/responses, 136-bit R2 CID/CSD, CRC-7 & per-line CRC-16-CCITT, ACMD6 bus-width tracking, and `DAT0` busy spans. Verified on 14/14 `sigrok-dumps` captures (incl. 627M-sample traces).
+  - **DMX512 (`dmx512`)**: ANSI E1.11 DMX512-A at 250 kbaud 8N2 (configurable & invertible) with Break, MAB, Start Code (`0x00` Dimmer, `0xCC` RDM, etc.), Slots 1–512, and framing error detection. Verified across 14 runs / 5 DMX interfaces.
+- **IR (NEC / RC-5 / RC-6), PS/2, Wiegand & 7-Segment Decoders (#239)**:
+  - **IR NEC (`ir_nec`)**, **IR RC-5 / RC-5X (`ir_rc5`)**, and **IR RC-6 (`ir_rc6`)**: Configurable polarity pulse-distance NEC (standard 8-bit, extended 16-bit & repeats), 889 µs Manchester RC-5/RC-5X with glitch recovery, and RC-6 Mode 0 & Mode 6A (short 7-bit & long 15-bit customer codes). Verified on 17/17 `sigrok-dumps` IR captures.
+  - **PS/2 (`ps2`)**: IBM PS/2 11-bit frames with odd parity & stop-bit verification, host inhibit, Host-to-Device RTS + ACK/NACK, and keyboard Set 2 Make/Break (`0xF0`) & Extended (`0xE0`) key annotations. Verified on 2/2 `sigrok-dumps` captures.
+  - **Wiegand (`wiegand`)**: Configurable-polarity D0/D1 pulse capture with collision detection, 26-bit H10301 & 34-bit even/odd parity + Facility Code / Card Number, and generic N-bit hex fallback. Verified on `sigrok-dumps` capture.
+  - **7-Segment Display (`seven_segment`)**: Channels A–G + optional DP, common-cathode/common-anode polarity, min-stable filter, `0`–`9`/`A`–`F`/`-`/blank/DP suffix, and raw hex fallback. Verified on 5/5 `sigrok-dumps` captures.
+- **Timing / Edge Counter / Jitter Decoder (#236)**:
+  - **Timing (`timing`)**: Single-channel period/frequency (`Delta / Freq`), cumulative `Edge Count`, dual-channel `A→B` edge-to-edge skew, exact `u128` moving-window or all-time cycle-to-cycle & peak-to-peak `Jitter` statistics, and configurable `jitterWarnPct` outlier warnings. Verified on 4 `sigrok-dumps` captures.
+
+### Zero-GPL Browser Strategy & Web Viewer Custom JS Runner
+- **100% MIT Custom JS Decoder Web Worker & WASM External Bridge (#237)**: Exposed `WasmEngine` external decoder APIs (`addExternalDecoder`, `updateExternalDecoder`, `setExternalDecoderBusy`, `setExternalAnnotations`, `setExternalFrames`, `extractTransitions`) and added a lazy-loaded, locked-down Web Worker Custom JS Decoder API v1 runner in `/viewer/` (**0 KB** eager initial load, preemptive timeout termination, 4 built-in clean-room MIT starter templates, and **zero GPL / Pyodide dependencies**). Documented the zero-GPL two-tier MIT architecture in `docs/browser-niche-decoders.md`.
+
+### Documentation & Website
+- **Protocol Decoder Table & Zero-GPL Docs Update (#241, closes #220)**: Updated `README.md`, `docs/pulseview-alternative.md`, and all three website locales (`site/`, `site/zh-hans/`, `site/zh-hant/`) to **38 built-in clean-room MIT Rust decoders (25 base + 13 stacked)**, added all 14 new decoders and a `Custom JS (MIT)` filter pill, cleaned promoted protocols from external Sigrok Python example rows, and documented the zero-GPL MIT Custom JS strategy across Desktop and `/viewer/`.
+
 ## v1.0.0-beta.9 — Linux Saleae Logic 2.4.51+ AppImage Import Fix
 
 ### Hardware & Linux Fixes
