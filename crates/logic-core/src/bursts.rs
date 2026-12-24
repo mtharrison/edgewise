@@ -377,6 +377,7 @@ fn segment_auto(
         DecoderConfig::Spi(_) => auto_spi(rows, samplerate, dec_mode),
         DecoderConfig::Uart(_) => auto_uart(rows, samplerate, dec_mode),
         DecoderConfig::Can(_) => auto_can(rows),
+        DecoderConfig::ModbusRtu(_) | DecoderConfig::Dmx512(_) => auto_framed(rows),
         DecoderConfig::OneWire(_) => auto_onewire(rows, samplerate, dec_mode),
         DecoderConfig::Ws2812(_) => auto_ws2812(rows, samplerate),
         DecoderConfig::Parallel(_)
@@ -384,7 +385,9 @@ fn segment_auto(
         | DecoderConfig::Pwm(_)
         | DecoderConfig::Timing(_)
         | DecoderConfig::Jtag(_)
-        | DecoderConfig::Dcf77(_) => {
+        | DecoderConfig::Dcf77(_)
+        | DecoderConfig::SdCardSpi(_)
+        | DecoderConfig::SdCardSd(_) => {
             auto_generic(rows, samplerate, dec_mode)
         }
         #[allow(unreachable_patterns)]
@@ -802,6 +805,28 @@ fn auto_can(rows: &[Vec<Annotation>]) -> Vec<RawSegment> {
             bytes,
             hex_override: None,
             ascii_override: None,
+        });
+    }
+    out
+}
+
+fn auto_framed(rows: &[Vec<Annotation>]) -> Vec<RawSegment> {
+    let frames = rows.first().map(Vec::as_slice).unwrap_or(&[]);
+    let secondary = rows.get(1..).unwrap_or(&[]);
+    let mut out = Vec::new();
+    for a in frames.iter().take(MAX_SEGMENTS) {
+        let has_err = a.class == class::ERROR
+            || a.class == class::WARN
+            || has_error_in_span(secondary, a.start, a.end);
+        out.push(RawSegment {
+            start: a.start,
+            end: a.end,
+            item_count: 1,
+            has_error: has_err,
+            summary: a.text.clone(),
+            bytes: Vec::new(),
+            hex_override: Some(a.text.clone()),
+            ascii_override: Some(String::new()),
         });
     }
     out

@@ -132,8 +132,8 @@ describe('native-to-native stacked decoder infrastructure', () => {
   })
 
   it('derives logic decoders and compatible native stacked decoders from metadata catalog', () => {
-    expect(NATIVE_LOGIC_DECODERS.length).toBe(13)
-    expect(NATIVE_DECODER_CATALOG.length).toBe(25)
+    expect(NATIVE_LOGIC_DECODERS.length).toBe(16)
+    expect(NATIVE_DECODER_CATALOG.length).toBe(29)
 
     // Built-in 3-level USB stack compatibility: usb_signalling -> usb_packet -> usb_request
     const usbSigParent: DecoderInst = {
@@ -189,7 +189,7 @@ describe('native-to-native stacked decoder infrastructure', () => {
     const i2cMatches = compatibleNativeStackedDecoders(i2cParent)
     expect(i2cMatches.map((m) => m.kind)).toEqual(['edid', 'i2cfilter', 'mlx90614', 'mxc6225xu', 'rtc8564', 'nunchuk'])
     const spiMatches = compatibleNativeStackedDecoders(spiParent)
-    expect(spiMatches.map((m) => m.kind)).toEqual(['adns5020', 'spiflash'])
+    expect(spiMatches.map((m) => m.kind)).toEqual(['adns5020', 'sdcard_spi', 'spiflash'])
     const jtagParent: DecoderInst = {
       id: 5,
       name: 'JTAG',
@@ -213,6 +213,13 @@ describe('native-to-native stacked decoder infrastructure', () => {
     expect(compatibleNativeStackedDecoders(timingParent)).toEqual([])
     expect(decoderChannels(timingParent.config)).toEqual([0, 1])
     expect(decoderChannels({ kind: 'timing', data: 3, secondary: null, edge: 'falling', avgWindow: 0, jitterWarnPct: null })).toEqual([3])
+
+    // Verify industrial & storage decoders appear cleanly in catalog metadata
+    const logicKinds = NATIVE_LOGIC_DECODERS.map((m) => m.kind)
+    expect(logicKinds).toContain('modbus_rtu')
+    expect(logicKinds).toContain('sdcard_sd')
+    expect(logicKinds).toContain('dmx512')
+    expect(NATIVE_DECODER_CATALOG.find((m) => m.kind === 'sdcard_spi')?.inputs).toEqual(['spi'])
   })
 
   it('adds timing decoder with channel clamping and formats single/dual-channel summaries', async () => {

@@ -1282,6 +1282,14 @@ export async function addDecoder(kindOrConfig: NativeDecoderKind | NativeDecoder
       if (typeof config[k] === 'number' && config[k] > maxCh) config[k] = maxCh
     }
   }
+  if (config.kind === 'sdcard_sd') {
+    for (const k of ['clk', 'cmd', 'dat0', 'dat1', 'dat2', 'dat3'] as const) {
+      if (typeof config[k] === 'number' && config[k] > maxCh) config[k] = maxCh
+    }
+  }
+  if ((config.kind === 'modbus_rtu' || config.kind === 'dmx512') && typeof config.channel === 'number' && config.channel > maxCh) {
+    config.channel = maxCh
+  }
   if (config.kind === 'parallel' && Array.isArray(config.channels)) {
     config.channels = config.channels.filter((c) => c <= maxCh)
   }
@@ -1625,12 +1633,12 @@ export async function applyAllDetected(applyNames = true) {
 
 export async function autoDetectUartBaud(decoderId: number) {
   const d = get().decoders.find((x) => x.id === decoderId)
-  if (!d || d.config.kind !== 'uart') return
+  if (!d || (d.config.kind !== 'uart' && d.config.kind !== 'modbus_rtu')) return
   if (get().status.samples === 0) return toast('Nothing captured yet')
   const baud = await engine.detectUartBaud(Number(d.config.channel), Boolean(d.config.invert))
   if (!baud) return toast('Could not lock onto a UART baud rate on this channel')
   await updateDecoder(decoderId, { baud })
-  toast(`Detected UART baud: ${Math.round(baud)}`)
+  toast(`Detected baud: ${Math.round(baud)}`)
 }
 
 // ---- files, simulation waveforms & exports ----

@@ -227,6 +227,19 @@ fn validate_decoder_channels(cfg: &DecoderConfig, channel_count: usize, ctx: &st
             check_opt(c.srst, "srst")
         }
         DecoderConfig::Dcf77(c) => check(c.channel, "channel"),
+        DecoderConfig::ModbusRtu(c) => {
+            check(c.channel, "channel")?;
+            check_opt(c.tx, "tx")
+        }
+        DecoderConfig::SdCardSd(c) => {
+            check(c.clk, "clk")?;
+            check(c.cmd, "cmd")?;
+            check_opt(c.dat0, "dat0")?;
+            check_opt(c.dat1, "dat1")?;
+            check_opt(c.dat2, "dat2")?;
+            check_opt(c.dat3, "dat3")
+        }
+        DecoderConfig::Dmx512(c) => check(c.channel, "channel"),
         #[allow(unreachable_patterns)]
         _ => Ok(()),
     }
@@ -292,7 +305,7 @@ fn parse_single_decoder_spec(
         .and_then(|v| v.as_str())
         .map(|s| s.to_ascii_lowercase());
     match kind.as_deref() {
-        Some("uart") => {
+        Some("uart") | Some("modbus_rtu") | Some("modbusrtu") => {
             resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "tx", channel_names, channel_count, ctx)?;
         }
@@ -306,13 +319,21 @@ fn parse_single_decoder_spec(
             resolve_channel_field(&mut map, "miso", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "cs", channel_names, channel_count, ctx)?;
         }
-        Some("can") | Some("onewire") | Some("ws2812") | Some("pwm") | Some("dcf77") => {
+        Some("can") | Some("onewire") | Some("ws2812") | Some("pwm") | Some("dcf77") | Some("dmx512") => {
             resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
         }
         Some("timing") => {
             resolve_channel_field(&mut map, "data", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "secondary", channel_names, channel_count, ctx)?;
+        }
+        Some("sdcard_sd") | Some("sdcardsd") => {
+            resolve_channel_field(&mut map, "clk", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "cmd", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "dat0", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "dat1", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "dat2", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "dat3", channel_names, channel_count, ctx)?;
         }
         Some("jtag") => {
             resolve_channel_field(&mut map, "tck", channel_names, channel_count, ctx)?;
@@ -886,6 +907,58 @@ mod tests {
             DecoderConfig::Dcf77(c) => assert_eq!(c.channel, 6),
             other => panic!("expected dcf77, got {other:?}"),
         }
+
+        // Modbus RTU, SD Card (SD), DMX512 probe-name resolution + stacked spi -> sdcard_spi.
+        let ind_names: Vec<String> = vec![
+            "RX".into(),
+            "TX".into(),
+            "CLK".into(),
+            "CMD".into(),
+            "DAT0".into(),
+            "DAT1".into(),
+            "DAT2".into(),
+            "DAT3".into(),
+            "DMX+".into(),
+        ];
+        let ind = load_decoder_specs(
+            &[r#"[
+                {"kind":"modbus_rtu","channel":"RX","tx":"TX","baud":19200,"parity":"even","invert":true},
+                {"kind":"sdcard_sd","clk":"CLK","cmd":"CMD","dat0":"DAT0","dat1":"DAT1","dat2":"DAT2","dat3":"DAT3"},
+                {"kind":"dmx512","channel":"DMX+","invert":false},
+                {"kind":"spi","clk":"CLK","mosi":"TX","miso":"RX","cs":"CMD"},
+                {"kind":"sdcard_spi","parentIndex":3,"blockLen":512}
+            ]"#
+            .into()],
+            &ind_names,
+            9,
+        )
+        .unwrap();
+        assert_eq!(ind.len(), 5);
+        match &ind[0].config {
+            DecoderConfig::ModbusRtu(c) => assert_eq!((c.channel, c.tx, c.invert), (0, Some(1), true)),
+            other => panic!("expected modbus_rtu, got {other:?}"),
+        }
+        match &ind[1].config {
+            DecoderConfig::SdCardSd(c) => {
+                assert_eq!((c.clk, c.cmd, c.dat0, c.dat1, c.dat2, c.dat3), (2, 3, Some(4), Some(5), Some(6), Some(7)));
+            }
+            other => panic!("expected sdcard_sd, got {other:?}"),
+        }
+        match &ind[2].config {
+            DecoderConfig::Dmx512(c) => assert_eq!(c.channel, 8),
+            other => panic!("expected dmx512, got {other:?}"),
+        }
+        assert_eq!(ind[4].parent_index, Some(3));
+        assert!(matches!(ind[4].config, DecoderConfig::SdCardSpi(_)));
+
+        // Protocol mismatch: stacking sdcard_spi onto modbus_rtu or i2c must fail cleanly.
+        let bad_stack = load_decoder_specs(
+            &[r#"[{"kind":"i2c","scl":"CLK","sda":"CMD"},{"kind":"sdcard_spi","parentIndex":0}]"#.into()],
+            &ind_names,
+            9,
+        )
+        .unwrap_err();
+        assert!(bad_stack.0.contains("expects input protocol 'spi'"), "{bad_stack}");
 
         // Defaulted channel index beyond capture channel count must fail cleanly.
         let err_def = load_decoder_configs(&[r#"{"kind":"i2c"}"#.into()], &["ONLY".into()], 1).unwrap_err();

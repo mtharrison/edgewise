@@ -452,7 +452,7 @@ function Analyzers() {
         </div>
       )}
       {decoders.length === 0 && !autoDetect && (
-        <div className="hint">Click Auto to detect protocols automatically, or add UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM, Timing, JTAG or DCF77.</div>
+        <div className="hint">Click Auto to detect protocols automatically, or add UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM, Timing, JTAG, DCF77, Modbus RTU, SD Card or DMX512.</div>
       )}
       <div className="cards">
         {(() => {
