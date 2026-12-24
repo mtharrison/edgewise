@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.0-beta.9 — Linux Saleae Logic 2.4.51+ AppImage Import Fix
+
+### Hardware & Linux Fixes
+- **Saleae Logic 2.4.51+ AppImage Firmware Extraction (#231)**: Fixed Linux Saleae Logic 8 firmware import failing on Logic 2.4.51+ AppImages, which package `libgraph_server_shared.so` under `usr/lib/logic/resources/linux-{x64,arm64}/` rather than `resources/linux*/`. Now tries `usr/lib/*/resources/linux*/libgraph_server_shared.so` and legacy `resources/linux*/libgraph_server_shared.so` before falling back to full `--appimage-extract` plus bounded recursive search, clears nested AppImage environment variables (`APPIMAGE`, `APPDIR`, `ARGV0`, `OWD`), adds `usr/lib/logic/resources/...` to running AppImage mount (`/tmp/.mount_Logic*`) and executable discovery, sorts AppImage versions numerically while ignoring unrelated `Logical-*.AppImage` files, and keeps the **Locate Logic 2…** picker available if auto-discovery hits an error.
+
+### Documentation & Website
+- **Signed Windows Build Docs (#230)**: Updated `README.md`, `docs/pulseview-alternative.md`, and all three website locales (`site/`, `site/zh-hans/`, `site/zh-hant/`) to reflect Authenticode-signed Windows installers, bundled binaries, and standalone CLI via Certum Open Source / SimplySign.
+
 ## v1.0.0-beta.8 — Signed Windows Installers & Full Protocol Decoder Table
 
 ### Packaging & Release Engineering
