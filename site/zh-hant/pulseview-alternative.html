@@ -209,8 +209,11 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
         <h2 id="sigrok-decoders">沿用 sigrok 的 130+ 款 Python 解碼器（無 GPL 授權感染風險）</h2>
         <p>Edgewise 提供三個層級的協定解碼器：</p>
         <ol>
-          <li><strong>9 款原生 Rust 解碼器</strong>（UART、I²C、SPI、CAN&nbsp;2.0A/B、1-Wire、I²S、Parallel、WS2812、PWM）— 支援即時搜尋、RGB 色票預覽、CRC-15 校驗與一鍵自動偵測（<code>⌘⇧A</code>）。</li>
-          <li><strong>130+ 款 sigrok Python 解碼器（含堆疊式解碼器）</strong>— 透過獨立行程的 Python <code>sigrokdecode</code> API&nbsp;v3 宿主程序（<code>resources/sigrok-host</code>）經由 NDJSON IPC 執行，支援 64 通道轉換事件與可搶佔式取消。原生 Rust 解碼器（<code>i2c</code>、<code>spi</code>、<code>uart</code>、<code>onewire_link</code>、<code>can</code>）與 Python 解碼器皆支援 <code>OUTPUT_PYTHON</code> 堆疊訊框串接。解碼器未隨安裝檔附帶：您需要 Python 3 與 sigrok 解碼器資料夾。Edgewise 會自動偵測標準 PulseView 與 sigrok 安裝路徑，亦可於 <strong>Analyzers → More → Folder…</strong> 手動指定。</li>
+          <li><strong>24 款原生淨室 Rust 解碼器（12 款基礎 + 12 款堆疊）</strong>— 採 MIT 授權、無須 Python，於桌面端、獨立 <code>edgewise</code> CLI 與瀏覽器 WASM <a href="../viewer/">線上檢視器</a> 中原生執行：
+            <strong>基礎（12）：</strong>UART、I²C、SPI、CAN&nbsp;2.0A/B、1-Wire、I²S、Parallel、WS2812、PWM、JTAG、DCF77 與 USB Signalling（LS/FS）。
+            <strong>堆疊（12）：</strong>USB Packet、USB Request、SPI Flash（<code>spiflash</code>）、EDID（<code>edid</code>）、I²C Filter（<code>i2cfilter</code>）、JTAG STM32（<code>jtag_stm32</code>）、RTC-8564、MLX90614、MXC6225XU、Wii Nunchuk、PAN1321 與 ADNS-5020/2051。
+            詳見完整的<a href="./#protocols">協定解碼器支援清單</a>。</li>
+          <li><strong>130+ 款 sigrok Python 解碼器（含堆疊式解碼器）</strong>— 透過獨立行程的 Python <code>sigrokdecode</code> API&nbsp;v3 宿主程序（<code>resources/sigrok-host</code>）經由 NDJSON IPC 執行，支援 64 通道轉換事件與可搶佔式取消。原生 Rust 解碼器與 Python 解碼器皆支援 <code>OUTPUT_PYTHON</code> 堆疊訊框串接。解碼器未隨安裝檔附帶：您需要 Python 3 與 sigrok 解碼器資料夾。Edgewise 會自動偵測標準 PulseView 與 sigrok 安裝路徑，亦可於 <strong>Analyzers → More → Folder…</strong> 手動指定。</li>
           <li><strong>自訂 JavaScript 解碼器與腳本</strong> — 在隔離的 <code>node:vm</code> 執行環境中支援原始或堆疊式解碼器熱重載（詳見 <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md"><code>examples/scripts/README.md</code></a>）。</li>
         </ol>
         <div class="callout">

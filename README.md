@@ -6,8 +6,8 @@
 
 <p align="center">
   <strong>A modern, open-source logic analyzer and PulseView alternative.</strong><br>
-  Rust core + Electron/React UI · Native FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware · 64ch + analog · 9 built-in decoders, plus sigrok's 130+ if installed · FST/VCD/GHW simulation · Standalone CLI.<br>
-  <a href="https://edgewiselogic.dev/viewer/">Web Viewer</a> · <a href="#edgewise-vs-pulseview-saleae-logic-2--gtkwave">Comparison</a> · <a href="#switching-from-pulseview">Switching from PulseView</a> · <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Decoders</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
+  Rust core + Electron/React UI · Native FX2, Saleae Logic 8, Pico, SLogic &amp; sigrok hardware · 64ch + analog · 24 built-in Rust decoders, plus sigrok's 130+ if installed · FST/VCD/GHW simulation · Standalone CLI.<br>
+  <a href="https://edgewiselogic.dev/viewer/">Web Viewer</a> · <a href="#edgewise-vs-pulseview-saleae-logic-2--gtkwave">Comparison</a> · <a href="#switching-from-pulseview">Switching from PulseView</a> · <a href="#the-basics">The basics</a> · <a href="#advanced-features">Advanced features</a> · <a href="#decoders--extensibility">Protocols</a> · <a href="#cli--hil-verification">CLI &amp; HIL</a> · <a href="#getting-started">Getting started</a> · <a href="#hardware">Hardware</a>
 </p>
 
 ![Edgewise 60 fps glide-zoom demo diving from a full mixed-signal capture into decoded UART, I²C, SPI, and PWM frames with synchronized analog voltage tracks](docs/media/hero-glide.gif)
@@ -40,7 +40,7 @@ Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scale
 | Capability | Edgewise | PulseView | Saleae Logic 2 | GTKWave |
 |---|---|---|---|---|
 | **Hardware support** | Native FX2 (`fx2lafw`), Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic + `sigrok-cli` (DSLogic, Kingst, OLS, etc.) | Broad `libsigrok` hardware support | Saleae hardware only | Offline simulation files only |
-| **Protocol decoders** | 9 native Rust + live-reload custom JS built in; also runs sigrok's 130+ Python decoders (stacked) from an existing sigrok or PulseView install | 130+ sigrok Python decoders (stacked) | Built-in C++ + Python High-Level Analyzers | External transaction filters |
+| **Protocol decoders** | 24 built-in MIT Rust (12 base + 12 stacked, works in Desktop/CLI/Web) + live-reload custom JS; also runs sigrok's 130+ Python decoders (stacked) from an existing sigrok or PulseView install | 130+ sigrok Python decoders (stacked) | Built-in C++ + Python High-Level Analyzers | External transaction filters |
 | **Windows / macOS / Linux setup** | Prebuilt installers (Apple Silicon + Intel macOS, Windows, Linux); bundled `fx2lafw` + automated `libwdi` WinUSB (no Zadig) | Manual Zadig driver setup on Windows; older macOS builds | Polished installers with bundled drivers | Package managers / manual macOS builds |
 | **Large-capture performance** | 60 fps Rust 32-ary mipmap summary trees + smooth camera glide | Qt software canvas; can slow down on deep captures | Fast GPU-accelerated canvas | Fast native C/GTK for large RTL dumps |
 | **Channels** | Up to 64 digital channels + synchronized analog tracks | Digital + analog via `libsigrok` | Digital + analog on Saleae devices | Arbitrary RTL signals & multi-bit buses |
@@ -52,7 +52,7 @@ Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scale
 ## Switching from PulseView
 
 - **Open `.sr` captures directly**: Press `⌘O` / `Ctrl+O` to load existing PulseView and `sigrok-cli` session files natively with full channel names and sample rates.
-- **Reuse sigrok's 130+ Python decoders**: Run the `sigrokdecode` API v3 decoders from your PulseView or sigrok install — including stacked protocol chains — out-of-process alongside Edgewise's 9 native Rust decoders. They are not bundled: you need Python 3 and a sigrok decoder folder. Edgewise finds the ones from standard PulseView and sigrok installs, or choose one under **Analyzers → More → Folder…**.
+- **Reuse sigrok's 130+ Python decoders**: Run the `sigrokdecode` API v3 decoders from your PulseView or sigrok install — including stacked protocol chains — out-of-process alongside Edgewise's 24 built-in Rust decoders. They are not bundled: you need Python 3 and a sigrok decoder folder. Edgewise finds the ones from standard PulseView and sigrok installs, or choose one under **Analyzers → More → Folder…**.
 - **Plug in your existing hardware with zero Zadig**: Bare `$5` FX2 boards work with bundled `fx2lafw` firmware and an automated, allow-listed Windows WinUSB installer (`libwdi`), or a [one-time USB rule on Linux](#linux-usb-access); Raspberry Pi Pico, Sipeed SLogic, Saleae Logic 8, and `sigrok-cli` analyzers (DSLogic, Kingst, OLS) are supported too.
 - **Save backward-compatible `.sr` sessions**: Edgewise embeds its workspace state (markers, colors, decoders, layout) in an optional `edgewise.json` entry inside the `.sr` archive, so files still open cleanly in PulseView and `sigrok-cli`.
 
@@ -88,7 +88,7 @@ Switch between **Dark, Light, and System** themes with WCAG-AA canvas adaptation
 
 ### One-Click Signal Intelligence (`⌘⇧A`), Burst Segmentation & Packet Inspector
 
-Click **Auto** (or press `⌘⇧A`) to profile every channel in Rust in milliseconds — automatically identifying UART (with auto-baud & ASCII/Hex detection), I²C (`SCL`/`SDA` pairs + clock rate), SPI (`CLK`/`MOSI`/`MISO`/`CS` + CPOL/CPHA mode), CAN 2.0, 1-Wire, WS2812, and PWM/Clock with confidence scores.
+Click **Auto** (or press `⌘⇧A`) to profile every channel in Rust in milliseconds — automatically identifying UART (with auto-baud, `8N1`/`8E1`/`8O1`/`7E1`/`7O1` & ASCII/Hex detection), I²C (`SCL`/`SDA` pairs + clock rate), SPI (`CLK`/`MOSI`/`MISO`/`CS` + CPOL/CPHA mode), I²S, JTAG, DCF77, USB LS/FS, CAN 2.0, 1-Wire, WS2812, and PWM/Clock with confidence scores, soft probe-name tie-breaking (immune to swapped labels), and stacked protocol suggestions (`edid`, `spiflash`, `nunchuk`, `mlx90614`, `rtc8564`, `mxc6225xu`, `pan1321`, `adns5020`, `jtag_stm32`, `usb_packet`/`usb_request`).
 
 Inspect decoded traffic in three synchronized views:
 - **Live Serial Terminal**: timestamped ASCII, Hex, or Split lines — click any line to glide straight to that burst.
@@ -101,23 +101,44 @@ Inspect decoded traffic in three synchronized views:
 
 Edgewise combines three layers of protocol decoding without compromising speed or MIT licensing:
 
-1. **9 Native Rust Protocol Decoders** — instant Rust-native search and trigger-relative `.csv` / `.json` export, including live inline RGB swatches for WS2812 and hardware-accurate CAN 2.0 CRC-15 & bit-stuff verification:
+1. **24 Built-in Clean-Room Rust Protocol Decoders (12 Base + 12 Stacked)** — MIT-licensed, zero Python required, running natively in **Desktop, standalone CLI, and the browser WASM Web Viewer** with instant search, trigger-relative `.csv` / `.json` export, live inline RGB swatches for WS2812, hardware-accurate CAN 2.0 CRC-15 & bit-stuff verification, and verified **76/76 auto-detect & 77/77 native decode parity** across the entire `sigrok-dumps-0.1.0` suite:
 
 ![Multi-protocol VCD capture decoded natively in Rust showing WS2812 live RGB swatches, CAN 2.0A/2.0B with CRC-15 verification, 1-Wire Overdrive ROM commands, SPI, and PWM](docs/media/decoders-ws2812-can.png)
 
-| Protocol | Capabilities |
-|---|---|
-| **UART** | Auto-baud detection, 5–9 data bits, parity, stop bits, MSB/LSB, inverted, ASCII/Hex/Split Terminal |
-| **I²C** | 7-bit addressing, Read/Write, Repeated Start, ACK/NACK event & error highlighting |
-| **SPI** | 3/4-wire, CPOL/CPHA modes 0–3, configurable word size, dual MOSI/MISO rows |
-| **CAN 2.0A / 2.0B** | 11-bit & 29-bit extended IDs, bit-destuffing, resync, live CRC-15, ACK/NACK & stuff-error flags |
-| **1-Wire** | Standard & Overdrive speeds, Reset & Presence pulses, ROM commands (`Skip ROM`, `Match ROM`, etc.) |
-| **I²S Stereo Audio** | Philips I²S, Left- & Right-justified, 8–32 bit depth, signed/unsigned Left & Right channels |
-| **Parallel Bus** | 2–16 bit configurable bus, clocked (rising/falling/both) or async change-driven, optional Enable |
-| **WS2812 / NeoPixel** | GRB, RGB, GRBW, RGBW decoding with live inline RGB color swatches on waveform & table |
-| **PWM** | Per-cycle duty-cycle percentage and frequency annotations |
+| Protocol | Engine | Layer / Stacks on | Runs in | Auto-Detect | Capabilities |
+|---|---|---|---|---|---|
+| **UART** (`uart`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | Auto-baud, 5–9 data bits, `none`/`even`/`odd`/`zero`/`one`/`ignore` parity, stop bits, MSB/LSB, inverted, dual RX/TX, ASCII/Hex/Split Terminal |
+| **I²C** (`i2c`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | 7-bit addressing, Read/Write, Repeated Start, ACK/NACK event & error highlighting |
+| **SPI** (`spi`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | 3/4-wire, CPOL/CPHA modes 0–3, configurable word size, dual MOSI/MISO rows, `BITS` & `TRANSFER` frames |
+| **CAN 2.0A / 2.0B** (`can`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | 11-bit & 29-bit extended IDs, bit-destuffing, resync, live CRC-15, ACK/NACK & stuff-error flags |
+| **1-Wire** (`onewire`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | Standard & Overdrive speeds, Reset & Presence pulses, ROM commands (`Skip ROM`, `Match ROM`, etc.) |
+| **I²S Stereo Audio** (`i2s`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | Philips I²S, Left- & Right-justified, 8–32 bit or auto slot width, signed/unsigned Left & Right channels |
+| **Parallel Bus** (`parallel`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | — | 2–32 bit configurable bus, clocked (rising/falling/both) or async change-driven, optional Enable |
+| **WS2812 / NeoPixel** (`ws2812`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | GRB, RGB, GRBW, RGBW decoding with live inline RGB color swatches on waveform & table |
+| **PWM** (`pwm`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | Per-cycle duty-cycle percentage and frequency annotations |
+| **JTAG** (`jtag`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | IEEE 1149.1 16-state TAP FSM, `TRST#`/`SRST#`, arbitrary-width IR/DR TDI/TDO scans |
+| **DCF77** (`dcf77`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | PTB 77.5 kHz longwave 1 Hz pulse-width demodulation, BCD date/time/TZ, P1–P3 even parity |
+| **USB Signalling** (`usb_signalling`) | Built-in Rust (MIT) | Base (`logic`) | Desktop, CLI, Web | Yes | USB 1.x/2.0 LS/FS differential D+/D− J/K/SE0/SE1, SOP/EOP/reset, DPLL, NRZI & bit unstuffing |
+| **USB Packet** (`usb_packet`) | Built-in Rust (MIT) | Stacked (`usb_signalling`) | Desktop, CLI, Web | Suggested | SYNC, PID decode & complement check, ADDR/ENDP/FRAME, payload grouping, CRC-5 & CRC-16 |
+| **USB Request** (`usb_request`) | Built-in Rust (MIT) | Stacked (`usb_packet`) | Desktop, CLI, Web | Suggested | SETUP/IN/OUT transactions, control transfers, standard USB & HID requests & descriptors |
+| **SPI Flash** (`spiflash`) | Built-in Rust (MIT) | Stacked (`spi`) | Desktop, CLI, Web | Suggested | JEDEC SPI NOR opcodes (`RDID`, `REMS`, `RDSR`, `WREN`, `READ`, `PP`, `SE`/`BE`/`CE`), status bits & chip ID lookup |
+| **EDID** (`edid`) | Built-in Rust (MIT) | Stacked (`i2c`) | Desktop, CLI, Web | Suggested | VESA E-EDID 1.3/1.4 header, PNP vendor ID lookup, display params, chromaticity, timings & checksum |
+| **I²C Filter** (`i2cfilter`) | Built-in Rust (MIT) | Stacked (`i2c → i2c`) | Desktop, CLI, Web | Suggested | Filter & re-emit I²C frames by 7-bit address and direction (e.g. `i2c → i2cfilter → edid` / `mxc6225xu`) |
+| **JTAG STM32** (`jtag_stm32`) | Built-in Rust (MIT) | Stacked (`jtag`) | Desktop, CLI, Web | Suggested | STM32F10x IR/DR commands, `IDCODE` lookup & ARM ADIv5 `DPACC`/`APACC` |
+| **RTC-8564** (`rtc8564`) | Built-in Rust (MIT) | Stacked (`i2c`) | Desktop, CLI, Web | Suggested | Epson RTC-8564JE/NB BCD time/calendar, alarm, timer & control registers |
+| **MLX90614** (`mlx90614`) | Built-in Rust (MIT) | Stacked (`i2c`) | Desktop, CLI, Web | Suggested | Melexis MLX90614 SMBus/I²C RAM/EEPROM, °C/Kelvin conversion & PEC verification |
+| **MXC6225XU** (`mxc6225xu`) | Built-in Rust (MIT) | Stacked (`i2c`) | Desktop, CLI, Web | Suggested | MEMSIC MXC6225XU accelerometer X/Y, orientation, shake & status register decoding |
+| **Wii Nunchuk** (`nunchuk`) | Built-in Rust (MIT) | Stacked (`i2c`) | Desktop, CLI, Web | Suggested | Nintendo Wii Nunchuk init sequence, joystick X/Y, 10-bit accelerometer & C/Z buttons |
+| **PAN1321** (`pan1321`) | Built-in Rust (MIT) | Stacked (`uart`) | Desktop, CLI, Web | Suggested | Panasonic PAN1321 Bluetooth SPP dual-channel RX/TX AT commands & device replies |
+| **ADNS-5020 / 2051** (`adns5020`) | Built-in Rust (MIT) | Stacked (`spi`) | Desktop, CLI, Web | Suggested | Avago ADNS-5020 / ADNS-2051 optical mouse sensor registers (`Product_ID`, `Motion`, `Delta_X`/`Y`) |
+| **Debug & CPU buses** (`swd`, `avr_isp`, `avr_pdi`, `arm_itm`, `arm_etmv3`, `arm_tpiu`, `z80`, `mcs48`, `lpc`, `jtag_ejtag`, `swim`, …) | Sigrok Python (external) | Base & Stacked | Desktop + Python 3 | — | 130+ upstream `libsigrokdecode` decoders run out-of-process over NDJSON IPC (zero GPL in `logic-core`) |
+| **Automotive & industrial** (`lin`, `flexray`, `mdio`, `modbus`, `gpib`, `ieee488`, `dali`, `dmx512`, `wiegand`, `ssi32`, `stepper_motor`, …) | Sigrok Python (external) | Base & Stacked | Desktop + Python 3 | — | Fieldbus, power-meter, motor & instrumentation decoders via installed sigrok / PulseView |
+| **RF, IR & wireless** (`ir_nec`, `ir_rc5`, `ir_rc6`, `cec`, `ook`, `ook_oregon`, `nrf24l01`, `cc1101`, `rfm12`, `mrf24j40`, `em4100`, `t55xx`, …) | Sigrok Python (external) | Base & Stacked | Desktop + Python 3 | — | Infrared remotes, sub-GHz transceivers, HDMI-CEC, RFID & on-off keying decoders |
+| **Storage, display & peripherals** (`sdcard_spi`, `sdcard_sd`, `usb_power_delivery`, `eeprom24xx`, `eeprom93xx`, `ds1307`, `ds2408`, `ds28ea00`, `lm75`, `max7219`, `st7735`, `ps2`, `nes_gamepad`, `midi`, `spdif`, `tdm_audio`, `ac97`, …) | Sigrok Python (external) | Base & Stacked | Desktop + Python 3 | — | SD/EEPROM memories, sensors, displays, audio, HID & game-controller stacks |
+| **Timing & signal analysis** (`timing`, `jitter`, `counter`, `guess_bitrate`, `graycode`, `miller`, `morse`, `seven_segment`, `signature`, …) | Sigrok Python (external) | Base & Stacked | Desktop + Python 3 | — | Edge counting, jitter/frequency stats, bitrate estimation & line-code visualizers |
+| **Custom user decoders** | Custom JS (`node:vm`) | Base & Stacked | Desktop | — | Live-reloading JavaScript protocol decoders running in an isolated blank `node:vm` realm |
 
-2. **MIT-Safe Sigrok Python Decoder Host & Stacked Decoders**: Runs the 130+ decoders from an existing sigrok or PulseView install (not bundled; needs Python 3). An out-of-process Python `sigrokdecode` API v3 worker (`resources/sigrok-host`) runs over NDJSON IPC with 64-channel `<QQ`/`BigInt` transitions and preemptive cancellation — keeping zero GPL code linked into MIT `crates/logic-core`. Both native Rust decoders (`i2c`, `spi`, `uart`, `onewire_link`, `can`) and isolated Python decoders support **`OUTPUT_PYTHON` stacked frame chaining** with topological cascade ordering and indented gutter grouping.
+2. **MIT-Safe Sigrok Python Decoder Host & Stacked Decoders**: Runs the 130+ decoders from an existing sigrok or PulseView install (not bundled; needs Python 3). An out-of-process Python `sigrokdecode` API v3 worker (`resources/sigrok-host`) runs over NDJSON IPC with 64-channel `<QQ`/`BigInt` transitions and preemptive cancellation — keeping zero GPL code linked into MIT `crates/logic-core`. Both native Rust decoders and isolated Python decoders support **`OUTPUT_PYTHON` stacked frame chaining** with topological cascade ordering and indented gutter grouping.
 3. **Live-Reload Custom JS Decoders & Scripts**: Write custom raw or stacked protocol decoders and user-triggered automation scripts in JavaScript executed inside an isolated blank `node:vm` realm with JSON-only boundary crossing — see [examples/scripts/README.md](examples/scripts/README.md).
 
 ### Simulation & Sim-vs-Hardware Diff
@@ -203,7 +224,7 @@ Needs Rust (rustup) and Node 20+.
 
 ## Layout
 
-- `crates/logic-core`: 64-channel digital + `f32` analog sample storage with per-chunk 32-ary summary trees, edge/burst search, signal intelligence (`analyze`), cross-capture diff (`diff`), timing contracts (`contracts`), bus pipeline tracer (`pipeline`), deterministic burst segmentation, 9 native decoders, `wellen` `.fst`/`.vcd`/`.ghw` loader, `.sr` (with `edgewise.json` session state) & `.vcd` I/O, and native drivers (`fx2lafw`, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, demo generator, `sigrok-cli` fallback)
+- `crates/logic-core`: 64-channel digital + `f32` analog sample storage with per-chunk 32-ary summary trees, edge/burst search, signal intelligence (`analyze`), cross-capture diff (`diff`), timing contracts (`contracts`), bus pipeline tracer (`pipeline`), deterministic burst segmentation, 24 clean-room MIT native decoders (12 base + 12 stacked), `wellen` `.fst`/`.vcd`/`.ghw` loader, `.sr` (with `edgewise.json` session state) & `.vcd` I/O, and native drivers (`fx2lafw`, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, demo generator, `sigrok-cli` fallback)
 - `crates/edgewise-cli`: standalone headless `edgewise` CLI binary (`capture`, `decode`, `check`, `diff`, `report`, `devices`) with JSON/CSV/JUnit/Markdown CI outputs — see [docs/cli.md](docs/cli.md)
 - `crates/edgewise-winusb`: allow-listed Windows WinUSB driver installer helper (`libwdi`) for FX2 and Saleae VID:PIDs
 - `crates/logic-node`: N-API binding, copied to `native/logic.node` by `scripts/build-native.mjs`

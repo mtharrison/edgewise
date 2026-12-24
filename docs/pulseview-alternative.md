@@ -44,8 +44,11 @@ Edgewise supports the hardware most PulseView users already have on their bench:
 
 Edgewise gives you three decoder tiers:
 
-1. **9 native Rust decoders** (UART, I²C, SPI, CAN 2.0A/B, 1-Wire, I²S, Parallel, WS2812, PWM) — instant search, live RGB swatches, CRC-15 checks, and auto-detect (`⌘⇧A`).
-2. **130+ sigrok Python decoders (including stacked decoders)** — executed via an out-of-process Python `sigrokdecode` API v3 host (`resources/sigrok-host`) communicating over NDJSON IPC with 64-channel transitions and preemptive cancellation. Because the Python worker runs in a separate process, **zero GPL code is linked into Edgewise's MIT-licensed `crates/logic-core`**. Both native Rust decoders (`i2c`, `spi`, `uart`, `onewire_link`, `can`) and Python decoders support `OUTPUT_PYTHON` stacked frame chaining. They are not bundled: you need Python 3 and a sigrok decoder folder. Edgewise finds the ones from standard PulseView and sigrok installs, or choose one under **Analyzers → More → Folder…**.
+1. **24 native clean-room Rust decoders (12 base + 12 stacked)** — MIT-licensed, zero Python required, running natively in Desktop, standalone `edgewise` CLI, and the browser WASM [Web Viewer](https://edgewiselogic.dev/viewer/):
+   - **Base (12):** UART, I²C, SPI, CAN 2.0A/B, 1-Wire, I²S, Parallel, WS2812, PWM, JTAG, DCF77, and USB Signalling (LS/FS).
+   - **Stacked (12):** USB Packet, USB Request, SPI Flash (`spiflash`), EDID (`edid`), I²C Filter (`i2cfilter`), JTAG STM32 (`jtag_stm32`), RTC-8564, MLX90614, MXC6225XU, Wii Nunchuk, PAN1321, and ADNS-5020/2051.
+   - See the full [Supported Protocol Decoders table](../README.md#decoders--extensibility) for engine, stacking, auto-detect, and platform support.
+2. **130+ sigrok Python decoders (including stacked decoders)** — executed via an out-of-process Python `sigrokdecode` API v3 host (`resources/sigrok-host`) communicating over NDJSON IPC with 64-channel transitions and preemptive cancellation. Because the Python worker runs in a separate process, **zero GPL code is linked into Edgewise's MIT-licensed `crates/logic-core`**. Both native Rust decoders and Python decoders support `OUTPUT_PYTHON` stacked frame chaining. They are not bundled: you need Python 3 and a sigrok decoder folder. Edgewise finds the ones from standard PulseView and sigrok installs, or choose one under **Analyzers → More → Folder…**.
 3. **Custom JavaScript decoders & scripts** — live-reloading raw or stacked decoders executed in an isolated `node:vm` realm (see [examples/scripts/README.md](../examples/scripts/README.md)).
 
 ## Opening and saving `.sr` sessions

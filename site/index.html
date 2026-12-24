@@ -6,7 +6,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Edgewise: Open-Source Logic Analyzer &amp; PulseView Alternative</title>
-  <meta name="description" content="Free, open-source logic analyzer for macOS, Windows and Linux. Works with FX2/Saleae clones, Saleae Logic 8, Pico and sigrok. 9 built-in protocol decoders, plus sigrok's.">
+  <meta name="description" content="Free, open-source logic analyzer for macOS, Windows and Linux. Works with FX2/Saleae clones, Saleae Logic 8, Pico and sigrok. 24 built-in Rust protocol decoders (12 base + 12 stacked), plus sigrok's 130+.">
   <link rel="canonical" href="https://edgewiselogic.dev/">
   <link rel="alternate" hreflang="en" href="https://edgewiselogic.dev/">
   <link rel="alternate" hreflang="zh-Hant" href="https://edgewiselogic.dev/zh-hant/">
@@ -59,7 +59,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "Edgewise",
-    "description": "A modern, MIT-licensed open-source logic analyzer and PulseView alternative with a Rust core: native FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic and sigrok hardware, 64 digital channels + analog tracks, 9 built-in protocol decoders plus support for installed sigrok decoders, FST/VCD/GHW simulation, capture diff, timing contracts, and a standalone CLI.",
+    "description": "A modern, MIT-licensed open-source logic analyzer and PulseView alternative with a Rust core: native FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic and sigrok hardware, 64 digital channels + analog tracks, 24 built-in MIT Rust protocol decoders (12 base + 12 stacked) plus support for installed sigrok decoders, FST/VCD/GHW simulation, capture diff, timing contracts, and a standalone CLI.",
     "url": "https://edgewiselogic.dev/",
     "downloadUrl": "https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1",
     "screenshot": "https://edgewiselogic.dev/assets/screenshot.png",
@@ -87,6 +87,7 @@
       </a>
       <nav class="nav" aria-label="Primary">
         <a href="#features">Features</a>
+        <a href="#protocols">Protocols</a>
         <a href="#comparison">Comparison</a>
         <a href="./viewer/">Web Viewer</a>
         <a href="./pulseview-alternative.html">PulseView Guide</a>
@@ -231,8 +232,8 @@
 
           <article class="card">
             <span class="card-tag">Protocol Decoders</span>
-            <h3>9 Built-In Decoders + Live JS + Your sigrok Decoders</h3>
-            <p>9 native Rust decoders (with one-click Auto-Detect) and live-reload custom JS decoders in isolated <code>node:vm</code>. With Python 3 and sigrok or PulseView installed, it also runs sigrok's 130+ decoders, stacked, out-of-process with zero GPL linked into <code>logic-core</code>.</p>
+            <h3>24 Built-In Rust Decoders + Live JS + Your sigrok Decoders</h3>
+            <p>24 clean-room MIT Rust decoders (12 base + 12 stacked, with 76/76 sigrok-dumps auto-detect &amp; decode parity) running natively in Desktop, CLI &amp; Web Viewer, plus live-reload custom JS and sigrok's 130+ decoders out-of-process with zero GPL linked into <code>logic-core</code>.</p>
           </article>
 
           <article class="card">
@@ -256,7 +257,286 @@
       </div>
     </section>
 
-    <section class="section section-alt" id="comparison">
+    <section class="section section-alt" id="protocols">
+      <div class="container">
+        <div class="section-header">
+          <p class="section-kicker">Protocol Decoders</p>
+          <h2>Built-in Rust decoders vs. sigrok Python</h2>
+          <p class="section-lead"><strong>24 clean-room MIT Rust decoders</strong> (12 base + 12 stacked) run natively in the Desktop app, standalone CLI, and browser WASM <a href="./viewer/">Web Viewer</a> with zero Python required — verified <strong>76/76 auto-detect &amp; 77/77 decode parity</strong> on <code>sigrok-dumps-0.1.0</code>. For the long tail, Edgewise also runs <strong>130+ sigrok Python decoders</strong> out-of-process from an existing sigrok or PulseView install.</p>
+        </div>
+
+        <div class="protocol-toolbar">
+          <div class="protocol-filters" role="group" aria-label="Filter protocol decoders">
+            <button type="button" class="filter-pill is-active" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="filter-pill" data-filter="rust" aria-pressed="false">Built-in Rust (24)</button>
+            <button type="button" class="filter-pill" data-filter="base" aria-pressed="false">Base (12)</button>
+            <button type="button" class="filter-pill" data-filter="stacked" aria-pressed="false">Stacked (12)</button>
+            <button type="button" class="filter-pill" data-filter="sigrok" aria-pressed="false">Sigrok Python (130+)</button>
+          </div>
+          <span class="protocol-count" data-protocol-count>Showing 30 of 30 rows</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="protocol-table">
+            <thead>
+              <tr>
+                <th scope="col">Protocol</th>
+                <th scope="col">Engine</th>
+                <th scope="col">Layer / Stacks on</th>
+                <th scope="col">Runs in</th>
+                <th scope="col">Auto-Detect</th>
+                <th scope="col">Capabilities</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">UART</span><code class="protocol-id">uart</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>Auto-baud, 5–9 data bits, <code>none</code>/<code>even</code>/<code>odd</code>/<code>zero</code>/<code>one</code>/<code>ignore</code> parity, stop bits, MSB/LSB, inverted, dual RX/TX, ASCII/Hex/Split Terminal</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">I²C</span><code class="protocol-id">i2c</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>7-bit addressing, Read/Write, Repeated Start, ACK/NACK event &amp; error highlighting</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">SPI</span><code class="protocol-id">spi</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>3/4-wire, CPOL/CPHA modes 0–3, configurable word size, dual MOSI/MISO rows, <code>BITS</code> &amp; <code>TRANSFER</code> frames</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">CAN 2.0A / 2.0B</span><code class="protocol-id">can</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>11-bit &amp; 29-bit extended IDs, bit-destuffing, resync, live CRC-15, ACK/NACK &amp; stuff-error flags</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">1-Wire</span><code class="protocol-id">onewire</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>Standard &amp; Overdrive speeds, Reset &amp; Presence pulses, ROM commands (<code>Skip ROM</code>, <code>Match ROM</code>, etc.)</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">I²S Stereo Audio</span><code class="protocol-id">i2s</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>Philips I²S, Left- &amp; Right-justified, 8–32 bit or auto slot width, signed/unsigned Left &amp; Right channels</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">Parallel Bus</span><code class="protocol-id">parallel</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>2–32 bit configurable bus, clocked (rising/falling/both) or async change-driven, optional Enable</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">WS2812 / NeoPixel</span><code class="protocol-id">ws2812</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>GRB, RGB, GRBW, RGBW decoding with live inline RGB color swatches on waveform &amp; table</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">PWM</span><code class="protocol-id">pwm</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>Per-cycle duty-cycle percentage and frequency annotations</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">JTAG</span><code class="protocol-id">jtag</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>IEEE 1149.1 16-state TAP FSM, <code>TRST#</code>/<code>SRST#</code>, arbitrary-width IR/DR TDI/TDO scans</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">DCF77</span><code class="protocol-id">dcf77</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>PTB 77.5 kHz longwave 1 Hz pulse-width demodulation, BCD date/time/TZ, P1–P3 even parity</td>
+              </tr>
+              <tr data-group="rust base">
+                <td><span class="protocol-name">USB Signalling</span><code class="protocol-id">usb_signalling</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Base (<code>logic</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-yes">Yes</span></td>
+                <td>USB 1.x/2.0 LS/FS differential D+/D− J/K/SE0/SE1, SOP/EOP/reset, DPLL, NRZI &amp; bit unstuffing</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">USB Packet</span><code class="protocol-id">usb_packet</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>usb_signalling</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>SYNC, PID decode &amp; complement check, ADDR/ENDP/FRAME, payload grouping, CRC-5 &amp; CRC-16</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">USB Request</span><code class="protocol-id">usb_request</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>usb_packet</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>SETUP/IN/OUT transactions, control transfers, standard USB &amp; HID requests &amp; descriptors</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">SPI Flash</span><code class="protocol-id">spiflash</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>spi</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>JEDEC SPI NOR opcodes (<code>RDID</code>, <code>REMS</code>, <code>RDSR</code>, <code>WREN</code>, <code>READ</code>, <code>PP</code>, <code>SE</code>/<code>BE</code>/<code>CE</code>), status bits &amp; chip ID lookup</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">EDID</span><code class="protocol-id">edid</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>i2c</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>VESA E-EDID 1.3/1.4 header, PNP vendor ID lookup, display params, chromaticity, timings &amp; checksum</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">I²C Filter</span><code class="protocol-id">i2cfilter</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>i2c → i2c</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>Filter &amp; re-emit I²C frames by 7-bit address and direction (e.g. <code>i2c → i2cfilter → edid</code> / <code>mxc6225xu</code>)</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">JTAG STM32</span><code class="protocol-id">jtag_stm32</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>jtag</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>STM32F10x IR/DR commands, <code>IDCODE</code> lookup &amp; ARM ADIv5 <code>DPACC</code>/<code>APACC</code></td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">RTC-8564</span><code class="protocol-id">rtc8564</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>i2c</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>Epson RTC-8564JE/NB BCD time/calendar, alarm, timer &amp; control registers</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">MLX90614</span><code class="protocol-id">mlx90614</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>i2c</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>Melexis MLX90614 SMBus/I²C RAM/EEPROM, °C/Kelvin conversion &amp; PEC verification</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">MXC6225XU</span><code class="protocol-id">mxc6225xu</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>i2c</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>MEMSIC MXC6225XU accelerometer X/Y, orientation, shake &amp; status register decoding</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">Wii Nunchuk</span><code class="protocol-id">nunchuk</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>i2c</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>Nintendo Wii Nunchuk init sequence, joystick X/Y, 10-bit accelerometer &amp; C/Z buttons</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">PAN1321</span><code class="protocol-id">pan1321</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>uart</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>Panasonic PAN1321 Bluetooth SPP dual-channel RX/TX AT commands &amp; device replies</td>
+              </tr>
+              <tr data-group="rust stacked">
+                <td><span class="protocol-name">ADNS-5020 / 2051</span><code class="protocol-id">adns5020</code></td>
+                <td><span class="engine-badge badge-rust">Built-in Rust (MIT)</span></td>
+                <td class="protocol-layer">Stacked (<code>spi</code>)</td>
+                <td>Desktop, CLI, Web</td>
+                <td><span class="protocol-auto-soft">Suggested</span></td>
+                <td>Avago ADNS-5020 / ADNS-2051 optical mouse sensor registers (<code>Product_ID</code>, <code>Motion</code>, <code>Delta_X</code>/<code>Y</code>)</td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">Debug &amp;amp; CPU buses</span><code class="protocol-id">swd, avr_isp, avr_pdi, arm_itm, z80, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (ext)</span></td>
+                <td class="protocol-layer">Base &amp; Stacked</td>
+                <td>Desktop + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>Includes <code>swd</code>, <code>avr_isp</code>, <code>avr_pdi</code>, <code>arm_itm</code>, <code>arm_etmv3</code>, <code>arm_tpiu</code>, <code>z80</code>, <code>mcs48</code>, <code>lpc</code>, <code>jtag_ejtag</code>, <code>swim</code></td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">Automotive &amp;amp; industrial</span><code class="protocol-id">lin, flexray, mdio, modbus, dmx512, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (ext)</span></td>
+                <td class="protocol-layer">Base &amp; Stacked</td>
+                <td>Desktop + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>Includes <code>lin</code>, <code>flexray</code>, <code>mdio</code>, <code>modbus</code>, <code>gpib</code>, <code>ieee488</code>, <code>dali</code>, <code>dmx512</code>, <code>wiegand</code>, <code>ssi32</code>, <code>stepper_motor</code></td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">RF, IR &amp;amp; wireless</span><code class="protocol-id">ir_nec, cec, ook, nrf24l01, cc1101, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (ext)</span></td>
+                <td class="protocol-layer">Base &amp; Stacked</td>
+                <td>Desktop + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>Includes <code>ir_nec</code>, <code>ir_rc5</code>, <code>ir_rc6</code>, <code>cec</code>, <code>ook</code>, <code>ook_oregon</code>, <code>nrf24l01</code>, <code>cc1101</code>, <code>rfm12</code>, <code>mrf24j40</code>, <code>em4100</code>, <code>t55xx</code></td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">Storage, display &amp;amp; peripherals</span><code class="protocol-id">sdcard_spi, usb_power_delivery, ps2, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (ext)</span></td>
+                <td class="protocol-layer">Base &amp; Stacked</td>
+                <td>Desktop + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>Includes <code>sdcard_spi</code>, <code>sdcard_sd</code>, <code>usb_power_delivery</code>, <code>eeprom24xx</code>, <code>eeprom93xx</code>, <code>ds1307</code>, <code>lm75</code>, <code>max7219</code>, <code>st7735</code>, <code>ps2</code>, <code>midi</code>, <code>spdif</code>, <code>tdm_audio</code>, <code>ac97</code></td>
+              </tr>
+              <tr data-group="sigrok">
+                <td><span class="protocol-name">Timing &amp;amp; signal analysis</span><code class="protocol-id">timing, jitter, counter, graycode, …</code></td>
+                <td><span class="engine-badge badge-sigrok">Sigrok Python (ext)</span></td>
+                <td class="protocol-layer">Base &amp; Stacked</td>
+                <td>Desktop + Python 3</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>Includes <code>timing</code>, <code>jitter</code>, <code>counter</code>, <code>guess_bitrate</code>, <code>graycode</code>, <code>miller</code>, <code>morse</code>, <code>seven_segment</code>, <code>signature</code></td>
+              </tr>
+              <tr data-group="js">
+                <td><span class="protocol-name">Custom user decoders</span></td>
+                <td><span class="engine-badge badge-js">Custom JS</span></td>
+                <td class="protocol-layer">Base &amp; Stacked</td>
+                <td>Desktop</td>
+                <td><span class="protocol-auto-no">—</span></td>
+                <td>Live-reloading JavaScript protocol decoders running in an isolated blank <code>node:vm</code> realm — see <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md">scripts docs</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="protocol-note">Sigrok Python decoders are not bundled; they are loaded out-of-process from an existing sigrok or PulseView install (requires Python 3), keeping zero GPL code linked into MIT <code>crates/logic-core</code>. See the <a href="https://sigrok.org/wiki/Protocol_decoders">upstream sigrok decoder list</a> for all 130+ Python decoders.</p>
+      </div>
+    </section>
+
+    <section class="section" id="comparison">
       <div class="container">
         <div class="section-header">
           <p class="section-kicker">Objective Comparison</p>
@@ -285,7 +565,7 @@
               </tr>
               <tr>
                 <td>Protocol decoders</td>
-                <td class="col-edgewise">9 native Rust + live-reload custom JS built in; also runs sigrok's 130+ Python decoders (stacked) from an existing sigrok or PulseView install</td>
+                <td class="col-edgewise">24 built-in MIT Rust (12 base + 12 stacked, Desktop/CLI/Web) + live-reload custom JS; also runs sigrok's 130+ Python decoders (stacked) from an existing sigrok or PulseView install</td>
                 <td>130+ sigrok Python decoders (stacked)</td>
                 <td>Built-in C++ + Python High-Level Analyzers</td>
                 <td>External transaction filters</td>
@@ -345,7 +625,7 @@
       </div>
     </section>
 
-    <section class="section" id="switching-from-pulseview">
+    <section class="section section-alt" id="switching-from-pulseview">
       <div class="container">
         <div class="section-header">
           <p class="section-kicker">Zero-Friction Migration</p>
@@ -360,7 +640,7 @@
           </article>
           <article class="step-card">
             <h3>Reuse sigrok's 130+ Python decoders</h3>
-            <p>Run the <code>sigrokdecode</code> API v3 decoders from your PulseView or sigrok install — including stacked <code>OUTPUT_PYTHON</code> chains — alongside Edgewise's 9 native Rust decoders. They are not bundled, and need Python 3.</p>
+            <p>Run the <code>sigrokdecode</code> API v3 decoders from your PulseView or sigrok install — including stacked <code>OUTPUT_PYTHON</code> chains — alongside Edgewise's 24 built-in Rust decoders. They are not bundled, and need Python 3.</p>
           </article>
           <article class="step-card">
             <h3>Plug in existing hardware with zero Zadig</h3>
@@ -458,6 +738,38 @@
       video.addEventListener('pause', syncState);
       if (mq && mq.addEventListener) mq.addEventListener('change', applyMotionPref);
       applyMotionPref();
+    })();
+  </script>
+  <script>
+    (function () {
+      var section = document.getElementById('protocols');
+      if (!section) return;
+      var pills = section.querySelectorAll('.filter-pill');
+      var rows = section.querySelectorAll('.protocol-table tbody tr');
+      var counter = section.querySelector('[data-protocol-count]');
+      var tpl = "Showing {n} of {total} rows";
+      function apply(filter) {
+        var shown = 0;
+        rows.forEach(function (row) {
+          var groups = (row.getAttribute('data-group') || '').split(/\s+/);
+          var match = filter === 'all' || groups.indexOf(filter) !== -1;
+          row.classList.toggle('is-hidden', !match);
+          if (match) shown++;
+        });
+        pills.forEach(function (p) {
+          var active = p.getAttribute('data-filter') === filter;
+          p.classList.toggle('is-active', active);
+          p.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        if (counter) {
+          counter.textContent = tpl.replace('{n}', String(shown)).replace('{total}', String(rows.length));
+        }
+      }
+      pills.forEach(function (pill) {
+        pill.addEventListener('click', function () {
+          apply(pill.getAttribute('data-filter') || 'all');
+        });
+      });
     })();
   </script>
   <script src="./download.js" defer></script>
