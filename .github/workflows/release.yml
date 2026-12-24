@@ -47,14 +47,6 @@ jobs:
           # Option B: Standard Authenticode PFX certificate (base64 .pfx + password).
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          # Option C: Microsoft Azure Trusted Signing (Artifact Signing).
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_SIGN_ENDPOINT: ${{ secrets.AZURE_SIGN_ENDPOINT }}
-          AZURE_SIGN_ACCOUNT: ${{ secrets.AZURE_SIGN_ACCOUNT }}
-          AZURE_SIGN_PROFILE: ${{ secrets.AZURE_SIGN_PROFILE }}
-          AZURE_SIGN_PUBLISHER: ${{ secrets.AZURE_SIGN_PUBLISHER }}
         run: |
           set -euo pipefail
           if [ -n "$CERTUM_EMAIL" ] && [ -n "$CERTUM_OTP" ]; then
@@ -84,19 +76,6 @@ jobs:
             npm run build
             node scripts/fetch-firmware.mjs
             npx electron-builder --publish never "-c.win.signtoolOptions.sign=./scripts/sign-windows.cjs"
-            node scripts/check-bundle.mjs
-          elif [ -n "$AZURE_SIGN_ENDPOINT" ] && [ -n "$AZURE_SIGN_ACCOUNT" ] && [ -n "$AZURE_SIGN_PROFILE" ] && [ -n "$AZURE_SIGN_PUBLISHER" ]; then
-            {
-              echo "WINDOWS_SIGN_MODE=azure"
-              echo "WINDOWS_SIGNED=true"
-            } >> "$GITHUB_ENV"
-            npm run build
-            node scripts/fetch-firmware.mjs
-            npx electron-builder --publish never \
-              "-c.win.azureSignOptions.endpoint=$AZURE_SIGN_ENDPOINT" \
-              "-c.win.azureSignOptions.codeSigningAccountName=$AZURE_SIGN_ACCOUNT" \
-              "-c.win.azureSignOptions.certificateProfileName=$AZURE_SIGN_PROFILE" \
-              "-c.win.azureSignOptions.publisherName=$AZURE_SIGN_PUBLISHER"
             node scripts/check-bundle.mjs
           elif [ -n "$WIN_CSC_LINK" ] && [ -n "$WIN_CSC_KEY_PASSWORD" ]; then
             {
@@ -222,13 +201,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
           CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
-          AZURE_SIGN_ENDPOINT: ${{ secrets.AZURE_SIGN_ENDPOINT }}
-          AZURE_SIGN_ACCOUNT: ${{ secrets.AZURE_SIGN_ACCOUNT }}
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: |
           if { [ -n "$CERTUM_EMAIL" ] && [ -n "$CERTUM_OTP" ]; } || \
-             { [ -n "$AZURE_SIGN_ENDPOINT" ] && [ -n "$AZURE_SIGN_ACCOUNT" ]; } || \
              { [ -n "$WIN_CSC_LINK" ] && [ -n "$WIN_CSC_KEY_PASSWORD" ]; }; then
             NOTES="macOS builds are signed and notarized. Windows builds are code-signed."
           else
