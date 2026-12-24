@@ -56,6 +56,7 @@ fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String {
         DecoderConfig::Parallel(c) => format!("{kind} · {}-bit", c.channels.len()),
         DecoderConfig::Ws2812(c) => format!("{kind} · {}", ch(c.channel)),
         DecoderConfig::Pwm(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::UsbSignalling(c) => format!("{kind} · {}/{} · {}", ch(c.dp), ch(c.dm), c.signalling),
         #[allow(unreachable_patterns)]
         _ => kind.to_string(),
     }
@@ -87,6 +88,7 @@ fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::Parallel(c) => c.channels.first().copied(),
         DecoderConfig::Ws2812(c) => Some(c.channel),
         DecoderConfig::Pwm(c) => Some(c.channel),
+        DecoderConfig::UsbSignalling(c) => Some(c.dp),
         #[allow(unreachable_patterns)]
         _ => None,
     }
@@ -153,6 +155,12 @@ fn remap_decoder_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS])
             let mut n = c.clone();
             n.channel = r(c.channel)?;
             DecoderConfig::Pwm(n)
+        }
+        DecoderConfig::UsbSignalling(c) => {
+            let mut n = c.clone();
+            n.dp = r(c.dp)?;
+            n.dm = r(c.dm)?;
+            DecoderConfig::UsbSignalling(n)
         }
         #[allow(unreachable_patterns)]
         other => other.clone(),

@@ -210,6 +210,10 @@ fn validate_decoder_channels(cfg: &DecoderConfig, channel_count: usize, ctx: &st
         }
         DecoderConfig::Ws2812(c) => check(c.channel, "channel"),
         DecoderConfig::Pwm(c) => check(c.channel, "channel"),
+        DecoderConfig::UsbSignalling(c) => {
+            check(c.dp, "dp")?;
+            check(c.dm, "dm")
+        }
         #[allow(unreachable_patterns)]
         _ => Ok(()),
     }
@@ -296,6 +300,10 @@ fn parse_single_decoder_spec(
             resolve_channel_field(&mut map, "sck", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "ws", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "sd", channel_names, channel_count, ctx)?;
+        }
+        Some("usb_signalling") | Some("usbsignalling") => {
+            resolve_channel_field(&mut map, "dp", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "dm", channel_names, channel_count, ctx)?;
         }
         Some("parallel") => {
             resolve_channel_field(&mut map, "clk", channel_names, channel_count, ctx)?;

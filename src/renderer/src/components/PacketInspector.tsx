@@ -28,7 +28,10 @@ const AUTO_HINT: Record<string, string> = {
   ws2812: 'LED pixel frames',
   i2s: 'Audio bursts',
   parallel: 'Bus bursts',
-  pwm: 'Cycle groups'
+  pwm: 'Cycle groups',
+  usb_signalling: 'SOP … EOP packets',
+  usb_packet: 'USB packets',
+  usb_request: 'USB transfers & requests'
 }
 
 const PAGE_WINDOW = 300

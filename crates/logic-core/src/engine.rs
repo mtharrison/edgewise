@@ -1912,6 +1912,60 @@ $enddefinitions $end\n\
     }
 
     #[test]
+    fn usb_three_level_native_cascade_in_engine() {
+        use crate::decoders::usb_signalling::test_helpers::UsbWaveBuilder;
+        use crate::decoders::{Format, UsbPacketConfig, UsbRequestConfig, UsbSignallingConfig};
+
+        let mut w = UsbWaveBuilder::new(1, 0, false, 100_000_000);
+        // SOF 1136 + IN ADDR 2 EP 1 + DATA0 [00 01 00 00] + ACK
+        w.push_token(0x5, 1136);
+        w.push_token(0x9, (1 << 7) | 2);
+        w.push_data(0x3, &[0x00, 0x01, 0x00, 0x00]);
+        w.push_handshake(0x2);
+
+        let e = Engine::new();
+        let cap = Capture::new(w.samplerate, 8);
+        cap.append(&w.samples);
+        e.replace_capture(Arc::new(cap));
+
+        let id_sig = e.add_decoder(DecoderConfig::UsbSignalling(UsbSignallingConfig {
+            dp: 1,
+            dm: 0,
+            signalling: "auto".into(),
+        }));
+        let id_pkt = e.add_decoder(DecoderConfig::UsbPacket(UsbPacketConfig {
+            parent_id: Some(id_sig),
+            format: Format::Hex,
+        }));
+        let id_req = e.add_decoder(DecoderConfig::UsbRequest(UsbRequestConfig {
+            parent_id: Some(id_pkt),
+        }));
+
+        // Trigger all 3 levels concurrently; Engine::decode waits on each parent's busy flag.
+        e.decode(id_sig);
+        e.decode(id_pkt);
+        e.decode(id_req);
+
+        let t0 = Instant::now();
+        while e.status().decoding && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!e.status().decoding, "3-level USB cascade finished within timeout");
+
+        let len = w.samples.len() as u64;
+        let pkts = e.annotations(id_pkt, 0, 0, len, 0.0, 100);
+        let pkt_texts: Vec<&str> = pkts.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(
+            pkt_texts,
+            vec!["SOF 1136", "IN ADDR 2 EP 1", "DATA0 [ 00 01 00 00 ]", "ACK"]
+        );
+
+        let reqs = e.annotations(id_req, 0, 0, len, 0.0, 100);
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].text, "BULK in: [ 00 01 00 00 ] : ACK");
+    }
+
+    #[test]
     fn load_sr_bytes_with_rate_tracks_missing_samplerate_and_overrides() {
         use std::io::Write;
         let mut cursor = std::io::Cursor::new(Vec::new());
