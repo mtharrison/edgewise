@@ -130,8 +130,28 @@ describe('native-to-native stacked decoder infrastructure', () => {
   })
 
   it('derives logic decoders and compatible native stacked decoders from metadata catalog', () => {
-    expect(NATIVE_LOGIC_DECODERS.length).toBe(9)
-    expect(NATIVE_DECODER_CATALOG.length).toBe(19)
+    expect(NATIVE_LOGIC_DECODERS.length).toBe(10)
+    expect(NATIVE_DECODER_CATALOG.length).toBe(22)
+
+    // Built-in 3-level USB stack compatibility: usb_signalling -> usb_packet -> usb_request
+    const usbSigParent: DecoderInst = {
+      id: 100,
+      name: 'USB Signalling',
+      color: '#7c6cff',
+      config: { kind: 'usb_signalling', dp: 1, dm: 0, signalling: 'full-speed' },
+      rows: ['Bits', 'Symbols', 'Events'],
+      visible: true
+    }
+    const usbPktParent: DecoderInst = {
+      id: 101,
+      name: 'USB Packet',
+      color: '#22d3ee',
+      config: { kind: 'usb_packet', format: 'hex', parentId: 100 },
+      rows: ['Packets', 'Fields', 'Errors'],
+      visible: true
+    }
+    expect(compatibleNativeStackedDecoders(usbSigParent).map((m) => m.kind)).toEqual(['usb_packet'])
+    expect(compatibleNativeStackedDecoders(usbPktParent).map((m) => m.kind)).toEqual(['usb_request'])
     const i2cParent: DecoderInst = {
       id: 1,
       name: 'I²C',

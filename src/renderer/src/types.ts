@@ -263,6 +263,9 @@ export type NativeDecoderKind =
   | 'adns5020'
   | 'spiflash'
   | 'edid'
+  | 'usb_signalling'
+  | 'usb_packet'
+  | 'usb_request'
 export type DecoderKind = NativeDecoderKind | 'sigrok'
 
 export interface SigrokChannelDef {
@@ -635,6 +638,51 @@ export const NATIVE_DECODER_CATALOG: readonly NativeDecoderMeta[] = [
     inputs: ['i2c'],
     outputs: [],
     defaults: { kind: 'edid' },
+    fields: [],
+    channelKeys: []
+  },
+  {
+    kind: 'usb_signalling',
+    name: 'USB Signalling',
+    desc: 'USB 1.x/2.0 LS/FS differential D+/D- NRZI & bit unstuffing',
+    inputs: ['logic'],
+    outputs: ['usb_signalling'],
+    defaults: { kind: 'usb_signalling', dp: 0, dm: 1, signalling: 'auto' },
+    fields: [
+      { key: 'dp', label: 'D+', type: 'channel' },
+      { key: 'dm', label: 'D−', type: 'channel' },
+      {
+        key: 'signalling',
+        label: 'Speed',
+        type: 'select',
+        options: [
+          ['auto', 'Auto'],
+          ['full-speed', 'Full-Speed (12 Mbps)'],
+          ['low-speed', 'Low-Speed (1.5 Mbps)']
+        ]
+      }
+    ],
+    channelKeys: ['dp', 'dm'],
+    summary: (c, name) => `${name(c.dp)}/${name(c.dm)} · ${String(c.signalling ?? 'auto')}`
+  },
+  {
+    kind: 'usb_packet',
+    name: 'USB Packet',
+    desc: 'USB 1.x/2.0 SYNC, PID, ADDR/EP/FRAME, payload & CRC5/16',
+    inputs: ['usb_signalling'],
+    outputs: ['usb_packet'],
+    defaults: { kind: 'usb_packet', format: 'hex' },
+    fields: [FORMAT_FIELD],
+    channelKeys: [],
+    summary: (c) => `${String(c.format ?? 'hex').toUpperCase()}`
+  },
+  {
+    kind: 'usb_request',
+    name: 'USB Request',
+    desc: 'USB transactions, control transfers, HID requests & descriptors',
+    inputs: ['usb_packet'],
+    outputs: [],
+    defaults: { kind: 'usb_request' },
     fields: [],
     channelKeys: []
   }

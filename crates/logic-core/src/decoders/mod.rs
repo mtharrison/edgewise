@@ -19,6 +19,9 @@ pub(crate) mod rtc8564;
 pub(crate) mod spi;
 pub(crate) mod spiflash;
 pub(crate) mod uart;
+pub(crate) mod usb_packet;
+pub(crate) mod usb_request;
+pub(crate) mod usb_signalling;
 pub(crate) mod ws2812;
 
 use crate::capture::Snapshot;
@@ -43,6 +46,9 @@ pub use rtc8564::Rtc8564Config;
 pub use spi::SpiConfig;
 pub use spiflash::SpiFlashConfig;
 pub use uart::{Parity, UartConfig};
+pub use usb_packet::UsbPacketConfig;
+pub use usb_request::UsbRequestConfig;
+pub use usb_signalling::UsbSignallingConfig;
 pub use ws2812::{Ws2812Config, Ws2812Order};
 
 /// Annotation classes; the UI maps these to colours.
@@ -237,6 +243,12 @@ pub enum DecoderConfig {
     Adns5020(Adns5020Config),
     SpiFlash(SpiFlashConfig),
     Edid(EdidConfig),
+    #[serde(rename = "usb_signalling", alias = "usbsignalling")]
+    UsbSignalling(UsbSignallingConfig),
+    #[serde(rename = "usb_packet", alias = "usbpacket")]
+    UsbPacket(UsbPacketConfig),
+    #[serde(rename = "usb_request", alias = "usbrequest")]
+    UsbRequest(UsbRequestConfig),
     #[cfg(test)]
     TestStacked(TestStackedConfig),
 }
@@ -263,6 +275,9 @@ impl DecoderConfig {
             DecoderConfig::Adns5020(_) => "ADNS-5020",
             DecoderConfig::SpiFlash(_) => "SPI Flash",
             DecoderConfig::Edid(_) => "EDID",
+            DecoderConfig::UsbSignalling(_) => "USB Signalling",
+            DecoderConfig::UsbPacket(_) => "USB Packet",
+            DecoderConfig::UsbRequest(_) => "USB Request",
             #[cfg(test)]
             DecoderConfig::TestStacked(_) => "TestStacked",
         }
@@ -277,6 +292,7 @@ impl DecoderConfig {
             DecoderConfig::OneWire(c) => Some(c.format),
             DecoderConfig::I2s(c) => Some(c.format),
             DecoderConfig::Parallel(c) => Some(c.format),
+            DecoderConfig::UsbPacket(c) => Some(c.format),
             DecoderConfig::Ws2812(_)
             | DecoderConfig::Pwm(_)
             | DecoderConfig::I2cFilter(_)
@@ -288,7 +304,9 @@ impl DecoderConfig {
             | DecoderConfig::Pan1321(_)
             | DecoderConfig::Adns5020(_)
             | DecoderConfig::SpiFlash(_)
-            | DecoderConfig::Edid(_) => None,
+            | DecoderConfig::Edid(_)
+            | DecoderConfig::UsbSignalling(_)
+            | DecoderConfig::UsbRequest(_) => None,
             #[cfg(test)]
             DecoderConfig::TestStacked(_) => None,
         }
@@ -321,6 +339,9 @@ impl DecoderConfig {
             DecoderConfig::Adns5020(_) => vec!["Reads", "Writes"],
             DecoderConfig::SpiFlash(_) => vec!["Commands", "Fields"],
             DecoderConfig::Edid(_) => vec!["Sections", "Fields"],
+            DecoderConfig::UsbSignalling(_) => vec!["Bits", "Symbols", "Events"],
+            DecoderConfig::UsbPacket(_) => vec!["Packets", "Fields", "Errors"],
+            DecoderConfig::UsbRequest(_) => vec!["Requests", "Descriptors", "Errors"],
             #[cfg(test)]
             DecoderConfig::TestStacked(_) => vec!["Frames"],
         }
@@ -334,6 +355,8 @@ impl DecoderConfig {
             DecoderConfig::OneWire(_) => Some("onewire_link"),
             DecoderConfig::Can(_) => Some("can"),
             DecoderConfig::I2s(_) => Some("i2s"),
+            DecoderConfig::UsbSignalling(_) => Some("usb_signalling"),
+            DecoderConfig::UsbPacket(_) => Some("usb_packet"),
             #[cfg(test)]
             DecoderConfig::TestStacked(c) => match c.output_protocol.as_deref() {
                 Some("i2c") => Some("i2c"),
@@ -360,6 +383,8 @@ impl DecoderConfig {
                 | DecoderConfig::Adns5020(_)
                 | DecoderConfig::SpiFlash(_)
                 | DecoderConfig::Edid(_)
+                | DecoderConfig::UsbPacket(_)
+                | DecoderConfig::UsbRequest(_)
         ) || {
             #[cfg(test)]
             {
@@ -385,6 +410,8 @@ impl DecoderConfig {
             DecoderConfig::Adns5020(c) => c.parent_id,
             DecoderConfig::SpiFlash(c) => c.parent_id,
             DecoderConfig::Edid(c) => c.parent_id,
+            DecoderConfig::UsbPacket(c) => c.parent_id,
+            DecoderConfig::UsbRequest(c) => c.parent_id,
             #[cfg(test)]
             DecoderConfig::TestStacked(c) => c.parent_id,
             _ => None,
@@ -404,6 +431,8 @@ impl DecoderConfig {
             DecoderConfig::Adns5020(c) => c.parent_id = Some(parent_id),
             DecoderConfig::SpiFlash(c) => c.parent_id = Some(parent_id),
             DecoderConfig::Edid(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::UsbPacket(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::UsbRequest(c) => c.parent_id = Some(parent_id),
             #[cfg(test)]
             DecoderConfig::TestStacked(c) => c.parent_id = Some(parent_id),
             _ => {}
@@ -422,6 +451,8 @@ impl DecoderConfig {
             DecoderConfig::JtagStm32(_) => Some("jtag"),
             DecoderConfig::Pan1321(_) => Some("uart"),
             DecoderConfig::Adns5020(_) | DecoderConfig::SpiFlash(_) => Some("spi"),
+            DecoderConfig::UsbPacket(_) => Some("usb_signalling"),
+            DecoderConfig::UsbRequest(_) => Some("usb_packet"),
             #[cfg(test)]
             DecoderConfig::TestStacked(c) => Some(match c.input_protocol.as_str() {
                 "i2c" => "i2c",
@@ -456,6 +487,12 @@ impl DecoderConfig {
             DecoderConfig::Adns5020(c) => adns5020::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
             DecoderConfig::SpiFlash(c) => spiflash::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
             DecoderConfig::Edid(c) => edid::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::UsbPacket(c) => {
+                usb_packet::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames);
+            }
+            DecoderConfig::UsbRequest(c) => {
+                usb_request::decode_stacked(c, parent_frames, cancel, &mut rows);
+            }
             #[cfg(test)]
             DecoderConfig::TestStacked(c) => {
                 c.decode_stacked(samplerate, total_samples, parent_frames, cancel, &mut rows, &mut frames);
@@ -497,6 +534,7 @@ impl DecoderConfig {
             DecoderConfig::Parallel(c) => parallel::decode(c, snap, cancel, &mut out),
             DecoderConfig::Ws2812(c) => ws2812::decode(c, snap, cancel, &mut out),
             DecoderConfig::Pwm(c) => pwm::decode(c, snap, cancel, &mut out),
+            DecoderConfig::UsbSignalling(c) => usb_signalling::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::I2cFilter(_)
             | DecoderConfig::JtagStm32(_)
             | DecoderConfig::Rtc8564(_)
@@ -506,7 +544,9 @@ impl DecoderConfig {
             | DecoderConfig::Pan1321(_)
             | DecoderConfig::Adns5020(_)
             | DecoderConfig::SpiFlash(_)
-            | DecoderConfig::Edid(_) => {}
+            | DecoderConfig::Edid(_)
+            | DecoderConfig::UsbPacket(_)
+            | DecoderConfig::UsbRequest(_) => {}
             #[cfg(test)]
             DecoderConfig::TestStacked(_) => {}
         }
