@@ -377,7 +377,12 @@ fn segment_auto(
         DecoderConfig::Spi(_) => auto_spi(rows, samplerate, dec_mode),
         DecoderConfig::Uart(_) => auto_uart(rows, samplerate, dec_mode),
         DecoderConfig::Can(_) => auto_can(rows),
-        DecoderConfig::ModbusRtu(_) | DecoderConfig::Dmx512(_) => auto_framed(rows),
+        DecoderConfig::ModbusRtu(_)
+        | DecoderConfig::Dmx512(_)
+        | DecoderConfig::IrNec(_)
+        | DecoderConfig::IrRc5(_)
+        | DecoderConfig::IrRc6(_)
+        | DecoderConfig::Wiegand(_) => auto_framed(rows),
         DecoderConfig::OneWire(_) => auto_onewire(rows, samplerate, dec_mode),
         DecoderConfig::Ws2812(_) => auto_ws2812(rows, samplerate),
         DecoderConfig::Parallel(_)
@@ -387,7 +392,9 @@ fn segment_auto(
         | DecoderConfig::Jtag(_)
         | DecoderConfig::Dcf77(_)
         | DecoderConfig::SdCardSpi(_)
-        | DecoderConfig::SdCardSd(_) => {
+        | DecoderConfig::SdCardSd(_)
+        | DecoderConfig::Ps2(_)
+        | DecoderConfig::SevenSegment(_) => {
             auto_generic(rows, samplerate, dec_mode)
         }
         #[allow(unreachable_patterns)]
@@ -1626,5 +1633,58 @@ mod tests {
             },
         );
         assert_eq!(fallback.len(), 1);
+    }
+
+    #[test]
+    fn auto_segments_ir_wiegand_ps2_and_seven_segment() {
+        use crate::decoders::{IrNecConfig, Ps2Config, SevenSegmentConfig, WiegandConfig};
+
+        let ir_cfg = DecoderConfig::IrNec(IrNecConfig::default());
+        let ir_rows = vec![
+            vec![
+                Annotation { start: 100, end: 5_000, row: 0, class: class::DATA, text: "Addr 0x40 Cmd 0x44".into() },
+                Annotation { start: 10_000, end: 11_000, row: 0, class: class::CONTROL, text: "Repeat".into() },
+            ],
+            vec![],
+            vec![],
+        ];
+        let ir_segs = segment_decoder(1, &ir_cfg, &ir_rows, 1_000_000, &SegmentRuleMode::Auto);
+        assert_eq!(ir_segs.len(), 2);
+        assert_eq!(ir_segs[0].summary, "Addr 0x40 Cmd 0x44");
+        assert_eq!(ir_segs[1].summary, "Repeat");
+
+        let w_cfg = DecoderConfig::Wiegand(WiegandConfig::default());
+        let w_rows = vec![
+            vec![Annotation { start: 500, end: 2_000, row: 0, class: class::DATA, text: "W26 FC=0x12 (18) Card=0x3456 (13398)".into() }],
+            vec![],
+            vec![],
+        ];
+        let w_segs = segment_decoder(2, &w_cfg, &w_rows, 20_000, &SegmentRuleMode::Auto);
+        assert_eq!(w_segs.len(), 1);
+        assert_eq!(w_segs[0].summary, "W26 FC=0x12 (18) Card=0x3456 (13398)");
+
+        let ps2_cfg = DecoderConfig::Ps2(Ps2Config::default());
+        let ps2_rows = vec![
+            vec![
+                Annotation { start: 100, end: 1_000, row: 0, class: class::CONTROL, text: "0xF0".into() },
+                Annotation { start: 1_100, end: 2_000, row: 0, class: class::DATA, text: "0x1C".into() },
+            ],
+            vec![],
+            vec![],
+        ];
+        let ps2_segs = segment_decoder(3, &ps2_cfg, &ps2_rows, 1_000_000, &SegmentRuleMode::Auto);
+        assert_eq!(ps2_segs.len(), 1);
+        assert_eq!(ps2_segs[0].bytes, vec![0xF0, 0x1C]);
+
+        let seg_cfg = DecoderConfig::SevenSegment(SevenSegmentConfig::default());
+        let seg_rows = vec![
+            vec![
+                Annotation { start: 0, end: 100, row: 0, class: class::DATA, text: "0".into() },
+                Annotation { start: 100, end: 200, row: 0, class: class::DATA, text: "1.".into() },
+            ],
+            vec![],
+        ];
+        let disp_segs = segment_decoder(4, &seg_cfg, &seg_rows, 1_000_000, &SegmentRuleMode::Auto);
+        assert_eq!(disp_segs.len(), 1);
     }
 }

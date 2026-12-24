@@ -38,7 +38,13 @@ const AUTO_HINT: Record<string, string> = {
   modbus_rtu: 'Modbus RTU frames',
   sdcard_spi: 'SD SPI commands & blocks',
   sdcard_sd: 'SD bus commands & blocks',
-  dmx512: 'DMX512 packets'
+  dmx512: 'DMX512 packets',
+  ir_nec: 'IR NEC frames',
+  ir_rc5: 'IR RC-5 frames',
+  ir_rc6: 'IR RC-6 frames',
+  ps2: 'PS/2 scan code bursts',
+  wiegand: 'Wiegand card frames',
+  seven_segment: 'Display transitions'
 }
 
 const PAGE_WINDOW = 300

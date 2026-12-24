@@ -132,8 +132,8 @@ describe('native-to-native stacked decoder infrastructure', () => {
   })
 
   it('derives logic decoders and compatible native stacked decoders from metadata catalog', () => {
-    expect(NATIVE_LOGIC_DECODERS.length).toBe(16)
-    expect(NATIVE_DECODER_CATALOG.length).toBe(29)
+    expect(NATIVE_LOGIC_DECODERS.length).toBe(22)
+    expect(NATIVE_DECODER_CATALOG.length).toBe(35)
 
     // Built-in 3-level USB stack compatibility: usb_signalling -> usb_packet -> usb_request
     const usbSigParent: DecoderInst = {
@@ -458,5 +458,54 @@ describe('native-to-native stacked decoder infrastructure', () => {
     expect(useStore.getState().samplerate).toBe(16_000_000)
     expect(useStore.getState().missingSamplerate).toBe(false)
     expect(useStore.getState().status.samplerate).toBe(16_000_000)
+  })
+
+  it('registers IR NEC/RC-5/RC-6, PS/2, Wiegand, and 7-segment decoders with channel clamping and session roundtrip', async () => {
+    const kinds = ['ir_nec', 'ir_rc5', 'ir_rc6', 'ps2', 'wiegand', 'seven_segment'] as const
+    for (const k of kinds) {
+      const meta = NATIVE_LOGIC_DECODERS.find((m) => m.kind === k)
+      expect(meta, `missing catalog entry for ${k}`).toBeDefined()
+      expect(meta!.inputs).toEqual(['logic'])
+      expect(meta!.summary?.(meta!.defaults, (i) => `D${i}`)).toBeTruthy()
+    }
+
+    // Channel clamping when capture only has 4 channels (D0..D3)
+    useStore.setState({ channels: makeChannels(4) })
+    vi.mocked(engine.addDecoder).mockResolvedValue(42)
+    vi.mocked(engine.decoderRows).mockResolvedValue(['Display', 'Segments'])
+
+    await addDecoder({
+      kind: 'seven_segment',
+      a: 0,
+      b: 1,
+      c: 2,
+      d: 3,
+      e: 4,
+      f: 5,
+      g: 6,
+      dp: 7,
+      activeLow: true,
+      minStableUs: 100
+    })
+
+    const added = vi.mocked(engine.addDecoder).mock.calls[0][0] as NativeDecoderConfig
+    expect(added.kind).toBe('seven_segment')
+    expect([added.a, added.b, added.c, added.d, added.e, added.f, added.g]).toEqual([0, 1, 2, 3, 3, 3, 3])
+    expect(added.dp).toBeNull()
+    expect(decoderChannels(added)).toEqual([0, 1, 2, 3, 3, 3, 3])
+
+    // Session roundtrip preserves config for new decoder kinds
+    const parsedNec = parseSessionDecoder(
+      {
+        id: 1,
+        name: 'IR NEC',
+        color: '#7c6cff',
+        visible: true,
+        config: { kind: 'ir_nec', channel: 0, activeLow: true, mode: 'extended', format: 'hex' }
+      },
+      4,
+      1
+    )
+    expect(parsedNec?.config).toMatchObject({ kind: 'ir_nec', channel: 0, mode: 'extended' })
   })
 })
