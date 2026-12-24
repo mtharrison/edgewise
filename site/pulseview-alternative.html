@@ -183,7 +183,7 @@
           <li>Edgewise includes an optional, allow-listed WinUSB driver installer helper (<code>crates/edgewise-winusb</code>, built on <code>libwdi</code>) that binds WinUSB only to known FX2 and Saleae VID:PIDs.</li>
           <li>Run it during installation or from the in-app banner when a board needs WinUSB — no manual Zadig download or guessing which USB interface to replace.</li>
           <li>Edgewise's native FX2 driver enables WinUSB <code>RAW_IO</code> on bulk IN endpoints with a dedicated reader thread for drop-free captures.</li>
-          <li>Windows builds are not code-signed yet, so SmartScreen may say the publisher is unknown: choose <strong>More info → Run anyway</strong>. Smart App Control on Windows&nbsp;11 may still block parts of the app.</li>
+          <li>Windows installers, bundled binaries, and the standalone CLI are Authenticode code-signed (Certum Open Source, published as <strong>Open Source Developer Matthew Thomas Harrison</strong>) with RFC&nbsp;3161 timestamping. While the newly issued certificate builds SmartScreen reputation, Edge or Windows Defender SmartScreen may still show a "not commonly downloaded" prompt — verify the publisher name and choose <strong>Keep → Keep anyway</strong> (or <strong>More info → Run anyway</strong>).</li>
         </ul>
 
         <h3 id="linux-usb-access">Linux (<code>AppImage</code> &amp; <code>.deb</code>)</h3>
@@ -271,7 +271,7 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
         </div>
       </div>
       <p class="footer-note">
-        macOS builds are signed and notarized. Windows builds are not signed yet: see <a href="#windows-setup">Windows setup</a>.
+        macOS builds are signed and notarized. Windows builds are Authenticode code-signed (Certum Open Source); see <a href="#windows-setup">Windows setup</a>.
       </p>
       <p class="footer-note">
         Edgewise is an independent open-source project. It is not affiliated with, sponsored by, or endorsed by Saleae, Inc. "Saleae" and "Logic" are trademarks of Saleae, Inc., used here only to identify compatible hardware and software.

@@ -185,7 +185,7 @@
           <li>Edgewise 内置可选、白名单制的 WinUSB 驱动安装助手（<code>crates/edgewise-winusb</code>，基于 <code>libwdi</code>），只会将 WinUSB 绑定至已知的 FX2 与 Saleae VID:PID。</li>
           <li>在安装过程中或当板子需要 WinUSB 时通过应用内横幅运行即可 — 无需手动下载 Zadig，也不用猜测该替换哪个 USB 接口。</li>
           <li>Edgewise 的原生 FX2 驱动在 bulk IN 端点上启用 WinUSB <code>RAW_IO</code> 并配备专用读取线程，保障采集不丢数据。</li>
-          <li>Windows 版本目前尚未进行代码签名，SmartScreen 可能会提示未知发布者：请选择<strong>更多信息 → 仍要运行</strong>。Windows&nbsp;11 上的“智能应用控制”仍可能会拦截部分功能。</li>
+          <li>Windows 安装程序、内置二进制文件及独立 CLI 均已完成 Authenticode 代码签名（Certum 开源证书，发布者：<strong>Open Source Developer Matthew Thomas Harrison</strong>）并附带 RFC&nbsp;3161 时间戳。在新证书积累 SmartScreen 信誉期间，Edge 或 Windows Defender SmartScreen 仍可能提示“不常下载”——确认发布者名称后选择<strong>保留 → 仍然保留</strong>（或<strong>更多信息 → 仍要运行</strong>）即可。</li>
         </ul>
 
         <h3 id="linux-usb-access">Linux（<code>AppImage</code> 与 <code>.deb</code>）</h3>
@@ -273,7 +273,7 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
         </div>
       </div>
       <p class="footer-note">
-        macOS 版本已完成代码签名并通过 Apple 公证。Windows 版本目前尚未签名：请参阅 <a href="#windows-setup">Windows 安装说明</a>。
+        macOS 版本已完成代码签名并通过 Apple 公证。Windows 版本已完成 Authenticode 代码签名（Certum 开源证书）；请参阅 <a href="#windows-setup">Windows 安装说明</a>。
       </p>
       <p class="footer-note">
         Edgewise 是独立的开源项目，与 Saleae, Inc. 无任何关联，亦未受其赞助或背书。“Saleae” 和 “Logic” 是 Saleae, Inc. 的商标，此处仅用于标识兼容的硬件与软件。

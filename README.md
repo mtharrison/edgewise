@@ -212,9 +212,9 @@ curl -fsSL https://raw.githubusercontent.com/mtharrison/edgewise/main/build/linu
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-### Windows warning
+### Windows code signing
 
-Windows builds are not code-signed yet, so SmartScreen may say the publisher is unknown: choose **More info → Run anyway**. Smart App Control on Windows 11 may still block parts of the app.
+Windows installers, bundled binaries (`Edgewise.exe`, `Uninstall Edgewise.exe`, `edgewise-winusb.exe`, `logic.node`), and the standalone `edgewise.exe` CLI are Authenticode code-signed with a Certum Open Source Code Signing certificate (published as **Open Source Developer Matthew Thomas Harrison**) and RFC 3161 timestamped. While the newly issued certificate builds SmartScreen reputation, Edge or Windows Defender SmartScreen may still show a "not commonly downloaded" prompt — verify the publisher name and choose **Keep → Keep anyway** (or **More info → Run anyway**).
 
 To try a pull request without disturbing your checkout, `npm run pr 41` checks it out in a reusable worktree next to this one (`../edgewise-review`), lists what its description says still needs checking by hand, and launches it. `npm run pr clean` removes the worktree.
 
@@ -244,7 +244,7 @@ Needs Rust (rustup) and Node 20+.
 
 ## Code Signing
 
-macOS builds are signed and notarized. Windows builds are not signed yet: see [Windows warning](#windows-warning).
+macOS builds are signed and notarized. Windows builds are Authenticode code-signed (Certum Open Source); see [Windows code signing](#windows-code-signing).
 
 ## License
 
