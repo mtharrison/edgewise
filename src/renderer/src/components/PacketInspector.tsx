@@ -34,7 +34,11 @@ const AUTO_HINT: Record<string, string> = {
   usb_packet: 'USB packets',
   usb_request: 'USB transfers & requests',
   jtag: 'TAP scan bursts',
-  dcf77: 'Minute time frames'
+  dcf77: 'Minute time frames',
+  modbus_rtu: 'Modbus RTU frames',
+  sdcard_spi: 'SD SPI commands & blocks',
+  sdcard_sd: 'SD bus commands & blocks',
+  dmx512: 'DMX512 packets'
 }
 
 const PAGE_WINDOW = 300

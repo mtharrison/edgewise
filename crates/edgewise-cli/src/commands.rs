@@ -63,6 +63,9 @@ fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String {
         DecoderConfig::UsbSignalling(c) => format!("{kind} · {}/{} · {}", ch(c.dp), ch(c.dm), c.signalling),
         DecoderConfig::Jtag(c) => format!("{kind} · TCK {}", ch(c.tck)),
         DecoderConfig::Dcf77(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::ModbusRtu(c) => format!("{kind} · {} · {} baud", ch(c.channel), c.baud.round() as u64),
+        DecoderConfig::SdCardSd(c) => format!("{kind} · CLK {}/CMD {}", ch(c.clk), ch(c.cmd)),
+        DecoderConfig::Dmx512(c) => format!("{kind} · {}", ch(c.channel)),
         #[allow(unreachable_patterns)]
         _ => kind.to_string(),
     }
@@ -98,6 +101,9 @@ fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::UsbSignalling(c) => Some(c.dp),
         DecoderConfig::Jtag(c) => Some(c.tck),
         DecoderConfig::Dcf77(c) => Some(c.channel),
+        DecoderConfig::ModbusRtu(c) => Some(c.channel),
+        DecoderConfig::SdCardSd(c) => Some(c.clk),
+        DecoderConfig::Dmx512(c) => Some(c.channel),
         #[allow(unreachable_patterns)]
         _ => None,
     }
@@ -191,6 +197,27 @@ fn remap_decoder_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS])
             let mut n = c.clone();
             n.channel = r(c.channel)?;
             DecoderConfig::Dcf77(n)
+        }
+        DecoderConfig::ModbusRtu(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            n.tx = ro(c.tx)?;
+            DecoderConfig::ModbusRtu(n)
+        }
+        DecoderConfig::SdCardSd(c) => {
+            let mut n = c.clone();
+            n.clk = r(c.clk)?;
+            n.cmd = r(c.cmd)?;
+            n.dat0 = ro(c.dat0)?;
+            n.dat1 = ro(c.dat1)?;
+            n.dat2 = ro(c.dat2)?;
+            n.dat3 = ro(c.dat3)?;
+            DecoderConfig::SdCardSd(n)
+        }
+        DecoderConfig::Dmx512(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            DecoderConfig::Dmx512(n)
         }
         #[allow(unreachable_patterns)]
         other => other.clone(),

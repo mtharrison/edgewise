@@ -4,6 +4,7 @@
 pub(crate) mod adns5020;
 pub(crate) mod can;
 pub(crate) mod dcf77;
+pub(crate) mod dmx512;
 pub(crate) mod edid;
 pub(crate) mod i2c;
 pub(crate) mod i2cfilter;
@@ -11,6 +12,7 @@ pub(crate) mod i2s;
 pub(crate) mod jtag;
 pub(crate) mod jtag_stm32;
 pub(crate) mod mlx90614;
+pub(crate) mod modbus_rtu;
 pub(crate) mod mxc6225xu;
 pub(crate) mod nunchuk;
 pub(crate) mod onewire;
@@ -18,6 +20,8 @@ pub(crate) mod pan1321;
 pub(crate) mod parallel;
 pub(crate) mod pwm;
 pub(crate) mod rtc8564;
+pub(crate) mod sdcard_sd;
+pub(crate) mod sdcard_spi;
 pub(crate) mod spi;
 pub(crate) mod spiflash;
 pub(crate) mod timing;
@@ -34,6 +38,7 @@ use std::sync::atomic::AtomicBool;
 pub use adns5020::Adns5020Config;
 pub use can::CanConfig;
 pub use dcf77::Dcf77Config;
+pub use dmx512::Dmx512Config;
 pub use edid::EdidConfig;
 pub use i2c::I2cConfig;
 pub use i2cfilter::I2cFilterConfig;
@@ -41,6 +46,7 @@ pub use i2s::{I2sConfig, I2sVariant};
 pub use jtag::JtagConfig;
 pub use jtag_stm32::JtagStm32Config;
 pub use mlx90614::Mlx90614Config;
+pub use modbus_rtu::ModbusRtuConfig;
 pub use mxc6225xu::Mxc6225xuConfig;
 pub use nunchuk::NunchukConfig;
 pub use onewire::OneWireConfig;
@@ -48,6 +54,8 @@ pub use pan1321::Pan1321Config;
 pub use parallel::{ClkEdge, ParallelConfig};
 pub use pwm::PwmConfig;
 pub use rtc8564::Rtc8564Config;
+pub use sdcard_sd::SdCardSdConfig;
+pub use sdcard_spi::SdCardSpiConfig;
 pub use spi::SpiConfig;
 pub use spiflash::SpiFlashConfig;
 pub use timing::{TimingConfig, TimingEdge};
@@ -241,6 +249,13 @@ pub enum DecoderConfig {
     Timing(TimingConfig),
     Jtag(JtagConfig),
     Dcf77(Dcf77Config),
+    #[serde(rename = "modbus_rtu", alias = "modbusrtu")]
+    ModbusRtu(ModbusRtuConfig),
+    #[serde(rename = "sdcard_spi", alias = "sdcardspi")]
+    SdCardSpi(SdCardSpiConfig),
+    #[serde(rename = "sdcard_sd", alias = "sdcardsd")]
+    SdCardSd(SdCardSdConfig),
+    Dmx512(Dmx512Config),
     I2cFilter(I2cFilterConfig),
     #[serde(rename = "jtag_stm32")]
     JtagStm32(JtagStm32Config),
@@ -277,6 +292,10 @@ impl DecoderConfig {
             DecoderConfig::Timing(_) => "Timing",
             DecoderConfig::Jtag(_) => "JTAG",
             DecoderConfig::Dcf77(_) => "DCF77",
+            DecoderConfig::ModbusRtu(_) => "Modbus RTU",
+            DecoderConfig::SdCardSpi(_) => "SD Card (SPI)",
+            DecoderConfig::SdCardSd(_) => "SD Card (SD)",
+            DecoderConfig::Dmx512(_) => "DMX512",
             DecoderConfig::I2cFilter(_) => "I²C Filter",
             DecoderConfig::JtagStm32(_) => "JTAG STM32",
             DecoderConfig::Rtc8564(_) => "RTC-8564",
@@ -306,10 +325,14 @@ impl DecoderConfig {
             DecoderConfig::Parallel(c) => Some(c.format),
             DecoderConfig::UsbPacket(c) => Some(c.format),
             DecoderConfig::Jtag(c) => Some(c.format),
+            DecoderConfig::Dmx512(c) => Some(c.format),
             DecoderConfig::Ws2812(_)
             | DecoderConfig::Pwm(_)
             | DecoderConfig::Timing(_)
             | DecoderConfig::Dcf77(_)
+            | DecoderConfig::ModbusRtu(_)
+            | DecoderConfig::SdCardSpi(_)
+            | DecoderConfig::SdCardSd(_)
             | DecoderConfig::I2cFilter(_)
             | DecoderConfig::JtagStm32(_)
             | DecoderConfig::Rtc8564(_)
@@ -347,6 +370,22 @@ impl DecoderConfig {
             DecoderConfig::Timing(_) => vec!["Delta / Freq", "Edge Count", "Jitter"],
             DecoderConfig::Jtag(_) => vec!["TDI", "TDO", "States"],
             DecoderConfig::Dcf77(_) => vec!["Time", "Fields", "Bits"],
+            DecoderConfig::ModbusRtu(c) => {
+                if c.tx.is_some() {
+                    vec!["RX Frames", "RX Fields", "TX Frames", "TX Fields", "Errors"]
+                } else {
+                    vec!["Frames", "Fields", "Errors"]
+                }
+            }
+            DecoderConfig::SdCardSpi(_) => vec!["Commands", "Responses", "Fields"],
+            DecoderConfig::SdCardSd(c) => {
+                if c.dat0.is_some() {
+                    vec!["Commands", "Responses", "Data", "Fields"]
+                } else {
+                    vec!["Commands", "Responses", "Fields"]
+                }
+            }
+            DecoderConfig::Dmx512(_) => vec!["Packets", "Slots", "Errors"],
             DecoderConfig::I2cFilter(_) => vec!["Filtered"],
             DecoderConfig::JtagStm32(_) => vec!["IR", "DR", "Fields"],
             DecoderConfig::Rtc8564(_) => vec!["Date/Time", "Registers", "Fields"],
@@ -401,6 +440,7 @@ impl DecoderConfig {
                 | DecoderConfig::Pan1321(_)
                 | DecoderConfig::Adns5020(_)
                 | DecoderConfig::SpiFlash(_)
+                | DecoderConfig::SdCardSpi(_)
                 | DecoderConfig::Edid(_)
                 | DecoderConfig::UsbPacket(_)
                 | DecoderConfig::UsbRequest(_)
@@ -428,6 +468,7 @@ impl DecoderConfig {
             DecoderConfig::Pan1321(c) => c.parent_id,
             DecoderConfig::Adns5020(c) => c.parent_id,
             DecoderConfig::SpiFlash(c) => c.parent_id,
+            DecoderConfig::SdCardSpi(c) => c.parent_id,
             DecoderConfig::Edid(c) => c.parent_id,
             DecoderConfig::UsbPacket(c) => c.parent_id,
             DecoderConfig::UsbRequest(c) => c.parent_id,
@@ -449,6 +490,7 @@ impl DecoderConfig {
             DecoderConfig::Pan1321(c) => c.parent_id = Some(parent_id),
             DecoderConfig::Adns5020(c) => c.parent_id = Some(parent_id),
             DecoderConfig::SpiFlash(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::SdCardSpi(c) => c.parent_id = Some(parent_id),
             DecoderConfig::Edid(c) => c.parent_id = Some(parent_id),
             DecoderConfig::UsbPacket(c) => c.parent_id = Some(parent_id),
             DecoderConfig::UsbRequest(c) => c.parent_id = Some(parent_id),
@@ -469,7 +511,7 @@ impl DecoderConfig {
             | DecoderConfig::Edid(_) => Some("i2c"),
             DecoderConfig::JtagStm32(_) => Some("jtag"),
             DecoderConfig::Pan1321(_) => Some("uart"),
-            DecoderConfig::Adns5020(_) | DecoderConfig::SpiFlash(_) => Some("spi"),
+            DecoderConfig::Adns5020(_) | DecoderConfig::SpiFlash(_) | DecoderConfig::SdCardSpi(_) => Some("spi"),
             DecoderConfig::UsbPacket(_) => Some("usb_signalling"),
             DecoderConfig::UsbRequest(_) => Some("usb_packet"),
             #[cfg(test)]
@@ -505,6 +547,7 @@ impl DecoderConfig {
             DecoderConfig::Pan1321(c) => pan1321::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
             DecoderConfig::Adns5020(c) => adns5020::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
             DecoderConfig::SpiFlash(c) => spiflash::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::SdCardSpi(c) => sdcard_spi::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
             DecoderConfig::Edid(c) => edid::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
             DecoderConfig::UsbPacket(c) => {
                 usb_packet::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames);
@@ -557,6 +600,9 @@ impl DecoderConfig {
             DecoderConfig::UsbSignalling(c) => usb_signalling::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::Jtag(c) => jtag::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::Dcf77(c) => dcf77::decode(c, snap, cancel, &mut out),
+            DecoderConfig::ModbusRtu(c) => modbus_rtu::decode(c, snap, cancel, &mut out),
+            DecoderConfig::SdCardSd(c) => sdcard_sd::decode(c, snap, cancel, &mut out),
+            DecoderConfig::Dmx512(c) => dmx512::decode(c, snap, cancel, &mut out),
             DecoderConfig::I2cFilter(_)
             | DecoderConfig::JtagStm32(_)
             | DecoderConfig::Rtc8564(_)
@@ -566,6 +612,7 @@ impl DecoderConfig {
             | DecoderConfig::Pan1321(_)
             | DecoderConfig::Adns5020(_)
             | DecoderConfig::SpiFlash(_)
+            | DecoderConfig::SdCardSpi(_)
             | DecoderConfig::Edid(_)
             | DecoderConfig::UsbPacket(_)
             | DecoderConfig::UsbRequest(_) => {}
@@ -1246,6 +1293,7 @@ mod tests {
             r#"{"kind":"pan1321","parentId":1}"#,
             r#"{"kind":"adns5020","parentId":1}"#,
             r#"{"kind":"spiflash","parentId":1,"chip":"macronix_mx25l1605d"}"#,
+            r#"{"kind":"sdcard_spi","parentId":1,"blockLen":512}"#,
             r#"{"kind":"edid","parentId":1}"#,
         ];
         for raw in cases {
@@ -1260,5 +1308,50 @@ mod tests {
             let parsed: DecoderConfig = serde_json::from_str(&back).unwrap();
             assert_eq!(parsed.parent_id(), Some(42));
         }
+    }
+
+    #[test]
+    fn industrial_decoders_serde_rows_and_stacked_spi_dispatch() {
+        let mb_single: DecoderConfig =
+            serde_json::from_str(r#"{"kind":"modbus_rtu","channel":0,"baud":19200,"parity":"even"}"#).unwrap();
+        assert!(!mb_single.is_stacked());
+        assert_eq!(mb_single.kind_name(), "Modbus RTU");
+        assert_eq!(mb_single.rows(), vec!["Frames", "Fields", "Errors"]);
+
+        let mb_dual: DecoderConfig =
+            serde_json::from_str(r#"{"kind":"modbus_rtu","channel":0,"tx":1,"baud":9600}"#).unwrap();
+        assert_eq!(mb_dual.rows(), vec!["RX Frames", "RX Fields", "TX Frames", "TX Fields", "Errors"]);
+
+        let sd_cmd_only: DecoderConfig = serde_json::from_str(r#"{"kind":"sdcard_sd","clk":0,"cmd":1}"#).unwrap();
+        assert_eq!(sd_cmd_only.kind_name(), "SD Card (SD)");
+        assert_eq!(sd_cmd_only.rows(), vec!["Commands", "Responses", "Fields"]);
+
+        let sd_with_dat: DecoderConfig =
+            serde_json::from_str(r#"{"kind":"sdcard_sd","clk":0,"cmd":1,"dat0":2,"dat1":3,"dat2":4,"dat3":5}"#).unwrap();
+        assert_eq!(sd_with_dat.rows(), vec!["Commands", "Responses", "Data", "Fields"]);
+
+        let dmx: DecoderConfig = serde_json::from_str(r#"{"kind":"dmx512","channel":0,"invert":true}"#).unwrap();
+        assert_eq!(dmx.kind_name(), "DMX512");
+        assert_eq!(dmx.rows(), vec!["Packets", "Slots", "Errors"]);
+
+        // Verify DecoderConfig::decode_stacked dispatches spi -> sdcard_spi end-to-end
+        let sd_spi = DecoderConfig::SdCardSpi(SdCardSpiConfig { parent_id: Some(0), block_len: 512 });
+        assert!(sd_spi.is_stacked());
+        assert_eq!(sd_spi.input_protocol(), Some("spi"));
+        assert_eq!(sd_spi.rows(), vec!["Commands", "Responses", "Fields"]);
+        let frames = vec![
+            ProtocolFrame { start: 0, end: 0, data: serde_json::json!(["CS-CHANGE", 1, 0]) },
+            ProtocolFrame { start: 10, end: 18, data: serde_json::json!(["DATA", 0x40, 0xFF]) },
+            ProtocolFrame { start: 20, end: 28, data: serde_json::json!(["DATA", 0x00, 0xFF]) },
+            ProtocolFrame { start: 30, end: 38, data: serde_json::json!(["DATA", 0x00, 0xFF]) },
+            ProtocolFrame { start: 40, end: 48, data: serde_json::json!(["DATA", 0x00, 0xFF]) },
+            ProtocolFrame { start: 50, end: 58, data: serde_json::json!(["DATA", 0x00, 0xFF]) },
+            ProtocolFrame { start: 60, end: 68, data: serde_json::json!(["DATA", 0x95, 0xFF]) },
+            ProtocolFrame { start: 70, end: 78, data: serde_json::json!(["DATA", 0xFF, 0x01]) },
+            ProtocolFrame { start: 85, end: 85, data: serde_json::json!(["CS-CHANGE", 0, 1]) },
+        ];
+        let (rows, _) = sd_spi.decode_stacked(1_000_000, 100, &frames, &AtomicBool::new(false));
+        assert!(rows[0][0].text.contains("CMD0 GO_IDLE_STATE"));
+        assert!(rows[1][0].text.contains("R1: 0x01 (Idle)"));
     }
 }

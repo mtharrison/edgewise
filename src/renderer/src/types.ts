@@ -265,6 +265,10 @@ export type NativeDecoderKind =
   | 'timing'
   | 'jtag'
   | 'dcf77'
+  | 'modbus_rtu'
+  | 'sdcard_spi'
+  | 'sdcard_sd'
+  | 'dmx512'
   | 'i2cfilter'
   | 'jtag_stm32'
   | 'rtc8564'
@@ -603,6 +607,62 @@ export const NATIVE_DECODER_CATALOG: readonly NativeDecoderMeta[] = [
     summary: (c, name) => `${name(c.channel)}`
   },
   {
+    kind: 'modbus_rtu',
+    name: 'Modbus RTU',
+    desc: 'RS-485/UART Modbus RTU frames, exceptions & CRC-16',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'modbus_rtu', channel: 0, tx: null, baud: 9600, parity: 'none', stopBits: 1, invert: false, frameGapChars: 3.5 },
+    fields: [
+      { key: 'channel', label: 'RX / Bus', type: 'channel' },
+      { key: 'tx', label: 'TX (opt)', type: 'channel?' },
+      { key: 'baud', label: 'Baud', type: 'baud' },
+      { key: 'parity', label: 'Parity', type: 'select', options: [['none', 'None'], ['even', 'Even'], ['odd', 'Odd']] },
+      { key: 'stopBits', label: 'Stop bits', type: 'select', options: [[1, '1'], [1.5, '1.5'], [2, '2']] },
+      { key: 'invert', label: 'Inverted', type: 'bool' },
+      { key: 'frameGapChars', label: 'Gap (chars)', type: 'number' }
+    ],
+    channelKeys: ['channel', 'tx'],
+    summary: (c, name) => `${name(c.channel)} · ${c.baud} baud`
+  },
+  {
+    kind: 'sdcard_sd',
+    name: 'SD Card (SD)',
+    desc: 'Native SD bus CLK/CMD (48/136-bit, CRC7) & 1/4-bit DAT',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'sdcard_sd', clk: 0, cmd: 1, dat0: null, dat1: null, dat2: null, dat3: null, risingEdge: true, busWidth: 'auto', blockLen: 512 },
+    fields: [
+      { key: 'clk', label: 'CLK', type: 'channel' },
+      { key: 'cmd', label: 'CMD', type: 'channel' },
+      { key: 'dat0', label: 'DAT0', type: 'channel?' },
+      { key: 'dat1', label: 'DAT1', type: 'channel?' },
+      { key: 'dat2', label: 'DAT2', type: 'channel?' },
+      { key: 'dat3', label: 'DAT3', type: 'channel?' },
+      { key: 'risingEdge', label: 'Rising edge', type: 'bool' },
+      { key: 'busWidth', label: 'Bus width', type: 'select', options: [['auto', 'Auto'], ['1-bit', '1-bit'], ['4-bit', '4-bit']] },
+      { key: 'blockLen', label: 'Block len', type: 'number' }
+    ],
+    channelKeys: ['clk', 'cmd', 'dat0', 'dat1', 'dat2', 'dat3'],
+    summary: (c, name) => `CLK ${name(c.clk)} · CMD ${name(c.cmd)}`
+  },
+  {
+    kind: 'dmx512',
+    name: 'DMX512',
+    desc: 'ANSI E1.11 DMX512-A Break, MAB, Start Code & 512 slots',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'dmx512', channel: 0, baud: 250000, invert: false, format: 'dec' },
+    fields: [
+      { key: 'channel', label: 'DMX+', type: 'channel' },
+      { key: 'baud', label: 'Baud', type: 'number' },
+      { key: 'invert', label: 'Inverted (DMX−)', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)} · ${Math.round(Number(c.baud) / 1000)} kbaud`
+  },
+  {
     kind: 'i2cfilter',
     name: 'I²C Filter',
     desc: 'Filter & re-emit I²C traffic by 7-bit address and direction',
@@ -703,6 +763,16 @@ export const NATIVE_DECODER_CATALOG: readonly NativeDecoderMeta[] = [
     outputs: [],
     defaults: { kind: 'spiflash', chip: '' },
     fields: [{ key: 'chip', label: 'Chip', type: 'text' }],
+    channelKeys: []
+  },
+  {
+    kind: 'sdcard_spi',
+    name: 'SD Card (SPI)',
+    desc: 'SD Card SPI mode CMD/ACMD, R1–R7 responses & data blocks',
+    inputs: ['spi'],
+    outputs: [],
+    defaults: { kind: 'sdcard_spi', blockLen: 512 },
+    fields: [{ key: 'blockLen', label: 'Block len', type: 'number' }],
     channelKeys: []
   },
   {
