@@ -214,6 +214,15 @@ fn validate_decoder_channels(cfg: &DecoderConfig, channel_count: usize, ctx: &st
             check(c.dp, "dp")?;
             check(c.dm, "dm")
         }
+        DecoderConfig::Jtag(c) => {
+            check(c.tck, "tck")?;
+            check(c.tms, "tms")?;
+            check_opt(c.tdi, "tdi")?;
+            check_opt(c.tdo, "tdo")?;
+            check_opt(c.trst, "trst")?;
+            check_opt(c.srst, "srst")
+        }
+        DecoderConfig::Dcf77(c) => check(c.channel, "channel"),
         #[allow(unreachable_patterns)]
         _ => Ok(()),
     }
@@ -293,8 +302,16 @@ fn parse_single_decoder_spec(
             resolve_channel_field(&mut map, "miso", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "cs", channel_names, channel_count, ctx)?;
         }
-        Some("can") | Some("onewire") | Some("ws2812") | Some("pwm") => {
+        Some("can") | Some("onewire") | Some("ws2812") | Some("pwm") | Some("dcf77") => {
             resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
+        }
+        Some("jtag") => {
+            resolve_channel_field(&mut map, "tck", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "tms", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "tdi", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "tdo", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "trst", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "srst", channel_names, channel_count, ctx)?;
         }
         Some("i2s") => {
             resolve_channel_field(&mut map, "sck", channel_names, channel_count, ctx)?;
@@ -829,6 +846,37 @@ mod tests {
         // Unknown probe name must fail cleanly.
         let err_name = load_decoder_configs(&[r#"{"kind":"i2c","scl":"NOPE","sda":1}"#.into()], &names, 4).unwrap_err();
         assert!(err_name.0.contains("NOPE"), "{err_name}");
+
+        // JTAG and DCF77 probe-name resolution + optional channels.
+        let jtag_names: Vec<String> = vec![
+            "TRST".into(),
+            "TDI".into(),
+            "TMS".into(),
+            "TCK".into(),
+            "TDO".into(),
+            "RST".into(),
+            "DATA".into(),
+        ];
+        let extra = load_decoder_configs(
+            &[
+                r#"{"kind":"jtag","tck":"TCK","tms":"TMS","tdi":"TDI","tdo":"TDO","trst":"TRST","srst":"RST"}"#.into(),
+                r#"{"kind":"dcf77","channel":"DATA"}"#.into(),
+            ],
+            &jtag_names,
+            7,
+        )
+        .unwrap();
+        assert_eq!(extra.len(), 2);
+        match &extra[0] {
+            DecoderConfig::Jtag(c) => {
+                assert_eq!((c.tck, c.tms, c.tdi, c.tdo, c.trst, c.srst), (3, 2, Some(1), Some(4), Some(0), Some(5)));
+            }
+            other => panic!("expected jtag, got {other:?}"),
+        }
+        match &extra[1] {
+            DecoderConfig::Dcf77(c) => assert_eq!(c.channel, 6),
+            other => panic!("expected dcf77, got {other:?}"),
+        }
 
         // Defaulted channel index beyond capture channel count must fail cleanly.
         let err_def = load_decoder_configs(&[r#"{"kind":"i2c"}"#.into()], &["ONLY".into()], 1).unwrap_err();

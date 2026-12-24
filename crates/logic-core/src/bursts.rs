@@ -379,7 +379,11 @@ fn segment_auto(
         DecoderConfig::Can(_) => auto_can(rows),
         DecoderConfig::OneWire(_) => auto_onewire(rows, samplerate, dec_mode),
         DecoderConfig::Ws2812(_) => auto_ws2812(rows, samplerate),
-        DecoderConfig::Parallel(_) | DecoderConfig::I2s(_) | DecoderConfig::Pwm(_) => {
+        DecoderConfig::Parallel(_)
+        | DecoderConfig::I2s(_)
+        | DecoderConfig::Pwm(_)
+        | DecoderConfig::Jtag(_)
+        | DecoderConfig::Dcf77(_) => {
             auto_generic(rows, samplerate, dec_mode)
         }
         #[allow(unreachable_patterns)]

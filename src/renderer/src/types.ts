@@ -253,6 +253,8 @@ export type NativeDecoderKind =
   | 'parallel'
   | 'ws2812'
   | 'pwm'
+  | 'jtag'
+  | 'dcf77'
   | 'i2cfilter'
   | 'jtag_stm32'
   | 'rtc8564'
@@ -525,6 +527,36 @@ export const NATIVE_DECODER_CATALOG: readonly NativeDecoderMeta[] = [
       { key: 'channel', label: 'Channel', type: 'channel' },
       { key: 'activeHigh', label: 'Active high', type: 'bool' }
     ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)}`
+  },
+  {
+    kind: 'jtag',
+    name: 'JTAG',
+    desc: 'IEEE 1149.1 TAP state machine & IR/DR scans',
+    inputs: ['logic'],
+    outputs: ['jtag'],
+    defaults: { kind: 'jtag', tck: 0, tms: 1, tdi: 2, tdo: 3, trst: null, srst: null, format: 'hex' },
+    fields: [
+      { key: 'tck', label: 'TCK', type: 'channel' },
+      { key: 'tms', label: 'TMS', type: 'channel' },
+      { key: 'tdi', label: 'TDI', type: 'channel?' },
+      { key: 'tdo', label: 'TDO', type: 'channel?' },
+      { key: 'trst', label: 'TRST#', type: 'channel?' },
+      { key: 'srst', label: 'SRST#', type: 'channel?' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['tck', 'tms', 'tdi', 'tdo', 'trst', 'srst'],
+    summary: (c, name) => `TCK ${name(c.tck)} · TMS ${name(c.tms)}`
+  },
+  {
+    kind: 'dcf77',
+    name: 'DCF77',
+    desc: 'PTB 77.5 kHz longwave time signal (BCD + parity)',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'dcf77', channel: 0 },
+    fields: [{ key: 'channel', label: 'Data', type: 'channel' }],
     channelKeys: ['channel'],
     summary: (c, name) => `${name(c.channel)}`
   },
