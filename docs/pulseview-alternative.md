@@ -18,7 +18,7 @@ Prebuilt desktop installers and standalone CLI archives are published on [GitHub
 - Edgewise includes an optional, allow-listed WinUSB driver installer helper (`crates/edgewise-winusb`, built on `libwdi`) that binds WinUSB only to known FX2 and Saleae VID:PIDs.
 - You can run it during installation or from the in-app banner when a board needs WinUSB — no manual Zadig download or guessing which USB interface to replace.
 - Edgewise's native FX2 driver enables WinUSB `RAW_IO` on bulk IN endpoints with a dedicated reader thread for drop-free captures.
-- Windows builds are not code-signed yet, so SmartScreen may say the publisher is unknown: choose **More info → Run anyway**. Smart App Control on Windows 11 may still block parts of the app.
+- Windows installers, bundled binaries, and the standalone CLI are Authenticode code-signed (Certum Open Source, published as **Open Source Developer Matthew Thomas Harrison**) with RFC 3161 timestamping. While the newly issued certificate builds SmartScreen reputation, Edge or Windows Defender SmartScreen may still show a "not commonly downloaded" prompt — verify the publisher name and choose **Keep → Keep anyway** (or **More info → Run anyway**).
 
 ### Linux (`AppImage` & `.deb`)
 
