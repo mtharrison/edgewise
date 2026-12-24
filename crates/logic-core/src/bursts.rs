@@ -382,6 +382,7 @@ fn segment_auto(
         DecoderConfig::Parallel(_)
         | DecoderConfig::I2s(_)
         | DecoderConfig::Pwm(_)
+        | DecoderConfig::Timing(_)
         | DecoderConfig::Jtag(_)
         | DecoderConfig::Dcf77(_) => {
             auto_generic(rows, samplerate, dec_mode)

@@ -1273,6 +1273,10 @@ export async function addDecoder(kindOrConfig: NativeDecoderKind | NativeDecoder
   // Clamp default channel references to available channel count.
   const maxCh = Math.max(0, get().channels.length - 1)
   if (config.kind === 'pwm' && typeof config.channel === 'number' && config.channel > maxCh) config.channel = maxCh
+  if (config.kind === 'timing') {
+    if (typeof config.data === 'number' && config.data > maxCh) config.data = maxCh
+    if (typeof config.secondary === 'number' && config.secondary > maxCh) config.secondary = maxCh
+  }
   if (config.kind === 'jtag') {
     for (const k of ['tck', 'tms', 'tdi', 'tdo'] as const) {
       if (typeof config[k] === 'number' && config[k] > maxCh) config[k] = maxCh

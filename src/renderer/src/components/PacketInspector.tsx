@@ -29,6 +29,7 @@ const AUTO_HINT: Record<string, string> = {
   i2s: 'Audio bursts',
   parallel: 'Bus bursts',
   pwm: 'Cycle groups',
+  timing: 'Timing bursts',
   usb_signalling: 'SOP … EOP packets',
   usb_packet: 'USB packets',
   usb_request: 'USB transfers & requests',

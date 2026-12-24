@@ -52,7 +52,9 @@ vi.mock('../api', () => ({
 
 import { bridge, engine } from '../api'
 import {
+  addDecoder,
   addNativeStackedDecoder,
+  decoderChannels,
   descendantDecoderIds,
   removeDecoder,
   runDecoderCascade,
@@ -130,8 +132,8 @@ describe('native-to-native stacked decoder infrastructure', () => {
   })
 
   it('derives logic decoders and compatible native stacked decoders from metadata catalog', () => {
-    expect(NATIVE_LOGIC_DECODERS.length).toBe(12)
-    expect(NATIVE_DECODER_CATALOG.length).toBe(24)
+    expect(NATIVE_LOGIC_DECODERS.length).toBe(13)
+    expect(NATIVE_DECODER_CATALOG.length).toBe(25)
 
     // Built-in 3-level USB stack compatibility: usb_signalling -> usb_packet -> usb_request
     const usbSigParent: DecoderInst = {
@@ -200,6 +202,85 @@ describe('native-to-native stacked decoder infrastructure', () => {
     const uartMatches = compatibleNativeStackedDecoders(uartParent)
     expect(uartMatches.map((m) => m.kind)).toEqual(['pan1321'])
     expect(compatibleNativeStackedDecoders(pwmParent)).toEqual([])
+    const timingParent: DecoderInst = {
+      id: 6,
+      name: 'Timing',
+      color: '#38bdf8',
+      config: { kind: 'timing', data: 0, secondary: 1, edge: 'rising', avgWindow: 16, jitterWarnPct: 5 },
+      rows: ['Delta / Freq', 'Edge Count', 'Jitter'],
+      visible: true
+    }
+    expect(compatibleNativeStackedDecoders(timingParent)).toEqual([])
+    expect(decoderChannels(timingParent.config)).toEqual([0, 1])
+    expect(decoderChannels({ kind: 'timing', data: 3, secondary: null, edge: 'falling', avgWindow: 0, jitterWarnPct: null })).toEqual([3])
+  })
+
+  it('adds timing decoder with channel clamping and formats single/dual-channel summaries', async () => {
+    useStore.setState({ channels: makeChannels(2) })
+    vi.mocked(engine.addDecoder).mockResolvedValueOnce(11)
+    vi.mocked(engine.decoderRows).mockResolvedValueOnce(['Delta / Freq', 'Edge Count', 'Jitter'])
+
+    const id = await addDecoder({ kind: 'timing', data: 5, secondary: 7, edge: 'both', avgWindow: 0, jitterWarnPct: 10 })
+    expect(id).toBe(11)
+    expect(engine.addDecoder).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'timing', data: 1, secondary: 1, edge: 'both', avgWindow: 0, jitterWarnPct: 10 })
+    )
+    const meta = NATIVE_DECODER_CATALOG.find((m) => m.kind === 'timing')!
+    const chName = (idx: unknown) => `CH${idx}`
+    expect(meta.summary!(meta.defaults, chName)).toBe('CH0 · rising')
+    expect(meta.summary!({ ...meta.defaults, data: 0, secondary: 2, edge: 'falling' }, chName)).toBe('CH0→CH2 · falling')
+
+    // Session parser round-trips optional secondary & jitterWarnPct and rejects out-of-range channels.
+    const parsedDual = parseSessionDecoder(
+      {
+        id: 21,
+        name: 'Timing',
+        color: '#38bdf8',
+        visible: true,
+        config: { kind: 'timing', data: 0, secondary: 2, edge: 'both', avgWindow: 0, jitterWarnPct: 12.5 }
+      },
+      4,
+      0
+    )
+    expect(parsedDual?.config).toEqual({
+      kind: 'timing',
+      data: 0,
+      secondary: 2,
+      edge: 'both',
+      avgWindow: 0,
+      jitterWarnPct: 12.5
+    })
+    const parsedSingle = parseSessionDecoder(
+      {
+        id: 22,
+        name: 'Timing',
+        color: '#38bdf8',
+        visible: true,
+        config: { kind: 'timing', data: 1, secondary: null, edge: 'rising', avgWindow: 16, jitterWarnPct: null }
+      },
+      4,
+      1
+    )
+    expect(parsedSingle?.config).toEqual({
+      kind: 'timing',
+      data: 1,
+      secondary: null,
+      edge: 'rising',
+      avgWindow: 16,
+      jitterWarnPct: null
+    })
+    const parsedOob = parseSessionDecoder(
+      {
+        id: 23,
+        name: 'Timing',
+        color: '#38bdf8',
+        visible: true,
+        config: { kind: 'timing', data: 0, secondary: 9, edge: 'rising', avgWindow: 16, jitterWarnPct: null }
+      },
+      4,
+      2
+    )
+    expect(parsedOob).toBeNull()
   })
 
   it('executes 3-level native-to-native and mixed native->sigrok cascades in strict topological order', async () => {

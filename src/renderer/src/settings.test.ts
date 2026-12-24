@@ -102,7 +102,8 @@ describe('parseSaved', () => {
         { id: 3, name: 'I²S', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.i2s, bits: 24 } },
         { id: 4, name: 'Parallel', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.parallel, channels: [0, 1, 2, 3], clk: 4 } },
         { id: 5, name: 'WS2812', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.ws2812, order: 'rgb' } },
-        { id: 6, name: 'PWM', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.pwm, channel: 7 } }
+        { id: 6, name: 'PWM', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.pwm, channel: 7 } },
+        { id: 7, name: 'Timing', color: '#fff', rows: [], visible: true, config: { ...DECODER_DEFAULTS.timing, data: 1, secondary: 2, edge: 'both', avgWindow: 0, jitterWarnPct: 7.5 } }
       ]
     })
     const back = parseSaved(JSON.stringify(saved))!
@@ -110,8 +111,9 @@ describe('parseSaved', () => {
     expect(back.channelOrder).toEqual([2, 0, 1, 3, 4, 5, 6, 7])
     const fitted = fitToDevice(back, [demo])!
     expect(fitted.channels.map((c) => c.index)).toEqual([2, 0, 1, 3, 4, 5, 6, 7])
-    expect(fitted.decoders).toHaveLength(6)
+    expect(fitted.decoders).toHaveLength(7)
     expect(fitted.decoders[3].config).toMatchObject({ kind: 'parallel', channels: [0, 1, 2, 3], clk: 4 })
+    expect(fitted.decoders[6].config).toMatchObject({ kind: 'timing', data: 1, secondary: 2, edge: 'both', avgWindow: 0, jitterWarnPct: 7.5 })
   })
 
   it('round-trips decoderPlacement, reverseChannels and remaps trackOrder when fitting to fewer channels', () => {
