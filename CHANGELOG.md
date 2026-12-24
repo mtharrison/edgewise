@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.0.0-beta.7 — 76/76 Native Rust Auto-Detect & Decode Parity (Zero Python)
+
+Achieves **100% native clean-room MIT Rust parity** across all 76 `.sr` captures / 77 decoder runs in `sigrok-dumps-0.1.0` — no Python or `libsigrokdecode` required — plus native multi-level stacked decoding across the desktop app, CLI, and WASM web viewer.
+
+### Native Stacked Decoder Infrastructure & Sample-Rate Override
+- **Native-to-Native Stacked Decoders (#222)**: Extended `logic-core`, `logic-wasm`, `edgewise-cli`, and the renderer UI to chain native Rust decoders 2 and 3 levels deep (e.g. `i2c -> i2cfilter -> edid`, `usb_signalling -> usb_packet -> usb_request`) with topological scheduling, `ProtocolFrame` cascading, cycle/protocol validation, `.sr` session round-trip, and a centralized `NATIVE_DECODER_CATALOG`.
+- **Sample-Rate Override (#222)**: Added `setCaptureSamplerate` and an inline `SamplerateOverrideChip` for web viewer captures and `.sr` files omitting `samplerate` metadata.
+
+### 15 New Clean-Room MIT Rust Protocol Decoders
+- **10 Small & Medium Stacked Decoders (#223)**: Added `i2cfilter` (7-bit address/direction filter for 3-level chains), `jtag_stm32` (STM32F10x / ARM CoreSight ADIv5 IR, IDCODE & DPACC/APACC/ABORT), `rtc8564` (Epson RTC-8564JE/NB), `mlx90614` (Melexis IR thermometer with °C/K conversion & CRC-8 PEC), `mxc6225xu` (MEMSIC thermal accelerometer), `nunchuk` (Wii Nunchuk stick, accel & buttons), `pan1321` (Panasonic Bluetooth SPP AT commands), `adns5020` (Avago ADNS-5020/2051 optical mouse sensor), `spiflash` (JEDEC SPI NOR Flash incl. MX25L1605D), and `edid` (VESA E-EDID 1.3/1.4 parser with PNP vendor lookup & checksum validation).
+- **USB LS/FS 3-Layer Stack (#224)**: Added `usb_signalling` (differential `J`/`K`/`SE0`/`SE1`, `SOP`/`EOP`/`RESET`/`KEEP-ALIVE`, DPLL clock recovery, NRZI & bit-unstuffing), `usb_packet` (SYNC, PID complement, CRC5/CRC16 & payload grouping), and `usb_request` (control transfer state machine, USB 2.0 Chapter 9 standard requests, HID 1.11 class requests, and descriptor decoding including UTF-16LE strings & HID reports).
+- **JTAG & DCF77 Base Decoders (#225)**: Added IEEE Std 1149.1 `jtag` (16-state TAP FSM, async `TRST#`, optional `SRST#`, arbitrary-width IR/DR shifting, and stacked `jtag_stm32` output) and PTB `dcf77` (summary-tree pulse-width demodulation, BCD calendar decoding & P1/P2/P3 parity verification — decoding 1.8B-sample captures in ~1.2–2.0 s).
+
+### Native Auto-Detection & Verification Parity
+- **76/76 Physical & Named Auto-Detect Parity (#221, #226)**:
+  - Fixed `auto_detect` across all 52 originally-native captures (`i2c`, `i2s`, `spi` with/without CS, `uart` incl. `7E1`/`7O1`/`8E1`/`8O1` and startup-noise recovery, `1-Wire`, and `WS2812` false-positive suppression) (#221).
+  - Added `detect_jtag()` (burst-start `TCK`/`RTCK` causality, TAP FSM scoring, `CAPTURE-IR` `..01` check), `detect_dcf77()` (summary-tree 1 Hz bimodal pulse & 2 s minute-gap detection), and `detect_usb()` (LS/FS CRC-verified alongside concurrent SPI) (#226).
+  - Added backwards-compatible `auto_detect_with_names()` for soft probe-name tie-breaking strictly on electrically symmetric lines (`MOSI`/`MISO`, `RX`/`TX`, `TDI`/`TDO`, `DP`/`DM`, 0-lag `TCK`/`RTCK`) without overriding physical signal verification (e.g. swapped `sda`/`scl` labels) (#226).
+  - Added stacked protocol fingerprinting (`suggestedStacks` / `SuggestedStack`) for `edid`, `nunchuk`, `mlx90614`, `rtc8564`, `mxc6225xu`, `spiflash`, `pan1321`, `jtag_stm32`, `usb_packet`/`usb_request`, and `adns5020` (#226).
+  - Fixed duplicate `JTAG-DP/JTAG-DP` IDCODE string in `jtag_stm32` to `JTAG-DP/Rev 0x{version:X}` (#226).
+  - Added `--native-only` mode to `scripts/verify-sigrok-dumps.mjs` verifying **77/77 native decode targets** and **76/76 physical & named auto-detect captures (0 false positives)** with zero Python (#226).
+
 ## v1.0.0-beta.6 — Web Viewer, Drag-and-Drop, CSV Import & Full Sigrok Parity
 
 ### Protocol Decoders & Sigrok Parity
