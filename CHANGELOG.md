@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.0-beta.8 — Signed Windows Installers & Full Protocol Decoder Table
+
+### Packaging & Release Engineering
+- **Windows Code Signing via Certum SimplySign (#189, closes #169)**: Wired `scripts/sign-windows.cjs` (`Le-Syl21/ssign` v0.1.13, SHA-256 verified) into `.github/workflows/release.yml` to Authenticode-sign and RFC 3161 timestamp `Edgewise.exe`, `Uninstall Edgewise.exe`, `edgewise-winusb.exe`, `logic.node`, the NSIS installer, and the standalone `edgewise.exe` CLI, with automated `Get-AuthenticodeSignature` verification on Windows release builds.
+
+### Documentation & Website
+- **Full Protocol Decoder Table (#228)**: Added a comprehensive 30-row protocol decoder table comparing built-in Rust (MIT), external Sigrok Python, and custom JS decoders to `README.md`, `docs/pulseview-alternative.md`, and the website (`site/`, `site/zh-hans/`, `site/zh-hant/`) with interactive filter pills, and updated all decoder counts to 24 built-in Rust decoders (12 base + 12 stacked).
+
 ## v1.0.0-beta.7 — 76/76 Native Rust Auto-Detect & Decode Parity (Zero Python)
 
 Achieves **100% native clean-room MIT Rust parity** across all 76 `.sr` captures / 77 decoder runs in `sigrok-dumps-0.1.0` — no Python or `libsigrokdecode` required — plus native multi-level stacked decoding across the desktop app, CLI, and WASM web viewer.
