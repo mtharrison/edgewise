@@ -209,12 +209,12 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
         <h2 id="sigrok-decoders">沿用 sigrok 的 130+ 款 Python 解碼器（無 GPL 授權感染風險）</h2>
         <p>Edgewise 提供三個層級的協定解碼器：</p>
         <ol>
-          <li><strong>24 款原生淨室 Rust 解碼器（12 款基礎 + 12 款堆疊）</strong>— 採 MIT 授權、無須 Python，於桌面端、獨立 <code>edgewise</code> CLI 與瀏覽器 WASM <a href="../viewer/">線上檢視器</a> 中原生執行：
-            <strong>基礎（12）：</strong>UART、I²C、SPI、CAN&nbsp;2.0A/B、1-Wire、I²S、Parallel、WS2812、PWM、JTAG、DCF77 與 USB Signalling（LS/FS）。
-            <strong>堆疊（12）：</strong>USB Packet、USB Request、SPI Flash（<code>spiflash</code>）、EDID（<code>edid</code>）、I²C Filter（<code>i2cfilter</code>）、JTAG STM32（<code>jtag_stm32</code>）、RTC-8564、MLX90614、MXC6225XU、Wii Nunchuk、PAN1321 與 ADNS-5020/2051。
+          <li><strong>38 款原生淨室 Rust 解碼器（25 款基礎 + 13 款堆疊）</strong>— 100% MIT 授權、無須 Python，於桌面端、獨立 <code>edgewise</code> CLI 與瀏覽器 WASM <a href="../viewer/">線上檢視器</a> 中原生執行：
+            <strong>基礎（25）：</strong>UART、I²C、SPI、CAN&nbsp;2.0A/B、1-Wire、I²S、Parallel、WS2812、PWM、JTAG、DCF77、USB Signalling（LS/FS）、SWD（ARM ADIv5）、LIN（1.x/2.x）、MDIO（IEEE&nbsp;802.3 Clause 22/45）、Modbus RTU、SD Card（SD 匯流排）、DMX512、IR NEC、IR RC-5/RC-5X、IR RC-6、PS/2、Wiegand、七段顯示器（7-Segment）與時序/邊緣計數/抖動分析（Timing）。
+            <strong>堆疊（13）：</strong>USB Packet、USB Request、SPI Flash（<code>spiflash</code>）、SD Card SPI（<code>sdcard_spi</code>）、EDID（<code>edid</code>）、I²C Filter（<code>i2cfilter</code>）、JTAG STM32（<code>jtag_stm32</code>）、RTC-8564、MLX90614、MXC6225XU、Wii Nunchuk、PAN1321 與 ADNS-5020/2051。
             詳見完整的<a href="./#protocols">協定解碼器支援清單</a>。</li>
-          <li><strong>130+ 款 sigrok Python 解碼器（含堆疊式解碼器）</strong>— 透過獨立行程的 Python <code>sigrokdecode</code> API&nbsp;v3 宿主程序（<code>resources/sigrok-host</code>）經由 NDJSON IPC 執行，支援 64 通道轉換事件與可搶佔式取消。原生 Rust 解碼器與 Python 解碼器皆支援 <code>OUTPUT_PYTHON</code> 堆疊訊框串接。解碼器未隨安裝檔附帶：您需要 Python 3 與 sigrok 解碼器資料夾。Edgewise 會自動偵測標準 PulseView 與 sigrok 安裝路徑，亦可於 <strong>Analyzers → More → Folder…</strong> 手動指定。</li>
-          <li><strong>自訂 JavaScript 解碼器與腳本</strong> — 在隔離的 <code>node:vm</code> 執行環境中支援原始或堆疊式解碼器熱重載（詳見 <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md"><code>examples/scripts/README.md</code></a>）。</li>
+          <li><strong>100% MIT 自訂 JavaScript 解碼器與腳本（桌面端 &amp; 線上檢視器）</strong>— 同一套 MIT API&nbsp;v1 原始或堆疊式解碼器，於桌面端透過隔離的 <code>node:vm</code> 熱重載執行，於瀏覽器 <a href="../viewer/"><code>/viewer/</code></a> 中透過按需延遲載入、隔離鎖定的 Web Worker 執行（初始 0&nbsp;KB 負載，內建 4 款 MIT 入門範本，零 GPL 程式碼；詳見 <a href="https://github.com/mtharrison/edgewise/blob/main/examples/scripts/README.md"><code>examples/scripts/README.md</code></a> 與 <a href="https://github.com/mtharrison/edgewise/blob/main/docs/browser-niche-decoders.md"><code>docs/browser-niche-decoders.md</code></a>）。</li>
+          <li><strong>130+ 款 sigrok Python 解碼器（桌面端選填外部擴充）</strong>— 透過獨立行程的 Python <code>sigrokdecode</code> API&nbsp;v3 宿主程序（<code>resources/sigrok-host</code>）經由 NDJSON IPC 執行，支援 64 通道轉換事件與可搶佔式取消。原生 Rust 解碼器與 Python 解碼器皆支援 <code>OUTPUT_PYTHON</code> 堆疊訊框串接。解碼器未隨安裝檔附帶：您需要 Python 3 與 sigrok 解碼器資料夾。Edgewise 會自動偵測標準 PulseView 與 sigrok 安裝路徑，亦可於 <strong>Analyzers → More → Folder…</strong> 手動指定。</li>
         </ol>
         <div class="callout">
           <p><strong>MIT 授權安全邊界：</strong>由於 Python <code>sigrokdecode</code> 工作程序以獨立行程透過 NDJSON IPC 運作，沒有任何 GPL 程式碼會被連結進 Edgewise 採 MIT 授權的 <code>crates/logic-core</code>。</p>
