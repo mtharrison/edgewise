@@ -177,6 +177,8 @@ export interface State {
   /** Manual udev command shown only if pkexec is unavailable. */
   linuxUdevFallbackCmd: string | null
   samplerate: number
+  /** True when the last loaded `.sr` capture omitted `samplerate` metadata (defaulted to 1 MHz). */
+  missingSamplerate: boolean
   duration: number
   /** Fraction of a timed capture kept before the trigger. */
   pretrigger: number
@@ -236,6 +238,7 @@ export const useStore = create<State>(() => ({
   linuxUdevPromptDeviceId: null,
   linuxUdevFallbackCmd: null,
   samplerate: 20_000_000,
+  missingSamplerate: false,
   duration: 0.1,
   pretrigger: 0.1,
   pretriggerTime: 0.1,

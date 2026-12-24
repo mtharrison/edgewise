@@ -152,7 +152,7 @@ function parseDecoder(v: unknown): SavedDecoder | null {
   }
   if (typeof kind !== 'string' || !(kind in DECODER_DEFAULTS)) return null
   const defaults = DECODER_DEFAULTS[kind as keyof typeof DECODER_DEFAULTS]
-  const config: Record<string, string | number | boolean | number[] | null> = { ...defaults }
+  const config: Record<string, string | number | boolean | number[] | null | undefined> = { ...defaults }
   for (const [k, val] of Object.entries(v.config)) {
     if (!(k in defaults)) continue
     const def = defaults[k]
@@ -164,7 +164,15 @@ function parseDecoder(v: unknown): SavedDecoder | null {
     const ok = typeof val === typeof def || (val === null && typeof def === 'number') || (def === null && typeof val === 'number')
     if (ok) config[k] = val as string | number | boolean | null
   }
-  return { config: config as DecoderConfig, visible: typeof v.visible === 'boolean' ? v.visible : true }
+  const parentIndex =
+    typeof v.parentIndex === 'number' && Number.isInteger(v.parentIndex) && v.parentIndex >= 0
+      ? v.parentIndex
+      : undefined
+  return {
+    config: config as DecoderConfig,
+    visible: typeof v.visible === 'boolean' ? v.visible : true,
+    ...(parentIndex !== undefined ? { parentIndex } : {})
+  }
 }
 
 /** Reads saved settings; `null` if missing, unreadable or from an unknown version. */

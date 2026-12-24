@@ -552,6 +552,12 @@ impl Capture {
         self.state.lock().meta.trigger = at;
     }
 
+    pub fn set_samplerate(&self, rate: u64) {
+        if rate > 0 {
+            self.state.lock().meta.samplerate = rate;
+        }
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let st = self.state.lock();
         Snapshot {

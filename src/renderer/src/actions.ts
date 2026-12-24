@@ -1,5 +1,5 @@
 import { bridge, engine } from './api'
-import { fmtTime } from './format'
+import { fmtRate, fmtTime } from './format'
 import { layoutRows, rowTrackKey } from './layout'
 import { colorForBadge, getPrimaryMarkerSample, nextMarkerBadge, resolveMarkerRange } from './markers'
 import { getDecoderSegmentRule } from './packets'
@@ -27,9 +27,12 @@ import {
   type PipelineStatusFilter
 } from './store'
 import {
+  compatibleNativeStackedDecoders,
   compatibleStackedDecoders,
   isSigrokConfig,
   isStackedConfig,
+  NATIVE_DECODER_CATALOG,
+  NATIVE_DECODERS_BY_KIND,
   type AnalogChannel,
   type AnalogChannelMeta,
   type BusTrack,
@@ -43,6 +46,7 @@ import {
   type Marker,
   type NativeDecoderConfig,
   type NativeDecoderKind,
+  type NativeDecoderMeta,
   type PipelineSpec,
   type PipelineStage,
   type PipelineTraceReport,
@@ -417,6 +421,7 @@ export async function startCapture() {
     set({
       follow: true,
       overrunRetry: null,
+      missingSamplerate: false,
       simMeta: null,
       buses: [],
       simPicker: null,
@@ -465,6 +470,7 @@ export async function clearCapture() {
   await engine.clear()
   set({
     overrunRetry: null,
+    missingSamplerate: false,
     simMeta: null,
     buses: [],
     simPicker: null,
@@ -485,6 +491,18 @@ export async function setGlitchFilter(minSamples: number) {
   await engine.setGlitchFilter(minSamples)
   await pollStatus()
   toast(minSamples > 1 ? `Glitch filter: suppressing pulses < ${minSamples} samples` : 'Glitch filter off (raw capture)')
+}
+
+/** Override the active capture's sample rate in Hz (e.g. for `.sr` files omitting `samplerate`). */
+export async function setCaptureSamplerate(rate: number) {
+  const { status } = get()
+  if (isBusy(status) || status.samples === 0) return
+  if (!Number.isFinite(rate) || rate <= 0) return
+  const hz = Math.round(rate)
+  await engine.setSamplerate(hz)
+  set({ samplerate: hz, missingSamplerate: false })
+  await pollStatus()
+  toast(`Sample rate set to ${fmtRate(hz)}`)
 }
 
 let lastDecodeAt = 0
@@ -872,41 +890,17 @@ export function renameBookmark(id: string, label: string) {
 
 // ---- decoders ----
 
-export const DECODER_DEFAULTS: Record<NativeDecoderKind, NativeDecoderConfig> = {
-  uart: { kind: 'uart', channel: 0, baud: 115200, dataBits: 8, parity: 'none', stopBits: 1, invert: false, msbFirst: false, format: 'ascii' },
-  i2c: { kind: 'i2c', scl: 1, sda: 2, format: 'hex' },
-  spi: { kind: 'spi', clk: 3, mosi: 4, miso: 5, cs: 6, csActiveLow: true, cpol: 0, cpha: 0, wordBits: 8, msbFirst: true, format: 'hex' },
-  can: { kind: 'can', channel: 0, bitrate: 500000, samplePoint: 0.75, invert: false, format: 'hex' },
-  onewire: { kind: 'onewire', channel: 0, overdrive: false, format: 'hex' },
-  i2s: { kind: 'i2s', sck: 0, ws: 1, sd: 2, bits: 16, variant: 'philips', signed: true, wsHighRight: true, format: 'dec' },
-  parallel: { kind: 'parallel', channels: [0, 1, 2, 3, 4, 5, 6, 7], clk: null, clkEdge: 'rising', enable: null, enableActiveLow: true, format: 'hex' },
-  ws2812: { kind: 'ws2812', channel: 0, order: 'grb', thresholdNs: 550 },
-  pwm: { kind: 'pwm', channel: 7, activeHigh: true }
-}
+export const DECODER_DEFAULTS = Object.fromEntries(
+  NATIVE_DECODER_CATALOG.map((m) => [m.kind, m.defaults])
+) as Record<NativeDecoderKind, NativeDecoderConfig>
 
-export const DECODER_NAMES: Record<NativeDecoderKind, string> = {
-  uart: 'UART',
-  i2c: 'I²C',
-  spi: 'SPI',
-  can: 'CAN',
-  onewire: '1-Wire',
-  i2s: 'I²S',
-  parallel: 'Parallel',
-  ws2812: 'WS2812',
-  pwm: 'PWM'
-}
+export const DECODER_NAMES = Object.fromEntries(
+  NATIVE_DECODER_CATALOG.map((m) => [m.kind, m.name])
+) as Record<NativeDecoderKind, string>
 
-export const DECODER_DESC: Record<NativeDecoderKind, string> = {
-  uart: 'Async serial (RS-232 / TTL) with auto-baud',
-  i2c: 'Two-wire SCL / SDA bus with ACK/NACK',
-  spi: 'Synchronous 3/4-wire serial (Modes 0–3)',
-  can: 'CAN 2.0A / 2.0B with CRC-15 & stuff errors',
-  onewire: 'Dallas / Maxim 1-Wire (DS18B20, EEPROM)',
-  i2s: 'Stereo digital audio (Philips / LJ / RJ)',
-  parallel: '2–32 bit clocked or async parallel bus',
-  ws2812: 'NeoPixel RGB/RGBW LEDs with color swatches',
-  pwm: 'Per-cycle duty cycle % and frequency'
-}
+export const DECODER_DESC = Object.fromEntries(
+  NATIVE_DECODER_CATALOG.map((m) => [m.kind, m.desc])
+) as Record<NativeDecoderKind, string>
 
 const SIGROK_DIR_KEY = 'edgewise.sigrokDecodersDir'
 
@@ -1227,6 +1221,52 @@ export async function addStackedDecoder(
   }
 }
 
+export async function addNativeStackedDecoder(
+  parentId: number,
+  kindOrMeta: NativeDecoderKind | NativeDecoderMeta,
+  overrides?: Partial<NativeDecoderConfig>
+) {
+  const meta = typeof kindOrMeta === 'string' ? NATIVE_DECODERS_BY_KIND[kindOrMeta] : kindOrMeta
+  if (!meta) {
+    toast(`Unknown native stacked decoder "${String(kindOrMeta)}"`)
+    return null
+  }
+  const parent = get().decoders.find((d) => d.id === parentId)
+  if (!parent) {
+    toast('Parent decoder not found')
+    return null
+  }
+  const compatible = compatibleNativeStackedDecoders(parent, [meta])
+  if (compatible.length === 0) {
+    toast(`${meta.name} cannot stack onto ${parent.name}`)
+    return null
+  }
+  const config: NativeDecoderConfig = {
+    ...meta.defaults,
+    ...(overrides ?? {}),
+    parentId
+  }
+  try {
+    const id = await engine.addDecoder(config)
+    const rows = await engine.decoderRows(config)
+    const n = get().decoders.length
+    const d: DecoderInst = {
+      id,
+      name: meta.name,
+      color: DECODER_COLORS[n % DECODER_COLORS.length],
+      config,
+      rows,
+      visible: true
+    }
+    set({ decoders: [...get().decoders, d], table: { ...get().table, decoder: id, row: 0, focus: null } })
+    void runDecoderCascade([id])
+    return id
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return null
+  }
+}
+
 export async function addDecoder(kindOrConfig: NativeDecoderKind | NativeDecoderConfig) {
   const config: NativeDecoderConfig =
     typeof kindOrConfig === 'string' ? { ...DECODER_DEFAULTS[kindOrConfig] } : { ...kindOrConfig }
@@ -1242,14 +1282,14 @@ export async function addDecoder(kindOrConfig: NativeDecoderKind | NativeDecoder
     const n = get().decoders.length
     const d: DecoderInst = {
       id,
-      name: DECODER_NAMES[config.kind],
+      name: DECODER_NAMES[config.kind] ?? config.kind,
       color: DECODER_COLORS[n % DECODER_COLORS.length],
       config,
       rows,
       visible: true
     }
     set({ decoders: [...get().decoders, d], table: { ...get().table, decoder: id, row: 0, focus: null } })
-    engine.decode(id)
+    void runDecoderCascade([id])
     return id
   } catch (e) {
     toast(String((e as Error).message ?? e))
@@ -1315,18 +1355,20 @@ async function restoreDecoders(saved: SavedDecoder[], savedTrackOrder: string[] 
         }
         continue
       }
+      const nativeCfg: NativeDecoderConfig =
+        mappedParentId !== undefined ? { ...entry.config, parentId: mappedParentId } : entry.config
       let id: number | undefined
       try {
-        id = await engine.addDecoder(entry.config)
-        const rows = await engine.decoderRows(entry.config)
+        id = await engine.addDecoder(nativeCfg)
+        const rows = await engine.decoderRows(nativeCfg)
         origIdxToId.set(origIdx, id)
         kept.push({
           origIdx,
           id,
-          config: entry.config,
+          config: nativeCfg,
           rows,
           visible,
-          name: DECODER_NAMES[entry.config.kind],
+          name: DECODER_NAMES[nativeCfg.kind] ?? nativeCfg.kind,
           sigrokMeta: undefined
         })
       } catch {
@@ -1512,24 +1554,23 @@ export function decoderChannels(cfg: DecoderConfig): number[] {
   if (isSigrokConfig(cfg)) {
     return Object.values(cfg.channels).filter((v): v is number => typeof v === 'number')
   }
-  if (cfg.kind === 'parallel') {
-    const list: number[] = Array.isArray(cfg.channels) ? [...cfg.channels] : []
-    if (typeof cfg.clk === 'number') list.push(cfg.clk)
-    if (typeof cfg.enable === 'number') list.push(cfg.enable)
-    return list
+  if (isStackedConfig(cfg)) {
+    return []
   }
-  const keysByKind: Record<Exclude<NativeDecoderKind, 'parallel'>, string[]> = {
-    uart: ['channel'],
-    i2c: ['scl', 'sda'],
-    spi: ['clk', 'mosi', 'miso', 'cs'],
-    can: ['channel'],
-    onewire: ['channel'],
-    i2s: ['sck', 'ws', 'sd'],
-    ws2812: ['channel'],
-    pwm: ['channel']
+  const meta = NATIVE_DECODERS_BY_KIND[cfg.kind]
+  const keys = meta?.channelKeys ?? []
+  const list: number[] = []
+  for (const k of keys) {
+    const val = cfg[k]
+    if (typeof val === 'number') {
+      list.push(val)
+    } else if (Array.isArray(val)) {
+      for (const n of val) {
+        if (typeof n === 'number') list.push(n)
+      }
+    }
   }
-  const keys = keysByKind[cfg.kind] ?? []
-  return keys.map((k) => cfg[k]).filter((v): v is number => typeof v === 'number')
+  return list
 }
 
 // ---- signal intelligence ----
@@ -1628,6 +1669,7 @@ export async function reopenSimPicker() {
 
 async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
   const { names, session, sim } = loaded
+  const missingSamplerate = loaded.hasSamplerate === false
   if (session) {
     pendingRestore = null
     inFlightDiffKey = null
@@ -1676,27 +1718,47 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
           if (mappedParent === undefined) continue
           processedSessionIdx.add(i)
           sessionProgress = true
-          if (!bridge.sigrokAddDecoder) continue
-          const meta = sigrokCatalog.find((m) => m.id === parsed.config.decoderId)
-          if (!meta) continue
-          const remappedCfg: SigrokDecoderConfig = { ...parsed.config, parentId: mappedParent }
-          let id: number | undefined
-          try {
-            id = await bridge.sigrokAddDecoder(remappedCfg, meta)
-            const rows = meta.rows.length > 0 ? [...meta.rows] : ['Annotations']
-            decoderIdMap.set(parsed.id, id)
-            restoredDecoders.push({
-              id,
-              name: parsed.name || meta.name || meta.id,
-              color: parsed.color,
-              config: remappedCfg,
-              rows,
-              visible: parsed.visible,
-              error: null,
-              sigrokMeta: meta
-            })
-          } catch {
-            if (id !== undefined) await bridge.sigrokRemoveDecoder?.(id)
+          if (isSigrokConfig(parsed.config)) {
+            if (!bridge.sigrokAddDecoder) continue
+            const meta = sigrokCatalog.find((m) => m.id === parsed.config.decoderId)
+            if (!meta) continue
+            const remappedCfg: SigrokDecoderConfig = { ...parsed.config, parentId: mappedParent }
+            let id: number | undefined
+            try {
+              id = await bridge.sigrokAddDecoder(remappedCfg, meta)
+              const rows = meta.rows.length > 0 ? [...meta.rows] : ['Annotations']
+              decoderIdMap.set(parsed.id, id)
+              restoredDecoders.push({
+                id,
+                name: parsed.name || meta.name || meta.id,
+                color: parsed.color,
+                config: remappedCfg,
+                rows,
+                visible: parsed.visible,
+                error: null,
+                sigrokMeta: meta
+              })
+            } catch {
+              if (id !== undefined) await bridge.sigrokRemoveDecoder?.(id)
+            }
+          } else {
+            const remappedCfg: NativeDecoderConfig = { ...parsed.config, parentId: mappedParent }
+            let id: number | undefined
+            try {
+              id = await engine.addDecoder(remappedCfg)
+              const rows = await engine.decoderRows(remappedCfg)
+              decoderIdMap.set(parsed.id, id)
+              restoredDecoders.push({
+                id,
+                name: parsed.name || DECODER_NAMES[remappedCfg.kind] || remappedCfg.kind,
+                color: parsed.color,
+                config: remappedCfg,
+                rows,
+                visible: parsed.visible
+              })
+            } catch {
+              if (id !== undefined) await engine.removeDecoder(id)
+            }
           }
           continue
         }
@@ -1760,6 +1822,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
     set({
       channels,
       decoders: restoredDecoders,
+      missingSamplerate,
       simMeta: null,
       buses: [],
       simPicker: null,
@@ -1789,6 +1852,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
     const buses = makeBusTracks(sim)
     set({
       channels: makeChannels(names.length, names),
+      missingSamplerate,
       simMeta: sim ?? null,
       buses,
       simPicker: null,
@@ -1808,6 +1872,8 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
   const base = path.split(/[\\/]/).pop() ?? path
   if (sim && sim.buses.length > 0) {
     toast(`Opened ${base} (${names.length} pins, ${sim.buses.length} ${sim.buses.length === 1 ? 'bus' : 'buses'})`)
+  } else if (missingSamplerate) {
+    toast(`Opened ${base} — missing sample rate metadata (defaulted to 1 MHz; override in top bar)`)
   } else {
     toast(`Opened ${base}`)
   }
@@ -1939,6 +2005,7 @@ export async function loadWebDemo() {
   const sampleLimit = 400_000 // 20 ms — one complete UART, I²C, SPI, PWM + analog loop
   set({
     overrunRetry: null,
+    missingSamplerate: false,
     simMeta: null,
     buses: [],
     simPicker: null,

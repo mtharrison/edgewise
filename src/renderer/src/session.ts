@@ -202,8 +202,14 @@ export function parseSessionDecoder(raw: SessionDecoder, channelCount: number, i
   }
   if (typeof kind !== 'string' || !(kind in DECODER_DEFAULTS)) return null
   const defaults = DECODER_DEFAULTS[kind as keyof typeof DECODER_DEFAULTS]
-  const config: Record<string, string | number | boolean | number[] | null> = { ...defaults }
+  const config: Record<string, string | number | boolean | number[] | null | undefined> = { ...defaults }
   for (const [k, val] of Object.entries(raw.config)) {
+    if (k === 'parentId') {
+      if (typeof val === 'number' && Number.isInteger(val) && val >= 0) {
+        config.parentId = val
+      }
+      continue
+    }
     if (!(k in defaults)) continue
     const def = defaults[k]
     if (Array.isArray(def)) {

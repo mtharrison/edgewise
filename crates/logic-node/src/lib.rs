@@ -292,6 +292,13 @@ impl Engine {
     }
 
     #[napi]
+    pub fn set_samplerate(&self, rate: f64) {
+        if rate.is_finite() && rate >= 1.0 {
+            self.inner.set_samplerate(rate.round() as u64);
+        }
+    }
+
+    #[napi]
     pub fn status(&self) -> Result<Value> {
         to_json(self.inner.status())
     }
@@ -617,6 +624,20 @@ impl Engine {
     #[napi]
     pub fn load_session(&self, path: String) -> Result<Value> {
         to_json(self.inner.load_with_session(Path::new(&path)).map_err(err)?)
+    }
+
+    #[napi]
+    pub fn load_sr_with_rate(&self, path: String, rate: Option<f64>) -> Result<Value> {
+        let rate_override = match rate {
+            Some(r) if r.is_finite() && r >= 1.0 => Some(r.round() as u64),
+            Some(_) => return Err(err("Sample rate override must be > 0")),
+            None => None,
+        };
+        to_json(
+            self.inner
+                .load_with_session_and_rate(Path::new(&path), rate_override)
+                .map_err(err)?,
+        )
     }
 
     // ---- simulation waveforms (wellen: FST, VCD, GHW) ----

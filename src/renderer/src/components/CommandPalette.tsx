@@ -7,8 +7,6 @@ import {
   clearMarkers,
   clearReference,
   copyDiagnosticReport,
-  DECODER_DESC,
-  DECODER_NAMES,
   exportDecoded,
   fit,
   jumpToTrigger,
@@ -35,7 +33,7 @@ import {
   toggleReverseChannels
 } from '../actions'
 import { get, set, setTheme, useStore } from '../store'
-import type { NativeDecoderKind } from '../types'
+import { NATIVE_LOGIC_DECODERS } from '../types'
 
 interface PaletteItem {
   id: string
@@ -44,8 +42,6 @@ interface PaletteItem {
   hint?: string
   run: () => void
 }
-
-const DECODERS: NativeDecoderKind[] = ['uart', 'i2c', 'spi', 'can', 'onewire', 'i2s', 'parallel', 'ws2812', 'pwm']
 
 export function CommandPalette() {
   const open = useStore((s) => s.paletteOpen)
@@ -158,12 +154,12 @@ export function CommandPalette() {
       { id: 'packet-next', category: 'Decoded Data', title: 'Next Packet / Segment', hint: '}', run: () => void stepSegment(1) },
       { id: 'term-view', category: 'Decoded Data', title: 'Switch to Live Serial Terminal View', run: () => set({ table: { ...get().table, mode: 'terminal' } }) },
       { id: 'table-view', category: 'Decoded Data', title: 'Switch to Decoded Data Table View', run: () => set({ table: { ...get().table, mode: 'table' } }) },
-      ...DECODERS.map((k) => ({
-        id: `add-${k}`,
+      ...NATIVE_LOGIC_DECODERS.map((m) => ({
+        id: `add-${m.kind}`,
         category: 'Analyzers',
-        title: `Add ${DECODER_NAMES[k]} Analyzer`,
-        hint: DECODER_DESC[k],
-        run: () => addDecoder(k)
+        title: `Add ${m.name} Analyzer`,
+        hint: m.desc,
+        run: () => addDecoder(m.kind)
       })),
       { id: 'gf-off', category: 'Glitch Filter', title: 'Glitch Filter: Off (Raw Signal)', run: () => setGlitchFilter(0) },
       { id: 'gf-2', category: 'Glitch Filter', title: 'Glitch Filter: Suppress < 2 samples', run: () => setGlitchFilter(2) },

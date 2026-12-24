@@ -95,6 +95,9 @@ export async function installWebBridge(): Promise<void> {
       case 'setGlitchFilter':
         wasm.setGlitchFilter(Number(args[0] ?? 0))
         return
+      case 'setSamplerate':
+        wasm.setSamplerate(Number(args[0] ?? 0))
+        return
       case 'status':
         return parseJson(wasm.status())
       case 'render':
@@ -187,6 +190,11 @@ export async function installWebBridge(): Promise<void> {
       case 'loadSession': {
         const entry = getFile(String(args[0]))
         return parseJson(wasm.loadSessionBytes(entry.bytes, entry.label))
+      }
+      case 'loadSrWithRate': {
+        const entry = getFile(String(args[0]))
+        const rate = args[1] != null ? Number(args[1]) : undefined
+        return parseJson(wasm.loadSrWithRate(entry.bytes, entry.label, rate))
       }
       case 'load': {
         const entry = getFile(String(args[0]))

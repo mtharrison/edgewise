@@ -219,6 +219,8 @@ pub(crate) fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::Parallel(c) => c.channels.first().copied(),
         DecoderConfig::Ws2812(c) => Some(c.channel),
         DecoderConfig::Pwm(c) => Some(c.channel),
+        #[allow(unreachable_patterns)]
+        _ => None,
     }
 }
 
@@ -286,6 +288,8 @@ pub(crate) fn remap_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNEL
             n.channel = r(c.channel)?;
             DecoderConfig::Pwm(n)
         }
+        #[allow(unreachable_patterns)]
+        other => other.clone(),
     })
 }
 
@@ -308,6 +312,8 @@ pub(crate) fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String 
         DecoderConfig::Parallel(c) => format!("{kind} · {}-bit", c.channels.len()),
         DecoderConfig::Ws2812(c) => format!("{kind} · {}", ch(c.channel)),
         DecoderConfig::Pwm(c) => format!("{kind} · {}", ch(c.channel)),
+        #[allow(unreachable_patterns)]
+        _ => kind.to_string(),
     }
 }
 

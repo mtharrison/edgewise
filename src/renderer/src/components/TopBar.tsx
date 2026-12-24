@@ -35,6 +35,7 @@ import {
   refreshDevices,
   retryAtLowerRate,
   selectDevice,
+  setCaptureSamplerate,
   setGlitchFilter,
   setPulseTrigger,
   setTrigger,
@@ -75,6 +76,7 @@ export function TopBar() {
   const samplerate = useStore((s) => s.samplerate)
   const duration = useStore((s) => s.duration)
   const voltageThreshold = useStore((s) => s.voltageThreshold)
+  const missingSamplerate = useStore((s) => s.missingSamplerate)
   const status = useStore((s) => s.status)
   const dev = devices.find((d) => d.id === deviceId)
   const busy = isBusy(status)
@@ -90,6 +92,7 @@ export function TopBar() {
         </div>
 
         <div className="controls">
+          <SamplerateOverrideChip busy={busy} />
           <GlitchFilterChip busy={busy} />
           <button
             className="web-cta-btn"
@@ -223,6 +226,7 @@ export function TopBar() {
 
         <TriggerChip />
         <GlitchFilterChip busy={busy} />
+        {missingSamplerate && status.samples > 0 && <SamplerateOverrideChip busy={busy} />}
       </div>
 
       <div className="spacer" />
@@ -432,6 +436,94 @@ function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnect
         {label}
       </span>
     </button>
+  )
+}
+
+function SamplerateOverrideChip({ busy }: { busy: boolean }) {
+  const rate = useStore((s) => s.status.samplerate)
+  const samples = useStore((s) => s.status.samples)
+  const missing = useStore((s) => s.missingSamplerate)
+  const [open, setOpen] = useState(false)
+  const [customText, setCustomText] = useState('')
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    setCustomText(String(rate || 1_000_000))
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+  }, [open, rate])
+
+  const presets = [100_000, 1_000_000, 4_000_000, 8_000_000, 12_000_000, 16_000_000, 20_000_000, 24_000_000, 48_000_000, 100_000_000]
+  const applyCustom = () => {
+    const cleaned = customText.trim().toLowerCase().replace(/_/g, '')
+    const m = cleaned.match(/^([0-9]+(?:\.[0-9]+)?)\s*(ghz|g|mhz|m|khz|k|hz)?$/)
+    if (!m) return
+    const num = Number(m[1])
+    if (!Number.isFinite(num) || num <= 0) return
+    const unit = m[2] ?? ''
+    const mult = unit.startsWith('g') ? 1e9 : unit.startsWith('m') ? 1e6 : unit.startsWith('k') ? 1e3 : 1
+    void setCaptureSamplerate(num * mult)
+    setOpen(false)
+  }
+
+  return (
+    <div className="field" ref={ref}>
+      <span className="field-label">Rate</span>
+      <button
+        className={`chip ${missing ? 'on-accent' : ''}`}
+        data-testid="samplerate-override-btn"
+        onClick={() => setOpen(!open)}
+        disabled={busy || samples === 0}
+        title={
+          missing
+            ? 'Capture omitted sample rate metadata (defaulted to 1 MHz) — click to override'
+            : 'Override capture sample rate (re-runs protocol decoders)'
+        }
+      >
+        {fmtRate(rate || 1_000_000)}
+      </button>
+      {open && (
+        <div className="popover sm" data-testid="samplerate-override-popover">
+          <div className="popover-title">Override sample rate</div>
+          <div className="hint" style={{ marginBottom: 8 }}>
+            {missing
+              ? 'This .sr file omitted samplerate metadata. Pick the capture rate to decode timing accurately.'
+              : 'Overrides capture timing and re-runs active decoders without modifying the file.'}
+          </div>
+          <div className="gf-list">
+            {presets.map((r) => (
+              <button
+                key={r}
+                className={`gf-opt ${rate === r ? 'on' : ''}`}
+                data-testid={`rate-opt-${r}`}
+                onClick={() => {
+                  void setCaptureSamplerate(r)
+                  setOpen(false)
+                }}
+              >
+                <span>{fmtRate(r)}</span>
+                <span className="mono muted">{fmtTime(1 / r)}/sample</span>
+              </button>
+            ))}
+          </div>
+          <div className="form-row" style={{ marginTop: 8 }}>
+            <input
+              type="text"
+              data-testid="rate-custom-input"
+              placeholder="e.g. 16MHz or 4000000"
+              value={customText}
+              onChange={(e) => setCustomText(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && applyCustom()}
+            />
+            <button type="button" className="pill accent" onClick={applyCustom}>
+              Apply
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
