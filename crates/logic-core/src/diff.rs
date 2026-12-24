@@ -225,6 +225,12 @@ pub(crate) fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::ModbusRtu(c) => Some(c.channel),
         DecoderConfig::SdCardSd(c) => Some(c.clk),
         DecoderConfig::Dmx512(c) => Some(c.channel),
+        DecoderConfig::IrNec(c) => Some(c.channel),
+        DecoderConfig::IrRc5(c) => Some(c.channel),
+        DecoderConfig::IrRc6(c) => Some(c.channel),
+        DecoderConfig::Ps2(c) => Some(c.clk),
+        DecoderConfig::Wiegand(c) => Some(c.d0),
+        DecoderConfig::SevenSegment(c) => Some(c.a),
         #[allow(unreachable_patterns)]
         _ => None,
     }
@@ -336,6 +342,45 @@ pub(crate) fn remap_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNEL
             n.channel = r(c.channel)?;
             DecoderConfig::Dmx512(n)
         }
+        DecoderConfig::IrNec(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            DecoderConfig::IrNec(n)
+        }
+        DecoderConfig::IrRc5(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            DecoderConfig::IrRc5(n)
+        }
+        DecoderConfig::IrRc6(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            DecoderConfig::IrRc6(n)
+        }
+        DecoderConfig::Ps2(c) => {
+            let mut n = c.clone();
+            n.clk = r(c.clk)?;
+            n.data = r(c.data)?;
+            DecoderConfig::Ps2(n)
+        }
+        DecoderConfig::Wiegand(c) => {
+            let mut n = c.clone();
+            n.d0 = r(c.d0)?;
+            n.d1 = r(c.d1)?;
+            DecoderConfig::Wiegand(n)
+        }
+        DecoderConfig::SevenSegment(c) => {
+            let mut n = c.clone();
+            n.a = r(c.a)?;
+            n.b = r(c.b)?;
+            n.c = r(c.c)?;
+            n.d = r(c.d)?;
+            n.e = r(c.e)?;
+            n.f = r(c.f)?;
+            n.g = r(c.g)?;
+            n.dp = ro(c.dp)?;
+            DecoderConfig::SevenSegment(n)
+        }
         #[allow(unreachable_patterns)]
         other => other.clone(),
     })
@@ -369,6 +414,12 @@ pub(crate) fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String 
         DecoderConfig::ModbusRtu(c) => format!("{kind} · {} · {} baud", ch(c.channel), c.baud.round() as u64),
         DecoderConfig::SdCardSd(c) => format!("{kind} · CLK {}/CMD {}", ch(c.clk), ch(c.cmd)),
         DecoderConfig::Dmx512(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::IrNec(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::IrRc5(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::IrRc6(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::Ps2(c) => format!("{kind} · {}/{}", ch(c.clk), ch(c.data)),
+        DecoderConfig::Wiegand(c) => format!("{kind} · {}/{}", ch(c.d0), ch(c.d1)),
+        DecoderConfig::SevenSegment(c) => format!("{kind} · {}–{}", ch(c.a), ch(c.g)),
         #[allow(unreachable_patterns)]
         _ => kind.to_string(),
     }
@@ -2007,5 +2058,64 @@ mod tests {
 
         assert_eq!(report.total_divergences, 0);
         assert!(report.divergence_spans.is_empty());
+    }
+
+    #[test]
+    fn remaps_channels_and_labels_for_ir_ps2_wiegand_and_seven_segment() {
+        use crate::decoders::{
+            IrNecConfig, IrRc5Config, IrRc6Config, Ps2Config, SevenSegmentConfig, WiegandConfig,
+        };
+        let mut map = [None; MAX_CHANNELS];
+        for i in 0..8u8 {
+            map[i as usize] = Some(i + 2);
+        }
+        let names: Vec<String> = (0..10).map(|i| format!("CH{i}")).collect();
+
+        let nec = DecoderConfig::IrNec(IrNecConfig { channel: 1, ..Default::default() });
+        assert_eq!(primary_channel(&nec), Some(1));
+        assert!(decoder_label(&nec, &names).contains("IR NEC"));
+        match remap_channels(&nec, &map).unwrap() {
+            DecoderConfig::IrNec(c) => assert_eq!(c.channel, 3),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let rc5 = DecoderConfig::IrRc5(IrRc5Config { channel: 0, ..Default::default() });
+        assert_eq!(primary_channel(&rc5), Some(0));
+        match remap_channels(&rc5, &map).unwrap() {
+            DecoderConfig::IrRc5(c) => assert_eq!(c.channel, 2),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let rc6 = DecoderConfig::IrRc6(IrRc6Config { channel: 2, ..Default::default() });
+        assert_eq!(primary_channel(&rc6), Some(2));
+        match remap_channels(&rc6, &map).unwrap() {
+            DecoderConfig::IrRc6(c) => assert_eq!(c.channel, 4),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let ps2 = DecoderConfig::Ps2(Ps2Config { clk: 0, data: 1, ..Default::default() });
+        assert_eq!(primary_channel(&ps2), Some(0));
+        match remap_channels(&ps2, &map).unwrap() {
+            DecoderConfig::Ps2(c) => assert_eq!((c.clk, c.data), (2, 3)),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let wiegand = DecoderConfig::Wiegand(WiegandConfig { d0: 3, d1: 4, ..Default::default() });
+        assert_eq!(primary_channel(&wiegand), Some(3));
+        match remap_channels(&wiegand, &map).unwrap() {
+            DecoderConfig::Wiegand(c) => assert_eq!((c.d0, c.d1), (5, 6)),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let s7 = DecoderConfig::SevenSegment(SevenSegmentConfig {
+            a: 0, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, dp: Some(7), ..Default::default()
+        });
+        assert_eq!(primary_channel(&s7), Some(0));
+        match remap_channels(&s7, &map).unwrap() {
+            DecoderConfig::SevenSegment(c) => {
+                assert_eq!((c.a, c.b, c.c, c.d, c.e, c.f, c.g, c.dp), (2, 3, 4, 5, 6, 7, 8, Some(9)));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

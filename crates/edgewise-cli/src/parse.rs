@@ -240,6 +240,27 @@ fn validate_decoder_channels(cfg: &DecoderConfig, channel_count: usize, ctx: &st
             check_opt(c.dat3, "dat3")
         }
         DecoderConfig::Dmx512(c) => check(c.channel, "channel"),
+        DecoderConfig::IrNec(c) => check(c.channel, "channel"),
+        DecoderConfig::IrRc5(c) => check(c.channel, "channel"),
+        DecoderConfig::IrRc6(c) => check(c.channel, "channel"),
+        DecoderConfig::Ps2(c) => {
+            check(c.clk, "clk")?;
+            check(c.data, "data")
+        }
+        DecoderConfig::Wiegand(c) => {
+            check(c.d0, "d0")?;
+            check(c.d1, "d1")
+        }
+        DecoderConfig::SevenSegment(c) => {
+            check(c.a, "a")?;
+            check(c.b, "b")?;
+            check(c.c, "c")?;
+            check(c.d, "d")?;
+            check(c.e, "e")?;
+            check(c.f, "f")?;
+            check(c.g, "g")?;
+            check_opt(c.dp, "dp")
+        }
         #[allow(unreachable_patterns)]
         _ => Ok(()),
     }
@@ -319,7 +340,18 @@ fn parse_single_decoder_spec(
             resolve_channel_field(&mut map, "miso", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "cs", channel_names, channel_count, ctx)?;
         }
-        Some("can") | Some("onewire") | Some("ws2812") | Some("pwm") | Some("dcf77") | Some("dmx512") => {
+        Some("can")
+        | Some("onewire")
+        | Some("ws2812")
+        | Some("pwm")
+        | Some("dcf77")
+        | Some("dmx512")
+        | Some("ir_nec")
+        | Some("irnec")
+        | Some("ir_rc5")
+        | Some("irrc5")
+        | Some("ir_rc6")
+        | Some("irrc6") => {
             resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
         }
         Some("timing") => {
@@ -334,6 +366,19 @@ fn parse_single_decoder_spec(
             resolve_channel_field(&mut map, "dat1", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "dat2", channel_names, channel_count, ctx)?;
             resolve_channel_field(&mut map, "dat3", channel_names, channel_count, ctx)?;
+        }
+        Some("ps2") => {
+            resolve_channel_field(&mut map, "clk", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "data", channel_names, channel_count, ctx)?;
+        }
+        Some("wiegand") => {
+            resolve_channel_field(&mut map, "d0", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "d1", channel_names, channel_count, ctx)?;
+        }
+        Some("seven_segment") | Some("sevensegment") | Some("7seg") => {
+            for pin in ["a", "b", "c", "d", "e", "f", "g", "dp"] {
+                resolve_channel_field(&mut map, pin, channel_names, channel_count, ctx)?;
+            }
         }
         Some("jtag") => {
             resolve_channel_field(&mut map, "tck", channel_names, channel_count, ctx)?;
@@ -959,6 +1004,53 @@ mod tests {
         )
         .unwrap_err();
         assert!(bad_stack.0.contains("expects input protocol 'spi'"), "{bad_stack}");
+
+        // Probe-name resolution for IR NEC/RC-5/RC-6, PS/2, Wiegand, and 7-segment.
+        let ir_names: Vec<String> = ["A", "B", "C", "D", "E", "F", "G", "DP", "IR", "CLK", "DATA", "D0", "D1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let ir_periph = load_decoder_configs(
+            &[r#"[
+                {"kind":"ir_nec","channel":"IR","mode":"extended"},
+                {"kind":"ir_rc5","channel":"IR","extended":true},
+                {"kind":"ir_rc6","channel":"IR"},
+                {"kind":"ps2","clk":"CLK","data":"DATA"},
+                {"kind":"wiegand","d0":"D0","d1":"D1","bitTimeoutMs":30},
+                {"kind":"seven_segment","a":"A","b":"B","c":"C","d":"D","e":"E","f":"F","g":"G","dp":"DP","activeLow":true}
+            ]"#
+            .into()],
+            &ir_names,
+            ir_names.len(),
+        )
+        .unwrap();
+        assert_eq!(ir_periph.len(), 6);
+        match &ir_periph[0] {
+            DecoderConfig::IrNec(c) => assert_eq!(c.channel, 8),
+            other => panic!("expected ir_nec, got {other:?}"),
+        }
+        match &ir_periph[1] {
+            DecoderConfig::IrRc5(c) => assert_eq!(c.channel, 8),
+            other => panic!("expected ir_rc5, got {other:?}"),
+        }
+        match &ir_periph[2] {
+            DecoderConfig::IrRc6(c) => assert_eq!(c.channel, 8),
+            other => panic!("expected ir_rc6, got {other:?}"),
+        }
+        match &ir_periph[3] {
+            DecoderConfig::Ps2(c) => assert_eq!((c.clk, c.data), (9, 10)),
+            other => panic!("expected ps2, got {other:?}"),
+        }
+        match &ir_periph[4] {
+            DecoderConfig::Wiegand(c) => assert_eq!((c.d0, c.d1), (11, 12)),
+            other => panic!("expected wiegand, got {other:?}"),
+        }
+        match &ir_periph[5] {
+            DecoderConfig::SevenSegment(c) => {
+                assert_eq!((c.a, c.b, c.c, c.d, c.e, c.f, c.g, c.dp, c.active_low), (0, 1, 2, 3, 4, 5, 6, Some(7), true));
+            }
+            other => panic!("expected seven_segment, got {other:?}"),
+        }
 
         // Defaulted channel index beyond capture channel count must fail cleanly.
         let err_def = load_decoder_configs(&[r#"{"kind":"i2c"}"#.into()], &["ONLY".into()], 1).unwrap_err();

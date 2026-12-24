@@ -269,6 +269,12 @@ export type NativeDecoderKind =
   | 'sdcard_spi'
   | 'sdcard_sd'
   | 'dmx512'
+  | 'ir_nec'
+  | 'ir_rc5'
+  | 'ir_rc6'
+  | 'ps2'
+  | 'wiegand'
+  | 'seven_segment'
   | 'i2cfilter'
   | 'jtag_stm32'
   | 'rtc8564'
@@ -661,6 +667,116 @@ export const NATIVE_DECODER_CATALOG: readonly NativeDecoderMeta[] = [
     ],
     channelKeys: ['channel'],
     summary: (c, name) => `${name(c.channel)} · ${Math.round(Number(c.baud) / 1000)} kbaud`
+  },
+  {
+    kind: 'ir_nec',
+    name: 'IR NEC',
+    desc: 'NEC infrared remote (standard 8-bit, extended 16-bit & repeats)',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'ir_nec', channel: 0, activeLow: true, mode: 'auto', format: 'hex' },
+    fields: [
+      { key: 'channel', label: 'IR', type: 'channel' },
+      { key: 'activeLow', label: 'Active low', type: 'bool' },
+      {
+        key: 'mode',
+        label: 'Address mode',
+        type: 'select',
+        options: [
+          ['auto', 'Auto (Std / Ext)'],
+          ['standard', 'Standard (8-bit)'],
+          ['extended', 'Extended (16-bit)']
+        ]
+      },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)} · ${String(c.mode ?? 'auto')}`
+  },
+  {
+    kind: 'ir_rc5',
+    name: 'IR RC-5',
+    desc: 'Philips RC-5 / RC-5X Manchester bi-phase infrared remote',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'ir_rc5', channel: 0, activeLow: true, extended: true, format: 'hex' },
+    fields: [
+      { key: 'channel', label: 'IR', type: 'channel' },
+      { key: 'activeLow', label: 'Active low', type: 'bool' },
+      { key: 'extended', label: 'RC-5X (7-bit cmd)', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)}${c.extended ? ' · RC-5X' : ''}`
+  },
+  {
+    kind: 'ir_rc6',
+    name: 'IR RC-6',
+    desc: 'Philips RC-6 infrared remote (Mode 0 & Mode 6A)',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'ir_rc6', channel: 0, activeLow: true, format: 'hex' },
+    fields: [
+      { key: 'channel', label: 'IR', type: 'channel' },
+      { key: 'activeLow', label: 'Active low', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)}`
+  },
+  {
+    kind: 'ps2',
+    name: 'PS/2',
+    desc: 'IBM PS/2 keyboard/mouse serial (odd parity, Set 2 keys, H->D ACK)',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'ps2', clk: 0, data: 1, format: 'hex' },
+    fields: [
+      { key: 'clk', label: 'CLK', type: 'channel' },
+      { key: 'data', label: 'DATA', type: 'channel' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['clk', 'data'],
+    summary: (c, name) => `${name(c.clk)} / ${name(c.data)}`
+  },
+  {
+    kind: 'wiegand',
+    name: 'Wiegand',
+    desc: 'Access control reader (26-bit H10301, 34-bit & generic N-bit)',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'wiegand', d0: 0, d1: 1, activeLow: true, bitTimeoutMs: 25, format: 'hex' },
+    fields: [
+      { key: 'd0', label: 'D0', type: 'channel' },
+      { key: 'd1', label: 'D1', type: 'channel' },
+      { key: 'activeLow', label: 'Active low', type: 'bool' },
+      { key: 'bitTimeoutMs', label: 'Timeout (ms)', type: 'number', min: 0.1 },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['d0', 'd1'],
+    summary: (c, name) => `${name(c.d0)} / ${name(c.d1)}`
+  },
+  {
+    kind: 'seven_segment',
+    name: '7-Segment',
+    desc: '7-segment LED display (A–G + optional DP, CC/CA polarity)',
+    inputs: ['logic'],
+    outputs: [],
+    defaults: { kind: 'seven_segment', a: 0, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, dp: null, activeLow: false, minStableUs: 0 },
+    fields: [
+      { key: 'a', label: 'A', type: 'channel' },
+      { key: 'b', label: 'B', type: 'channel' },
+      { key: 'c', label: 'C', type: 'channel' },
+      { key: 'd', label: 'D', type: 'channel' },
+      { key: 'e', label: 'E', type: 'channel' },
+      { key: 'f', label: 'F', type: 'channel' },
+      { key: 'g', label: 'G', type: 'channel' },
+      { key: 'dp', label: 'DP', type: 'channel?' },
+      { key: 'activeLow', label: 'Common anode', type: 'bool' },
+      { key: 'minStableUs', label: 'Min stable (µs)', type: 'number', min: 0 }
+    ],
+    channelKeys: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'dp'],
+    summary: (c, name) => `${name(c.a)}–${name(c.g)}${c.activeLow ? ' · CA' : ' · CC'}`
   },
   {
     kind: 'i2cfilter',

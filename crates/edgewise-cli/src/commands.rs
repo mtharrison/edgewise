@@ -66,6 +66,12 @@ fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String {
         DecoderConfig::ModbusRtu(c) => format!("{kind} · {} · {} baud", ch(c.channel), c.baud.round() as u64),
         DecoderConfig::SdCardSd(c) => format!("{kind} · CLK {}/CMD {}", ch(c.clk), ch(c.cmd)),
         DecoderConfig::Dmx512(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::IrNec(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::IrRc5(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::IrRc6(c) => format!("{kind} · {}", ch(c.channel)),
+        DecoderConfig::Ps2(c) => format!("{kind} · {}/{}", ch(c.clk), ch(c.data)),
+        DecoderConfig::Wiegand(c) => format!("{kind} · {}/{}", ch(c.d0), ch(c.d1)),
+        DecoderConfig::SevenSegment(c) => format!("{kind} · {}–{}", ch(c.a), ch(c.g)),
         #[allow(unreachable_patterns)]
         _ => kind.to_string(),
     }
@@ -104,6 +110,12 @@ fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::ModbusRtu(c) => Some(c.channel),
         DecoderConfig::SdCardSd(c) => Some(c.clk),
         DecoderConfig::Dmx512(c) => Some(c.channel),
+        DecoderConfig::IrNec(c) => Some(c.channel),
+        DecoderConfig::IrRc5(c) => Some(c.channel),
+        DecoderConfig::IrRc6(c) => Some(c.channel),
+        DecoderConfig::Ps2(c) => Some(c.clk),
+        DecoderConfig::Wiegand(c) => Some(c.d0),
+        DecoderConfig::SevenSegment(c) => Some(c.a),
         #[allow(unreachable_patterns)]
         _ => None,
     }
@@ -218,6 +230,45 @@ fn remap_decoder_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS])
             let mut n = c.clone();
             n.channel = r(c.channel)?;
             DecoderConfig::Dmx512(n)
+        }
+        DecoderConfig::IrNec(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            DecoderConfig::IrNec(n)
+        }
+        DecoderConfig::IrRc5(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            DecoderConfig::IrRc5(n)
+        }
+        DecoderConfig::IrRc6(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            DecoderConfig::IrRc6(n)
+        }
+        DecoderConfig::Ps2(c) => {
+            let mut n = c.clone();
+            n.clk = r(c.clk)?;
+            n.data = r(c.data)?;
+            DecoderConfig::Ps2(n)
+        }
+        DecoderConfig::Wiegand(c) => {
+            let mut n = c.clone();
+            n.d0 = r(c.d0)?;
+            n.d1 = r(c.d1)?;
+            DecoderConfig::Wiegand(n)
+        }
+        DecoderConfig::SevenSegment(c) => {
+            let mut n = c.clone();
+            n.a = r(c.a)?;
+            n.b = r(c.b)?;
+            n.c = r(c.c)?;
+            n.d = r(c.d)?;
+            n.e = r(c.e)?;
+            n.f = r(c.f)?;
+            n.g = r(c.g)?;
+            n.dp = ro(c.dp)?;
+            DecoderConfig::SevenSegment(n)
         }
         #[allow(unreachable_patterns)]
         other => other.clone(),

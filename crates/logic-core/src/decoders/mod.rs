@@ -9,6 +9,9 @@ pub(crate) mod edid;
 pub(crate) mod i2c;
 pub(crate) mod i2cfilter;
 pub(crate) mod i2s;
+pub(crate) mod ir_nec;
+pub(crate) mod ir_rc5;
+pub(crate) mod ir_rc6;
 pub(crate) mod jtag;
 pub(crate) mod jtag_stm32;
 pub(crate) mod mlx90614;
@@ -18,10 +21,12 @@ pub(crate) mod nunchuk;
 pub(crate) mod onewire;
 pub(crate) mod pan1321;
 pub(crate) mod parallel;
+pub(crate) mod ps2;
 pub(crate) mod pwm;
 pub(crate) mod rtc8564;
 pub(crate) mod sdcard_sd;
 pub(crate) mod sdcard_spi;
+pub(crate) mod seven_segment;
 pub(crate) mod spi;
 pub(crate) mod spiflash;
 pub(crate) mod timing;
@@ -29,6 +34,7 @@ pub(crate) mod uart;
 pub(crate) mod usb_packet;
 pub(crate) mod usb_request;
 pub(crate) mod usb_signalling;
+pub(crate) mod wiegand;
 pub(crate) mod ws2812;
 
 use crate::capture::Snapshot;
@@ -43,6 +49,9 @@ pub use edid::EdidConfig;
 pub use i2c::I2cConfig;
 pub use i2cfilter::I2cFilterConfig;
 pub use i2s::{I2sConfig, I2sVariant};
+pub use ir_nec::{IrNecConfig, NecMode};
+pub use ir_rc5::IrRc5Config;
+pub use ir_rc6::IrRc6Config;
 pub use jtag::JtagConfig;
 pub use jtag_stm32::JtagStm32Config;
 pub use mlx90614::Mlx90614Config;
@@ -52,10 +61,12 @@ pub use nunchuk::NunchukConfig;
 pub use onewire::OneWireConfig;
 pub use pan1321::Pan1321Config;
 pub use parallel::{ClkEdge, ParallelConfig};
+pub use ps2::Ps2Config;
 pub use pwm::PwmConfig;
 pub use rtc8564::Rtc8564Config;
 pub use sdcard_sd::SdCardSdConfig;
 pub use sdcard_spi::SdCardSpiConfig;
+pub use seven_segment::SevenSegmentConfig;
 pub use spi::SpiConfig;
 pub use spiflash::SpiFlashConfig;
 pub use timing::{TimingConfig, TimingEdge};
@@ -63,6 +74,7 @@ pub use uart::{Parity, UartConfig};
 pub use usb_packet::UsbPacketConfig;
 pub use usb_request::UsbRequestConfig;
 pub use usb_signalling::UsbSignallingConfig;
+pub use wiegand::WiegandConfig;
 pub use ws2812::{Ws2812Config, Ws2812Order};
 
 /// Annotation classes; the UI maps these to colours.
@@ -256,6 +268,16 @@ pub enum DecoderConfig {
     #[serde(rename = "sdcard_sd", alias = "sdcardsd")]
     SdCardSd(SdCardSdConfig),
     Dmx512(Dmx512Config),
+    #[serde(rename = "ir_nec", alias = "irnec")]
+    IrNec(IrNecConfig),
+    #[serde(rename = "ir_rc5", alias = "irrc5")]
+    IrRc5(IrRc5Config),
+    #[serde(rename = "ir_rc6", alias = "irrc6")]
+    IrRc6(IrRc6Config),
+    Ps2(Ps2Config),
+    Wiegand(WiegandConfig),
+    #[serde(rename = "seven_segment", alias = "sevensegment", alias = "7seg")]
+    SevenSegment(SevenSegmentConfig),
     I2cFilter(I2cFilterConfig),
     #[serde(rename = "jtag_stm32")]
     JtagStm32(JtagStm32Config),
@@ -296,6 +318,12 @@ impl DecoderConfig {
             DecoderConfig::SdCardSpi(_) => "SD Card (SPI)",
             DecoderConfig::SdCardSd(_) => "SD Card (SD)",
             DecoderConfig::Dmx512(_) => "DMX512",
+            DecoderConfig::IrNec(_) => "IR NEC",
+            DecoderConfig::IrRc5(_) => "IR RC-5",
+            DecoderConfig::IrRc6(_) => "IR RC-6",
+            DecoderConfig::Ps2(_) => "PS/2",
+            DecoderConfig::Wiegand(_) => "Wiegand",
+            DecoderConfig::SevenSegment(_) => "7-Segment",
             DecoderConfig::I2cFilter(_) => "I²C Filter",
             DecoderConfig::JtagStm32(_) => "JTAG STM32",
             DecoderConfig::Rtc8564(_) => "RTC-8564",
@@ -326,6 +354,11 @@ impl DecoderConfig {
             DecoderConfig::UsbPacket(c) => Some(c.format),
             DecoderConfig::Jtag(c) => Some(c.format),
             DecoderConfig::Dmx512(c) => Some(c.format),
+            DecoderConfig::IrNec(c) => Some(c.format),
+            DecoderConfig::IrRc5(c) => Some(c.format),
+            DecoderConfig::IrRc6(c) => Some(c.format),
+            DecoderConfig::Ps2(c) => Some(c.format),
+            DecoderConfig::Wiegand(c) => Some(c.format),
             DecoderConfig::Ws2812(_)
             | DecoderConfig::Pwm(_)
             | DecoderConfig::Timing(_)
@@ -333,6 +366,7 @@ impl DecoderConfig {
             | DecoderConfig::ModbusRtu(_)
             | DecoderConfig::SdCardSpi(_)
             | DecoderConfig::SdCardSd(_)
+            | DecoderConfig::SevenSegment(_)
             | DecoderConfig::I2cFilter(_)
             | DecoderConfig::JtagStm32(_)
             | DecoderConfig::Rtc8564(_)
@@ -386,6 +420,12 @@ impl DecoderConfig {
                 }
             }
             DecoderConfig::Dmx512(_) => vec!["Packets", "Slots", "Errors"],
+            DecoderConfig::IrNec(_) => vec!["Frames", "Fields", "Bits"],
+            DecoderConfig::IrRc5(_) => vec!["Frames", "Fields", "Bits"],
+            DecoderConfig::IrRc6(_) => vec!["Frames", "Fields", "Bits"],
+            DecoderConfig::Ps2(_) => vec!["Data", "Events", "Bits"],
+            DecoderConfig::Wiegand(_) => vec!["Frames", "Fields", "Bits"],
+            DecoderConfig::SevenSegment(_) => vec!["Display", "Segments"],
             DecoderConfig::I2cFilter(_) => vec!["Filtered"],
             DecoderConfig::JtagStm32(_) => vec!["IR", "DR", "Fields"],
             DecoderConfig::Rtc8564(_) => vec!["Date/Time", "Registers", "Fields"],
@@ -603,6 +643,12 @@ impl DecoderConfig {
             DecoderConfig::ModbusRtu(c) => modbus_rtu::decode(c, snap, cancel, &mut out),
             DecoderConfig::SdCardSd(c) => sdcard_sd::decode(c, snap, cancel, &mut out),
             DecoderConfig::Dmx512(c) => dmx512::decode(c, snap, cancel, &mut out),
+            DecoderConfig::IrNec(c) => ir_nec::decode(c, snap, cancel, &mut out),
+            DecoderConfig::IrRc5(c) => ir_rc5::decode(c, snap, cancel, &mut out),
+            DecoderConfig::IrRc6(c) => ir_rc6::decode(c, snap, cancel, &mut out),
+            DecoderConfig::Ps2(c) => ps2::decode(c, snap, cancel, &mut out),
+            DecoderConfig::Wiegand(c) => wiegand::decode(c, snap, cancel, &mut out),
+            DecoderConfig::SevenSegment(c) => seven_segment::decode(c, snap, cancel, &mut out),
             DecoderConfig::I2cFilter(_)
             | DecoderConfig::JtagStm32(_)
             | DecoderConfig::Rtc8564(_)

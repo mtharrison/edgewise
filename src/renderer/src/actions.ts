@@ -1290,6 +1290,22 @@ export async function addDecoder(kindOrConfig: NativeDecoderKind | NativeDecoder
   if ((config.kind === 'modbus_rtu' || config.kind === 'dmx512') && typeof config.channel === 'number' && config.channel > maxCh) {
     config.channel = maxCh
   }
+  if (config.kind === 'ps2') {
+    for (const k of ['clk', 'data'] as const) {
+      if (typeof config[k] === 'number' && config[k] > maxCh) config[k] = maxCh
+    }
+  }
+  if (config.kind === 'wiegand') {
+    for (const k of ['d0', 'd1'] as const) {
+      if (typeof config[k] === 'number' && config[k] > maxCh) config[k] = maxCh
+    }
+  }
+  if (config.kind === 'seven_segment') {
+    for (const k of ['a', 'b', 'c', 'd', 'e', 'f', 'g'] as const) {
+      if (typeof config[k] === 'number' && config[k] > maxCh) config[k] = maxCh
+    }
+    if (typeof config.dp === 'number' && config.dp > maxCh) config.dp = null
+  }
   if (config.kind === 'parallel' && Array.isArray(config.channels)) {
     config.channels = config.channels.filter((c) => c <= maxCh)
   }
