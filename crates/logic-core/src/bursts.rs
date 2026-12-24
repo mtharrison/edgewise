@@ -376,13 +376,15 @@ fn segment_auto(
         DecoderConfig::I2c(_) => auto_i2c(rows, samplerate, dec_mode),
         DecoderConfig::Spi(_) => auto_spi(rows, samplerate, dec_mode),
         DecoderConfig::Uart(_) => auto_uart(rows, samplerate, dec_mode),
-        DecoderConfig::Can(_) => auto_can(rows),
+        DecoderConfig::Can(_) | DecoderConfig::Lin(_) => auto_can(rows),
         DecoderConfig::ModbusRtu(_)
         | DecoderConfig::Dmx512(_)
         | DecoderConfig::IrNec(_)
         | DecoderConfig::IrRc5(_)
         | DecoderConfig::IrRc6(_)
-        | DecoderConfig::Wiegand(_) => auto_framed(rows),
+        | DecoderConfig::Wiegand(_)
+        | DecoderConfig::Swd(_)
+        | DecoderConfig::Mdio(_) => auto_framed(rows),
         DecoderConfig::OneWire(_) => auto_onewire(rows, samplerate, dec_mode),
         DecoderConfig::Ws2812(_) => auto_ws2812(rows, samplerate),
         DecoderConfig::Parallel(_)

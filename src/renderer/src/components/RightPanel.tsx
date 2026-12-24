@@ -452,7 +452,7 @@ function Analyzers() {
         </div>
       )}
       {decoders.length === 0 && !autoDetect && (
-        <div className="hint">Click Auto to detect protocols automatically, or add UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM, Timing, JTAG, DCF77, Modbus RTU, SD Card, DMX512, IR (NEC/RC-5/RC-6), PS/2, Wiegand or 7-Segment.</div>
+        <div className="hint">Click Auto to detect protocols automatically, or add UART, I²C, SPI, CAN, 1-Wire, I²S, Parallel, WS2812, PWM, Timing, JTAG, DCF77, SWD, LIN, MDIO, Modbus RTU, SD Card, DMX512, IR (NEC/RC-5/RC-6), PS/2, Wiegand or 7-Segment.</div>
       )}
       <div className="cards">
         {(() => {

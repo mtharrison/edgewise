@@ -261,6 +261,15 @@ fn validate_decoder_channels(cfg: &DecoderConfig, channel_count: usize, ctx: &st
             check(c.g, "g")?;
             check_opt(c.dp, "dp")
         }
+        DecoderConfig::Swd(c) => {
+            check(c.swclk, "swclk")?;
+            check(c.swdio, "swdio")
+        }
+        DecoderConfig::Lin(c) => check(c.channel, "channel"),
+        DecoderConfig::Mdio(c) => {
+            check(c.mdc, "mdc")?;
+            check(c.mdio, "mdio")
+        }
         #[allow(unreachable_patterns)]
         _ => Ok(()),
     }
@@ -351,7 +360,8 @@ fn parse_single_decoder_spec(
         | Some("ir_rc5")
         | Some("irrc5")
         | Some("ir_rc6")
-        | Some("irrc6") => {
+        | Some("irrc6")
+        | Some("lin") => {
             resolve_channel_field(&mut map, "channel", channel_names, channel_count, ctx)?;
         }
         Some("timing") => {
@@ -379,6 +389,14 @@ fn parse_single_decoder_spec(
             for pin in ["a", "b", "c", "d", "e", "f", "g", "dp"] {
                 resolve_channel_field(&mut map, pin, channel_names, channel_count, ctx)?;
             }
+        }
+        Some("swd") => {
+            resolve_channel_field(&mut map, "swclk", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "swdio", channel_names, channel_count, ctx)?;
+        }
+        Some("mdio") => {
+            resolve_channel_field(&mut map, "mdc", channel_names, channel_count, ctx)?;
+            resolve_channel_field(&mut map, "mdio", channel_names, channel_count, ctx)?;
         }
         Some("jtag") => {
             resolve_channel_field(&mut map, "tck", channel_names, channel_count, ctx)?;
@@ -1050,6 +1068,38 @@ mod tests {
                 assert_eq!((c.a, c.b, c.c, c.d, c.e, c.f, c.g, c.dp, c.active_low), (0, 1, 2, 3, 4, 5, 6, Some(7), true));
             }
             other => panic!("expected seven_segment, got {other:?}"),
+        }
+
+        // SWD, LIN, and MDIO probe-name resolution.
+        let debug_auto_names: Vec<String> = vec![
+            "SWDIO".into(),
+            "SWCLK".into(),
+            "LIN-Bus".into(),
+            "MDC".into(),
+            "MDIO".into(),
+        ];
+        let dbg_cfgs = load_decoder_configs(
+            &[
+                r#"{"kind":"swd","swclk":"SWCLK","swdio":"SWDIO"}"#.into(),
+                r#"{"kind":"lin","channel":"LIN-Bus","baud":19200,"version":"2"}"#.into(),
+                r#"{"kind":"mdio","mdc":"MDC","mdio":"MDIO","minPreamble":32}"#.into(),
+            ],
+            &debug_auto_names,
+            5,
+        )
+        .unwrap();
+        assert_eq!(dbg_cfgs.len(), 3);
+        match &dbg_cfgs[0] {
+            DecoderConfig::Swd(c) => assert_eq!((c.swclk, c.swdio), (1, 0)),
+            other => panic!("expected swd, got {other:?}"),
+        }
+        match &dbg_cfgs[1] {
+            DecoderConfig::Lin(c) => assert_eq!((c.channel, c.baud as u64), (2, 19200)),
+            other => panic!("expected lin, got {other:?}"),
+        }
+        match &dbg_cfgs[2] {
+            DecoderConfig::Mdio(c) => assert_eq!((c.mdc, c.mdio, c.min_preamble), (3, 4, 32)),
+            other => panic!("expected mdio, got {other:?}"),
         }
 
         // Defaulted channel index beyond capture channel count must fail cleanly.

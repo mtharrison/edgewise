@@ -72,6 +72,15 @@ fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String {
         DecoderConfig::Ps2(c) => format!("{kind} · {}/{}", ch(c.clk), ch(c.data)),
         DecoderConfig::Wiegand(c) => format!("{kind} · {}/{}", ch(c.d0), ch(c.d1)),
         DecoderConfig::SevenSegment(c) => format!("{kind} · {}–{}", ch(c.a), ch(c.g)),
+        DecoderConfig::Swd(c) => format!("{kind} · {}/{}", ch(c.swclk), ch(c.swdio)),
+        DecoderConfig::Lin(c) => {
+            if c.baud > 0.0 {
+                format!("{kind} · {} · {} baud", ch(c.channel), c.baud.round() as u64)
+            } else {
+                format!("{kind} · {} · auto", ch(c.channel))
+            }
+        }
+        DecoderConfig::Mdio(c) => format!("{kind} · {}/{}", ch(c.mdc), ch(c.mdio)),
         #[allow(unreachable_patterns)]
         _ => kind.to_string(),
     }
@@ -116,6 +125,9 @@ fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
         DecoderConfig::Ps2(c) => Some(c.clk),
         DecoderConfig::Wiegand(c) => Some(c.d0),
         DecoderConfig::SevenSegment(c) => Some(c.a),
+        DecoderConfig::Swd(c) => Some(c.swclk),
+        DecoderConfig::Lin(c) => Some(c.channel),
+        DecoderConfig::Mdio(c) => Some(c.mdc),
         #[allow(unreachable_patterns)]
         _ => None,
     }
@@ -269,6 +281,23 @@ fn remap_decoder_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS])
             n.g = r(c.g)?;
             n.dp = ro(c.dp)?;
             DecoderConfig::SevenSegment(n)
+        }
+        DecoderConfig::Swd(c) => {
+            let mut n = c.clone();
+            n.swclk = r(c.swclk)?;
+            n.swdio = r(c.swdio)?;
+            DecoderConfig::Swd(n)
+        }
+        DecoderConfig::Lin(c) => {
+            let mut n = c.clone();
+            n.channel = r(c.channel)?;
+            DecoderConfig::Lin(n)
+        }
+        DecoderConfig::Mdio(c) => {
+            let mut n = c.clone();
+            n.mdc = r(c.mdc)?;
+            n.mdio = r(c.mdio)?;
+            DecoderConfig::Mdio(n)
         }
         #[allow(unreachable_patterns)]
         other => other.clone(),

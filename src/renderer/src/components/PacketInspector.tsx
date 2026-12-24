@@ -44,7 +44,10 @@ const AUTO_HINT: Record<string, string> = {
   ir_rc6: 'IR RC-6 frames',
   ps2: 'PS/2 scan code bursts',
   wiegand: 'Wiegand card frames',
-  seven_segment: 'Display transitions'
+  seven_segment: 'Display transitions',
+  swd: 'SWD transactions',
+  lin: 'LIN frames',
+  mdio: 'MDIO frames'
 }
 
 const PAGE_WINDOW = 300

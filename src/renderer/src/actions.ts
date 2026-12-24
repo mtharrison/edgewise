@@ -1306,6 +1306,17 @@ export async function addDecoder(kindOrConfig: NativeDecoderKind | NativeDecoder
     }
     if (typeof config.dp === 'number' && config.dp > maxCh) config.dp = null
   }
+  if (config.kind === 'swd') {
+    for (const k of ['swclk', 'swdio'] as const) {
+      if (typeof config[k] === 'number' && config[k] > maxCh) config[k] = maxCh
+    }
+  }
+  if (config.kind === 'lin' && typeof config.channel === 'number' && config.channel > maxCh) config.channel = maxCh
+  if (config.kind === 'mdio') {
+    for (const k of ['mdc', 'mdio'] as const) {
+      if (typeof config[k] === 'number' && config[k] > maxCh) config[k] = maxCh
+    }
+  }
   if (config.kind === 'parallel' && Array.isArray(config.channels)) {
     config.channels = config.channels.filter((c) => c <= maxCh)
   }
