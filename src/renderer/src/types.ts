@@ -275,6 +275,9 @@ export type NativeDecoderKind =
   | 'ps2'
   | 'wiegand'
   | 'seven_segment'
+  | 'swd'
+  | 'lin'
+  | 'mdio'
   | 'i2cfilter'
   | 'jtag_stm32'
   | 'rtc8564'
@@ -777,6 +780,82 @@ export const NATIVE_DECODER_CATALOG: readonly NativeDecoderMeta[] = [
     ],
     channelKeys: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'dp'],
     summary: (c, name) => `${name(c.a)}–${name(c.g)}${c.activeLow ? ' · CA' : ' · CC'}`
+  },
+  {
+    kind: 'swd',
+    name: 'SWD',
+    desc: 'ARM ADIv5 Serial Wire Debug (DP/AP packets, ACK & parity)',
+    inputs: ['logic'],
+    outputs: ['swd'],
+    defaults: { kind: 'swd', swclk: 0, swdio: 1, turnaround: 1, format: 'hex' },
+    fields: [
+      { key: 'swclk', label: 'SWCLK', type: 'channel' },
+      { key: 'swdio', label: 'SWDIO', type: 'channel' },
+      {
+        key: 'turnaround',
+        label: 'Turnaround',
+        type: 'select',
+        options: [
+          [1, '1 cycle'],
+          [2, '2 cycles'],
+          [3, '3 cycles'],
+          [4, '4 cycles']
+        ]
+      },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['swclk', 'swdio'],
+    summary: (c, name) => `${name(c.swclk)}/${name(c.swdio)}`
+  },
+  {
+    kind: 'lin',
+    name: 'LIN',
+    desc: 'LIN 1.x/2.x automotive bus (auto-baud, PID parity & checksum)',
+    inputs: ['logic'],
+    outputs: ['lin'],
+    defaults: { kind: 'lin', channel: 0, baud: 0, version: 'auto', invert: false, format: 'hex' },
+    fields: [
+      { key: 'channel', label: 'LIN', type: 'channel' },
+      { key: 'baud', label: 'Baud (0=Auto)', type: 'number', min: 0 },
+      {
+        key: 'version',
+        label: 'Version',
+        type: 'select',
+        options: [
+          ['auto', 'Auto'],
+          ['2', 'LIN 2.x (Enhanced)'],
+          ['1', 'LIN 1.x (Classic)']
+        ]
+      },
+      { key: 'invert', label: 'Invert', type: 'bool' },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['channel'],
+    summary: (c, name) => `${name(c.channel)} · ${Number(c.baud) > 0 ? `${c.baud} baud` : 'auto-baud'}`
+  },
+  {
+    kind: 'mdio',
+    name: 'MDIO',
+    desc: 'IEEE 802.3 Clause 22 & 45 Ethernet PHY management',
+    inputs: ['logic'],
+    outputs: ['mdio'],
+    defaults: { kind: 'mdio', mdc: 0, mdio: 1, minPreamble: 0, format: 'hex' },
+    fields: [
+      { key: 'mdc', label: 'MDC', type: 'channel' },
+      { key: 'mdio', label: 'MDIO', type: 'channel' },
+      {
+        key: 'minPreamble',
+        label: 'Preamble',
+        type: 'select',
+        options: [
+          [0, 'Optional (0+)'],
+          [32, 'Strict (32 bits)']
+        ]
+      },
+      FORMAT_FIELD
+    ],
+    channelKeys: ['mdc', 'mdio'],
+    summary: (c, name) => `${name(c.mdc)}/${name(c.mdio)}`
   },
   {
     kind: 'i2cfilter',

@@ -14,6 +14,8 @@ pub(crate) mod ir_rc5;
 pub(crate) mod ir_rc6;
 pub(crate) mod jtag;
 pub(crate) mod jtag_stm32;
+pub(crate) mod lin;
+pub(crate) mod mdio;
 pub(crate) mod mlx90614;
 pub(crate) mod modbus_rtu;
 pub(crate) mod mxc6225xu;
@@ -29,6 +31,7 @@ pub(crate) mod sdcard_spi;
 pub(crate) mod seven_segment;
 pub(crate) mod spi;
 pub(crate) mod spiflash;
+pub(crate) mod swd;
 pub(crate) mod timing;
 pub(crate) mod uart;
 pub(crate) mod usb_packet;
@@ -54,6 +57,8 @@ pub use ir_rc5::IrRc5Config;
 pub use ir_rc6::IrRc6Config;
 pub use jtag::JtagConfig;
 pub use jtag_stm32::JtagStm32Config;
+pub use lin::{LinConfig, LinVersion};
+pub use mdio::MdioConfig;
 pub use mlx90614::Mlx90614Config;
 pub use modbus_rtu::ModbusRtuConfig;
 pub use mxc6225xu::Mxc6225xuConfig;
@@ -69,6 +74,7 @@ pub use sdcard_spi::SdCardSpiConfig;
 pub use seven_segment::SevenSegmentConfig;
 pub use spi::SpiConfig;
 pub use spiflash::SpiFlashConfig;
+pub use swd::SwdConfig;
 pub use timing::{TimingConfig, TimingEdge};
 pub use uart::{Parity, UartConfig};
 pub use usb_packet::UsbPacketConfig;
@@ -278,6 +284,9 @@ pub enum DecoderConfig {
     Wiegand(WiegandConfig),
     #[serde(rename = "seven_segment", alias = "sevensegment", alias = "7seg")]
     SevenSegment(SevenSegmentConfig),
+    Swd(SwdConfig),
+    Lin(LinConfig),
+    Mdio(MdioConfig),
     I2cFilter(I2cFilterConfig),
     #[serde(rename = "jtag_stm32")]
     JtagStm32(JtagStm32Config),
@@ -324,6 +333,9 @@ impl DecoderConfig {
             DecoderConfig::Ps2(_) => "PS/2",
             DecoderConfig::Wiegand(_) => "Wiegand",
             DecoderConfig::SevenSegment(_) => "7-Segment",
+            DecoderConfig::Swd(_) => "SWD",
+            DecoderConfig::Lin(_) => "LIN",
+            DecoderConfig::Mdio(_) => "MDIO",
             DecoderConfig::I2cFilter(_) => "I²C Filter",
             DecoderConfig::JtagStm32(_) => "JTAG STM32",
             DecoderConfig::Rtc8564(_) => "RTC-8564",
@@ -359,6 +371,9 @@ impl DecoderConfig {
             DecoderConfig::IrRc6(c) => Some(c.format),
             DecoderConfig::Ps2(c) => Some(c.format),
             DecoderConfig::Wiegand(c) => Some(c.format),
+            DecoderConfig::Swd(c) => Some(c.format),
+            DecoderConfig::Lin(c) => Some(c.format),
+            DecoderConfig::Mdio(c) => Some(c.format),
             DecoderConfig::Ws2812(_)
             | DecoderConfig::Pwm(_)
             | DecoderConfig::Timing(_)
@@ -426,6 +441,9 @@ impl DecoderConfig {
             DecoderConfig::Ps2(_) => vec!["Data", "Events", "Bits"],
             DecoderConfig::Wiegand(_) => vec!["Frames", "Fields", "Bits"],
             DecoderConfig::SevenSegment(_) => vec!["Display", "Segments"],
+            DecoderConfig::Swd(_) => vec!["Transactions", "Fields", "Errors"],
+            DecoderConfig::Lin(_) => vec!["Frames", "Fields", "Errors"],
+            DecoderConfig::Mdio(_) => vec!["Frames", "Fields", "Errors"],
             DecoderConfig::I2cFilter(_) => vec!["Filtered"],
             DecoderConfig::JtagStm32(_) => vec!["IR", "DR", "Fields"],
             DecoderConfig::Rtc8564(_) => vec!["Date/Time", "Registers", "Fields"],
@@ -455,6 +473,9 @@ impl DecoderConfig {
             DecoderConfig::UsbSignalling(_) => Some("usb_signalling"),
             DecoderConfig::UsbPacket(_) => Some("usb_packet"),
             DecoderConfig::Jtag(_) => Some("jtag"),
+            DecoderConfig::Swd(_) => Some("swd"),
+            DecoderConfig::Lin(_) => Some("lin"),
+            DecoderConfig::Mdio(_) => Some("mdio"),
             #[cfg(test)]
             DecoderConfig::TestStacked(c) => match c.output_protocol.as_deref() {
                 Some("i2c") => Some("i2c"),
@@ -649,6 +670,9 @@ impl DecoderConfig {
             DecoderConfig::Ps2(c) => ps2::decode(c, snap, cancel, &mut out),
             DecoderConfig::Wiegand(c) => wiegand::decode(c, snap, cancel, &mut out),
             DecoderConfig::SevenSegment(c) => seven_segment::decode(c, snap, cancel, &mut out),
+            DecoderConfig::Swd(c) => swd::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
+            DecoderConfig::Lin(c) => lin::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
+            DecoderConfig::Mdio(c) => mdio::decode_with_frames(c, snap, cancel, &mut out, &mut fout),
             DecoderConfig::I2cFilter(_)
             | DecoderConfig::JtagStm32(_)
             | DecoderConfig::Rtc8564(_)
@@ -1201,6 +1225,25 @@ mod tests {
         let timing_json = serde_json::to_string(&timing_cfg).unwrap();
         let timing_back: DecoderConfig = serde_json::from_str(&timing_json).unwrap();
         assert_eq!(timing_back.kind_name(), "Timing");
+        let swd_cfg = DecoderConfig::Swd(swd::SwdConfig::default());
+        assert_eq!(swd_cfg.output_protocol(), Some("swd"));
+        let lin_cfg = DecoderConfig::Lin(lin::LinConfig::default());
+        assert_eq!(lin_cfg.output_protocol(), Some("lin"));
+        let mdio_cfg = DecoderConfig::Mdio(mdio::MdioConfig::default());
+        assert_eq!(mdio_cfg.output_protocol(), Some("mdio"));
+
+        // Verify serde roundtrip + rows + diff/bursts wiring for SWD, LIN, MDIO
+        for raw in [
+            r#"{"kind":"swd","swclk":0,"swdio":1,"turnaround":1,"format":"hex"}"#,
+            r#"{"kind":"lin","channel":0,"baud":19200,"version":"2","invert":false,"format":"hex"}"#,
+            r#"{"kind":"mdio","mdc":0,"mdio":1,"minPreamble":32,"format":"hex"}"#,
+        ] {
+            let cfg: DecoderConfig = serde_json::from_str(raw).unwrap();
+            assert!(!cfg.is_stacked());
+            assert_eq!(cfg.rows().len(), 3);
+            let back = serde_json::to_string(&cfg).unwrap();
+            let _: DecoderConfig = serde_json::from_str(&back).unwrap();
+        }
     }
 
     #[test]

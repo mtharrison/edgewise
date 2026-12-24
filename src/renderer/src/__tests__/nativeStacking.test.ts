@@ -132,8 +132,22 @@ describe('native-to-native stacked decoder infrastructure', () => {
   })
 
   it('derives logic decoders and compatible native stacked decoders from metadata catalog', () => {
-    expect(NATIVE_LOGIC_DECODERS.length).toBe(22)
-    expect(NATIVE_DECODER_CATALOG.length).toBe(35)
+    expect(NATIVE_LOGIC_DECODERS.length).toBe(25)
+    expect(NATIVE_DECODER_CATALOG.length).toBe(38)
+    expect(NATIVE_LOGIC_DECODERS.map((d) => d.kind)).toEqual(
+      expect.arrayContaining(['swd', 'lin', 'mdio'])
+    )
+    const swdMeta = NATIVE_DECODER_CATALOG.find((m) => m.kind === 'swd')!
+    const linMeta = NATIVE_DECODER_CATALOG.find((m) => m.kind === 'lin')!
+    const mdioMeta = NATIVE_DECODER_CATALOG.find((m) => m.kind === 'mdio')!
+    expect(swdMeta.outputs).toEqual(['swd'])
+    expect(linMeta.outputs).toEqual(['lin'])
+    expect(mdioMeta.outputs).toEqual(['mdio'])
+    expect(swdMeta.summary?.(swdMeta.defaults, (i) => `D${i}`)).toBe('D0/D1')
+    expect(linMeta.summary?.(linMeta.defaults, (i) => `D${i}`)).toBe('D0 · auto-baud')
+    expect(linMeta.summary?.({ ...linMeta.defaults, baud: 19200 }, (i) => `D${i}`)).toBe('D0 · 19200 baud')
+    expect(linMeta.fields.find((f) => f.key === 'baud')?.min).toBe(0)
+    expect(mdioMeta.summary?.(mdioMeta.defaults, (i) => `D${i}`)).toBe('D0/D1')
 
     // Built-in 3-level USB stack compatibility: usb_signalling -> usb_packet -> usb_request
     const usbSigParent: DecoderInst = {
