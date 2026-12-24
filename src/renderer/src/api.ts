@@ -148,6 +148,8 @@ export const engine = {
     call('burstAt', channel, sample, maxGap, tolerance),
   channelStats: (start: number, end: number): Promise<ChannelStats[]> => call('channelStats', start, end),
   autoDetect: (): Promise<AutoDetectResult> => call('autoDetect'),
+  autoDetectWithNames: (channelNames: string[]): Promise<AutoDetectResult> =>
+    call('autoDetectWithNames', channelNames),
   detectUartBaud: (channel: number, invert: boolean): Promise<number | null> => call('detectUartBaud', channel, invert),
   findAnomalies: (channelNames: string[], glitchMaxSamples: number, limit: number): Promise<Anomaly[]> =>
     call('findAnomalies', channelNames, glitchMaxSamples, limit),

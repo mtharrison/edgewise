@@ -642,7 +642,7 @@ fn decode_with_options(
     let do_auto = auto_detect_flag || configs.is_empty();
 
     if do_auto {
-        let detected = analyze::auto_detect(snap);
+        let detected = analyze::auto_detect_with_names(snap, channels);
         for proto in detected.protocols {
             let rows = proto.config.decode(snap, &cancel);
             let row_names = proto.config.rows().into_iter().map(String::from).collect();
@@ -788,7 +788,7 @@ fn cmd_check(args: CheckArgs) -> Result<CliOutcome, CliError> {
     let snap = loaded.capture.snapshot();
 
     if args.suggest {
-        let detected = analyze::auto_detect(&snap);
+        let detected = analyze::auto_detect_with_names(&snap, &loaded.channels);
         let decs: Vec<(u32, DecoderConfig)> = detected
             .protocols
             .into_iter()
@@ -942,7 +942,7 @@ fn build_diff_decoders(
     // Auto-detect on Golden first so even severe protocol failures in Suspect (e.g., all-NACK I2C)
     // are still decoded with Golden's protocol config and compared cleanly!
     let mut covered_cur: Vec<(String, Option<u8>)> = Vec::new();
-    let ref_auto = analyze::auto_detect(ref_snap);
+    let ref_auto = analyze::auto_detect_with_names(ref_snap, ref_channels);
     for proto in ref_auto.protocols {
         let ref_cfg = proto.config;
         let row_names: Vec<String> = ref_cfg.rows().into_iter().map(String::from).collect();
@@ -972,7 +972,7 @@ fn build_diff_decoders(
     }
 
     // Also include any protocols detected only on Suspect whose (kind, primary_ch) was not already covered.
-    let cur_auto = analyze::auto_detect(cur_snap);
+    let cur_auto = analyze::auto_detect_with_names(cur_snap, cur_channels);
     for proto in cur_auto.protocols {
         let cur_cfg = proto.config;
         let key = (cur_cfg.kind_name().to_string(), primary_channel(&cur_cfg));

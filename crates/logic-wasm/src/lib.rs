@@ -240,6 +240,12 @@ impl WasmEngine {
         to_json_str(self.inner.auto_detect())
     }
 
+    #[wasm_bindgen(js_name = autoDetectWithNames)]
+    pub fn auto_detect_with_names(&self, channel_names_json: &str) -> Result<String, JsValue> {
+        let names: Vec<String> = from_json_str(channel_names_json)?;
+        to_json_str(self.inner.auto_detect_with_names(&names))
+    }
+
     #[wasm_bindgen(js_name = detectUartBaud)]
     pub fn detect_uart_baud(&self, channel: u32, invert: bool) -> Option<f64> {
         self.inner.detect_uart_baud(channel as u8, invert)

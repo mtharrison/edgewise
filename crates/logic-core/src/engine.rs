@@ -700,6 +700,10 @@ impl Engine {
         analyze::auto_detect(&self.snapshot())
     }
 
+    pub fn auto_detect_with_names(&self, names: &[String]) -> AutoDetectResult {
+        analyze::auto_detect_with_names(&self.snapshot(), names)
+    }
+
     pub fn detect_uart_baud(&self, channel: u8, invert: bool) -> Option<f64> {
         analyze::detect_uart_baud(&self.snapshot(), channel, invert)
     }

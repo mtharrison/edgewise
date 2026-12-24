@@ -124,7 +124,7 @@ fn decode_idcode_fields(idcode: u32, start: u64, end: u64, rows: &mut [Vec<Annot
     let mfr = jep106_manufacturer(cont, ident);
 
     let (part_str, ver_str) = match (cont, ident, part) {
-        (0x4, 0x3B, 0xBA00) => ("JTAG-DP".to_string(), "JTAG-DP".to_string()),
+        (0x4, 0x3B, 0xBA00) => ("JTAG-DP".to_string(), format!("Rev 0x{version:X}")),
         (0x0, 0x20, 0x6410) => ("STM32F10x Medium-density".to_string(), format!("Rev 0x{version:X}")),
         (0x0, 0x20, 0x6412) => ("STM32F10x Low-density".to_string(), format!("Rev 0x{version:X}")),
         (0x0, 0x20, 0x6414) => ("STM32F10x High-density".to_string(), format!("Rev 0x{version:X}")),
@@ -379,6 +379,8 @@ mod tests {
         assert_eq!(rows[0][1].text, "IR: DPACC");
         assert!(rows[1][0].text.contains("0x3ba00477"));
         assert!(rows[1][0].text.contains("ARM Ltd."));
+        assert!(!rows[1][0].text.contains("JTAG-DP/JTAG-DP"));
+        assert!(rows[1][0].text.contains("JTAG-DP/Rev 0x3"));
         assert!(rows[1][1].text.contains("DP CTRL/STAT"));
         assert!(rows[1][1].text.contains("Read request"));
         assert!(rows[2].iter().any(|a| a.text.contains("0x411fc231") && a.text.contains("OK/FAULT")));
