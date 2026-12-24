@@ -1,7 +1,7 @@
 {
   "name": "edgewise",
   "productName": "Edgewise",
-  "version": "1.0.0-beta.6",
+  "version": "1.0.0-beta.7",
   "description": "A modern logic analyzer with a Rust core: native FX2/Saleae/Pico/SLogic + sigrok, 64ch + analog, native + sigrok decoders, FST/VCD/GHW, diff, contracts & CLI",
   "author": "Matt Harrison <hi@matt-harrison.com>",
   "main": "out/main/index.js",
