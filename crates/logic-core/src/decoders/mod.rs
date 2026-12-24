@@ -1,13 +1,23 @@
 //! Native protocol decoders. Each walks edges via the capture's summary tree
 //! and emits annotations grouped into rows.
 
+pub(crate) mod adns5020;
 pub(crate) mod can;
+pub(crate) mod edid;
 pub(crate) mod i2c;
+pub(crate) mod i2cfilter;
 pub(crate) mod i2s;
+pub(crate) mod jtag_stm32;
+pub(crate) mod mlx90614;
+pub(crate) mod mxc6225xu;
+pub(crate) mod nunchuk;
 pub(crate) mod onewire;
+pub(crate) mod pan1321;
 pub(crate) mod parallel;
 pub(crate) mod pwm;
+pub(crate) mod rtc8564;
 pub(crate) mod spi;
+pub(crate) mod spiflash;
 pub(crate) mod uart;
 pub(crate) mod ws2812;
 
@@ -15,13 +25,23 @@ use crate::capture::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 
+pub use adns5020::Adns5020Config;
 pub use can::CanConfig;
+pub use edid::EdidConfig;
 pub use i2c::I2cConfig;
+pub use i2cfilter::I2cFilterConfig;
 pub use i2s::{I2sConfig, I2sVariant};
+pub use jtag_stm32::JtagStm32Config;
+pub use mlx90614::Mlx90614Config;
+pub use mxc6225xu::Mxc6225xuConfig;
+pub use nunchuk::NunchukConfig;
 pub use onewire::OneWireConfig;
+pub use pan1321::Pan1321Config;
 pub use parallel::{ClkEdge, ParallelConfig};
 pub use pwm::PwmConfig;
+pub use rtc8564::Rtc8564Config;
 pub use spi::SpiConfig;
+pub use spiflash::SpiFlashConfig;
 pub use uart::{Parity, UartConfig};
 pub use ws2812::{Ws2812Config, Ws2812Order};
 
@@ -206,6 +226,17 @@ pub enum DecoderConfig {
     Parallel(ParallelConfig),
     Ws2812(Ws2812Config),
     Pwm(PwmConfig),
+    I2cFilter(I2cFilterConfig),
+    #[serde(rename = "jtag_stm32")]
+    JtagStm32(JtagStm32Config),
+    Rtc8564(Rtc8564Config),
+    Mlx90614(Mlx90614Config),
+    Mxc6225xu(Mxc6225xuConfig),
+    Nunchuk(NunchukConfig),
+    Pan1321(Pan1321Config),
+    Adns5020(Adns5020Config),
+    SpiFlash(SpiFlashConfig),
+    Edid(EdidConfig),
     #[cfg(test)]
     TestStacked(TestStackedConfig),
 }
@@ -222,6 +253,16 @@ impl DecoderConfig {
             DecoderConfig::Parallel(_) => "Parallel",
             DecoderConfig::Ws2812(_) => "WS2812",
             DecoderConfig::Pwm(_) => "PWM",
+            DecoderConfig::I2cFilter(_) => "I²C Filter",
+            DecoderConfig::JtagStm32(_) => "JTAG STM32",
+            DecoderConfig::Rtc8564(_) => "RTC-8564",
+            DecoderConfig::Mlx90614(_) => "MLX90614",
+            DecoderConfig::Mxc6225xu(_) => "MXC6225XU",
+            DecoderConfig::Nunchuk(_) => "Wii Nunchuk",
+            DecoderConfig::Pan1321(_) => "PAN1321",
+            DecoderConfig::Adns5020(_) => "ADNS-5020",
+            DecoderConfig::SpiFlash(_) => "SPI Flash",
+            DecoderConfig::Edid(_) => "EDID",
             #[cfg(test)]
             DecoderConfig::TestStacked(_) => "TestStacked",
         }
@@ -236,7 +277,18 @@ impl DecoderConfig {
             DecoderConfig::OneWire(c) => Some(c.format),
             DecoderConfig::I2s(c) => Some(c.format),
             DecoderConfig::Parallel(c) => Some(c.format),
-            DecoderConfig::Ws2812(_) | DecoderConfig::Pwm(_) => None,
+            DecoderConfig::Ws2812(_)
+            | DecoderConfig::Pwm(_)
+            | DecoderConfig::I2cFilter(_)
+            | DecoderConfig::JtagStm32(_)
+            | DecoderConfig::Rtc8564(_)
+            | DecoderConfig::Mlx90614(_)
+            | DecoderConfig::Mxc6225xu(_)
+            | DecoderConfig::Nunchuk(_)
+            | DecoderConfig::Pan1321(_)
+            | DecoderConfig::Adns5020(_)
+            | DecoderConfig::SpiFlash(_)
+            | DecoderConfig::Edid(_) => None,
             #[cfg(test)]
             DecoderConfig::TestStacked(_) => None,
         }
@@ -259,6 +311,16 @@ impl DecoderConfig {
             DecoderConfig::Parallel(_) => vec!["Data"],
             DecoderConfig::Ws2812(_) => vec!["Pixels", "Events"],
             DecoderConfig::Pwm(_) => vec!["Cycles"],
+            DecoderConfig::I2cFilter(_) => vec!["Filtered"],
+            DecoderConfig::JtagStm32(_) => vec!["IR", "DR", "Fields"],
+            DecoderConfig::Rtc8564(_) => vec!["Date/Time", "Registers", "Fields"],
+            DecoderConfig::Mlx90614(_) => vec!["Temperature (°C)", "Temperature (K)", "Registers / PEC"],
+            DecoderConfig::Mxc6225xu(_) => vec!["Registers", "Details"],
+            DecoderConfig::Nunchuk(_) => vec!["Summary", "Fields"],
+            DecoderConfig::Pan1321(_) => vec!["Host (TX)", "Device (RX)"],
+            DecoderConfig::Adns5020(_) => vec!["Reads", "Writes"],
+            DecoderConfig::SpiFlash(_) => vec!["Commands", "Fields"],
+            DecoderConfig::Edid(_) => vec!["Sections", "Fields"],
             #[cfg(test)]
             DecoderConfig::TestStacked(_) => vec!["Frames"],
         }
@@ -266,7 +328,7 @@ impl DecoderConfig {
 
     pub fn output_protocol(&self) -> Option<&'static str> {
         match self {
-            DecoderConfig::I2c(_) => Some("i2c"),
+            DecoderConfig::I2c(_) | DecoderConfig::I2cFilter(_) => Some("i2c"),
             DecoderConfig::Spi(_) => Some("spi"),
             DecoderConfig::Uart(_) => Some("uart"),
             DecoderConfig::OneWire(_) => Some("onewire_link"),
@@ -286,41 +348,88 @@ impl DecoderConfig {
     /// True if this native decoder stacks on top of a parent decoder's structured
     /// `ProtocolFrame`s instead of reading raw digital capture channels directly.
     pub fn is_stacked(&self) -> bool {
-        #[cfg(test)]
-        if matches!(self, DecoderConfig::TestStacked(_)) {
-            return true;
+        matches!(
+            self,
+            DecoderConfig::I2cFilter(_)
+                | DecoderConfig::JtagStm32(_)
+                | DecoderConfig::Rtc8564(_)
+                | DecoderConfig::Mlx90614(_)
+                | DecoderConfig::Mxc6225xu(_)
+                | DecoderConfig::Nunchuk(_)
+                | DecoderConfig::Pan1321(_)
+                | DecoderConfig::Adns5020(_)
+                | DecoderConfig::SpiFlash(_)
+                | DecoderConfig::Edid(_)
+        ) || {
+            #[cfg(test)]
+            {
+                matches!(self, DecoderConfig::TestStacked(_))
+            }
+            #[cfg(not(test))]
+            {
+                false
+            }
         }
-        false
     }
 
     /// Parent decoder instance ID for stacked native decoders.
     pub fn parent_id(&self) -> Option<u32> {
-        #[cfg(test)]
-        if let DecoderConfig::TestStacked(c) = self {
-            return c.parent_id;
+        match self {
+            DecoderConfig::I2cFilter(c) => c.parent_id,
+            DecoderConfig::JtagStm32(c) => c.parent_id,
+            DecoderConfig::Rtc8564(c) => c.parent_id,
+            DecoderConfig::Mlx90614(c) => c.parent_id,
+            DecoderConfig::Mxc6225xu(c) => c.parent_id,
+            DecoderConfig::Nunchuk(c) => c.parent_id,
+            DecoderConfig::Pan1321(c) => c.parent_id,
+            DecoderConfig::Adns5020(c) => c.parent_id,
+            DecoderConfig::SpiFlash(c) => c.parent_id,
+            DecoderConfig::Edid(c) => c.parent_id,
+            #[cfg(test)]
+            DecoderConfig::TestStacked(c) => c.parent_id,
+            _ => None,
         }
-        None
     }
 
     /// Update the parent decoder instance ID for stacked native decoders (no-op for raw decoders).
-    pub fn set_parent_id(&mut self, _parent_id: u32) {
-        #[cfg(test)]
-        if let DecoderConfig::TestStacked(c) = self {
-            c.parent_id = Some(_parent_id);
+    pub fn set_parent_id(&mut self, parent_id: u32) {
+        match self {
+            DecoderConfig::I2cFilter(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::JtagStm32(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::Rtc8564(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::Mlx90614(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::Mxc6225xu(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::Nunchuk(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::Pan1321(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::Adns5020(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::SpiFlash(c) => c.parent_id = Some(parent_id),
+            DecoderConfig::Edid(c) => c.parent_id = Some(parent_id),
+            #[cfg(test)]
+            DecoderConfig::TestStacked(c) => c.parent_id = Some(parent_id),
+            _ => {}
         }
     }
 
     /// Protocol identifier consumed by a stacked native decoder (e.g. `"i2c"`, `"spi"`, `"uart"`).
     pub fn input_protocol(&self) -> Option<&'static str> {
-        #[cfg(test)]
-        if let DecoderConfig::TestStacked(c) = self {
-            return Some(match c.input_protocol.as_str() {
+        match self {
+            DecoderConfig::I2cFilter(_)
+            | DecoderConfig::Rtc8564(_)
+            | DecoderConfig::Mlx90614(_)
+            | DecoderConfig::Mxc6225xu(_)
+            | DecoderConfig::Nunchuk(_)
+            | DecoderConfig::Edid(_) => Some("i2c"),
+            DecoderConfig::JtagStm32(_) => Some("jtag"),
+            DecoderConfig::Pan1321(_) => Some("uart"),
+            DecoderConfig::Adns5020(_) | DecoderConfig::SpiFlash(_) => Some("spi"),
+            #[cfg(test)]
+            DecoderConfig::TestStacked(c) => Some(match c.input_protocol.as_str() {
                 "i2c" => "i2c",
                 "test_mid" => "test_mid",
                 _ => "test",
-            });
+            }),
+            _ => None,
         }
-        None
     }
 
     /// Decode structured `ProtocolFrame`s produced by a parent decoder, returning both
@@ -334,12 +443,24 @@ impl DecoderConfig {
         cancel: &AtomicBool,
     ) -> (Vec<Vec<Annotation>>, Vec<ProtocolFrame>) {
         let mut rows: Vec<Vec<Annotation>> = vec![Vec::new(); self.rows().len()];
-        #[allow(unused_mut)]
         let mut frames: Vec<ProtocolFrame> = Vec::new();
-        let _ = (samplerate, total_samples, parent_frames, cancel);
-        #[cfg(test)]
-        if let DecoderConfig::TestStacked(c) = self {
-            c.decode_stacked(samplerate, total_samples, parent_frames, cancel, &mut rows, &mut frames);
+        let _ = (samplerate, total_samples);
+        match self {
+            DecoderConfig::I2cFilter(c) => i2cfilter::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::JtagStm32(c) => jtag_stm32::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::Rtc8564(c) => rtc8564::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::Mlx90614(c) => mlx90614::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::Mxc6225xu(c) => mxc6225xu::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::Nunchuk(c) => nunchuk::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::Pan1321(c) => pan1321::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::Adns5020(c) => adns5020::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::SpiFlash(c) => spiflash::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            DecoderConfig::Edid(c) => edid::decode_stacked(c, parent_frames, cancel, &mut rows, &mut frames),
+            #[cfg(test)]
+            DecoderConfig::TestStacked(c) => {
+                c.decode_stacked(samplerate, total_samples, parent_frames, cancel, &mut rows, &mut frames);
+            }
+            _ => {}
         }
         for r in &mut rows {
             r.sort_by_key(|a| a.start);
@@ -376,6 +497,16 @@ impl DecoderConfig {
             DecoderConfig::Parallel(c) => parallel::decode(c, snap, cancel, &mut out),
             DecoderConfig::Ws2812(c) => ws2812::decode(c, snap, cancel, &mut out),
             DecoderConfig::Pwm(c) => pwm::decode(c, snap, cancel, &mut out),
+            DecoderConfig::I2cFilter(_)
+            | DecoderConfig::JtagStm32(_)
+            | DecoderConfig::Rtc8564(_)
+            | DecoderConfig::Mlx90614(_)
+            | DecoderConfig::Mxc6225xu(_)
+            | DecoderConfig::Nunchuk(_)
+            | DecoderConfig::Pan1321(_)
+            | DecoderConfig::Adns5020(_)
+            | DecoderConfig::SpiFlash(_)
+            | DecoderConfig::Edid(_) => {}
             #[cfg(test)]
             DecoderConfig::TestStacked(_) => {}
         }
@@ -928,5 +1059,133 @@ mod tests {
         assert_eq!(q_out[0].class, class::DENSE);
         assert_eq!(q_out[1].text, "0x50");
         assert_eq!(q_out[2].class, class::DENSE);
+    }
+
+    #[test]
+    fn multilevel_i2c_i2cfilter_edid_and_mxc6225xu_chains() {
+        use crate::capture::Capture;
+        let cancel = AtomicBool::new(false);
+
+        // Build a raw digital I2C waveform containing:
+        // 1) A transaction for MXC6225XU (0x15): write reg 0x02, Sr, read 0x1A
+        // 2) A transaction for EDID (0x50): write offset 0x00, Sr, read 128-byte EDID
+        let mut buf: Vec<u8> = Vec::new();
+        let push = |buf: &mut Vec<u8>, scl: u8, sda: u8, n: usize| {
+            buf.extend(std::iter::repeat(scl | (sda << 1)).take(n));
+        };
+        let i2c_start = |buf: &mut Vec<u8>| {
+            push(buf, 1, 1, 4);
+            push(buf, 1, 0, 4);
+            push(buf, 0, 0, 4);
+        };
+        let i2c_stop = |buf: &mut Vec<u8>| {
+            push(buf, 0, 0, 4);
+            push(buf, 1, 0, 4);
+            push(buf, 1, 1, 8);
+        };
+        let i2c_byte = |buf: &mut Vec<u8>, byte: u8, ack: bool| {
+            for b in (0..8).rev() {
+                let bit = (byte >> b) & 1;
+                push(buf, 0, bit, 3);
+                push(buf, 1, bit, 3);
+                push(buf, 0, bit, 2);
+            }
+            let ack_bit = if ack { 0 } else { 1 };
+            push(buf, 0, ack_bit, 3);
+            push(buf, 1, ack_bit, 3);
+            push(buf, 0, ack_bit, 2);
+        };
+
+        // Transaction 1: MXC6225XU @ 0x15
+        i2c_start(&mut buf);
+        i2c_byte(&mut buf, (0x15 << 1) | 0, true);
+        i2c_byte(&mut buf, 0x02, true);
+        i2c_start(&mut buf); // Sr
+        i2c_byte(&mut buf, (0x15 << 1) | 1, true);
+        i2c_byte(&mut buf, 0x1A, false);
+        i2c_stop(&mut buf);
+
+        // Transaction 2: EDID @ 0x50 (valid 128-byte block for SAM)
+        let mut edid = [0u8; 128];
+        edid[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
+        edid[8] = 0x4C;
+        edid[9] = 0x2D; // SAM
+        edid[18] = 1;
+        edid[19] = 3;
+        let sum: u8 = edid[..127].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        edid[127] = sum.wrapping_neg();
+
+        i2c_start(&mut buf);
+        i2c_byte(&mut buf, (0x50 << 1) | 0, true);
+        i2c_byte(&mut buf, 0x00, true);
+        i2c_start(&mut buf); // Sr
+        i2c_byte(&mut buf, (0x50 << 1) | 1, true);
+        for (idx, &b) in edid.iter().enumerate() {
+            i2c_byte(&mut buf, b, idx + 1 < edid.len());
+        }
+        i2c_stop(&mut buf);
+
+        let cap = Capture::new(1_000_000, 2);
+        cap.append(&buf);
+        let snap = cap.snapshot();
+
+        // Level 1: I2C
+        let i2c_cfg = DecoderConfig::I2c(I2cConfig { scl: 0, sda: 1, format: Format::Hex });
+        let (_i2c_rows, i2c_frames) = i2c_cfg.decode_with_frames(&snap, &cancel);
+
+        // Level 2 -> 3 chain A: i2c -> i2cfilter(0x50) -> edid
+        let filt_edid = DecoderConfig::I2cFilter(I2cFilterConfig {
+            parent_id: Some(0),
+            address: 0x50,
+            direction: "both".into(),
+        });
+        assert!(filt_edid.is_stacked());
+        assert_eq!(filt_edid.input_protocol(), Some("i2c"));
+        assert_eq!(filt_edid.output_protocol(), Some("i2c"));
+        let (_f_rows, filt_edid_frames) = filt_edid.decode_stacked(snap.meta.samplerate, snap.len, &i2c_frames, &cancel);
+        let edid_cfg = DecoderConfig::Edid(EdidConfig { parent_id: Some(1) });
+        let (edid_rows, _) = edid_cfg.decode_stacked(snap.meta.samplerate, snap.len, &filt_edid_frames, &cancel);
+        assert!(edid_rows[0].iter().any(|a| a.text.contains("SAM (Samsung Electric Company)")));
+        assert!(edid_rows[0].iter().any(|a| a.text.contains("(OK)")));
+
+        // Level 2 -> 3 chain B: i2c -> i2cfilter(0x15) -> mxc6225xu
+        let filt_mxc = DecoderConfig::I2cFilter(I2cFilterConfig {
+            parent_id: Some(0),
+            address: 0x15,
+            direction: "both".into(),
+        });
+        let (_fm_rows, filt_mxc_frames) = filt_mxc.decode_stacked(snap.meta.samplerate, snap.len, &i2c_frames, &cancel);
+        let mxc_cfg = DecoderConfig::Mxc6225xu(Mxc6225xuConfig { parent_id: Some(2) });
+        let (mxc_rows, _) = mxc_cfg.decode_stacked(snap.meta.samplerate, snap.len, &filt_mxc_frames, &cancel);
+        assert_eq!(mxc_rows[0].len(), 1);
+        assert!(mxc_rows[0][0].text.contains("STATUS (0x1A)") && mxc_rows[0][0].text.contains("TILT=1"));
+    }
+
+    #[test]
+    fn serde_roundtrips_all_10_stacked_decoder_configs() {
+        let cases = [
+            r#"{"kind":"i2cfilter","parentId":1,"address":80,"direction":"both"}"#,
+            r#"{"kind":"jtag_stm32","parentId":1}"#,
+            r#"{"kind":"rtc8564","parentId":1}"#,
+            r#"{"kind":"mlx90614","parentId":1}"#,
+            r#"{"kind":"mxc6225xu","parentId":1}"#,
+            r#"{"kind":"nunchuk","parentId":1}"#,
+            r#"{"kind":"pan1321","parentId":1}"#,
+            r#"{"kind":"adns5020","parentId":1}"#,
+            r#"{"kind":"spiflash","parentId":1,"chip":"macronix_mx25l1605d"}"#,
+            r#"{"kind":"edid","parentId":1}"#,
+        ];
+        for raw in cases {
+            let mut cfg: DecoderConfig = serde_json::from_str(raw).unwrap_or_else(|e| panic!("failed {raw}: {e}"));
+            assert!(cfg.is_stacked(), "expected stacked for {raw}");
+            assert_eq!(cfg.parent_id(), Some(1), "parent_id for {raw}");
+            assert!(cfg.input_protocol().is_some(), "input_protocol for {raw}");
+            assert!(!cfg.rows().is_empty(), "rows for {raw}");
+            cfg.set_parent_id(42);
+            assert_eq!(cfg.parent_id(), Some(42));
+            let back = serde_json::to_string(&cfg).unwrap();
+            let parsed: DecoderConfig = serde_json::from_str(&back).unwrap();
+            assert_eq!(parsed.parent_id(), Some(42));
+        }
     }
 }
