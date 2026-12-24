@@ -133,17 +133,17 @@ async function importSaleaeFirmware(): Promise<boolean> {
     return true
   } catch (e) {
     const msg = String((e as Error).message ?? e)
-    if (!msg.includes("wasn't found")) {
-      dialog.showErrorBox('Could not import Saleae Logic 8 firmware', msg)
-      return false
-    }
+    const notFound = msg.includes("wasn't found")
+    const locateHint =
+      process.platform === 'linux'
+        ? 'Locate your Saleae Logic 2 AppImage (e.g. Logic-2.x-linux-x64.AppImage), the Logic executable, or libgraph_server_shared.so to import the firmware.'
+        : 'Locate your Saleae Logic 2 application or libgraph_server_shared library to import the firmware.'
     const locate = await dialog.showMessageBox(win, {
-      type: 'warning',
-      message: "Saleae Logic 2 wasn't found automatically",
-      detail:
-        process.platform === 'linux'
-          ? 'Locate your Saleae Logic 2 AppImage (e.g. Logic-2.x-linux-x64.AppImage), the Logic executable, or libgraph_server_shared.so to import the firmware.'
-          : 'Locate your Saleae Logic 2 application or libgraph_server_shared library to import the firmware.',
+      type: notFound ? 'warning' : 'error',
+      message: notFound
+        ? "Saleae Logic 2 wasn't found automatically"
+        : 'Could not import Saleae Logic 8 firmware',
+      detail: notFound ? locateHint : `${msg}\n\n${locateHint}`,
       buttons: ['Locate Logic 2…', 'Cancel'],
       defaultId: 0,
       cancelId: 1
