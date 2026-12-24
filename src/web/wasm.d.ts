@@ -23,6 +23,7 @@ declare module '@edgewise-wasm' {
     burstAt(channel: number, sample: number, max_gap: number, tolerance: number): string
     channelStats(start: number, end: number): string
     autoDetect(): string
+    autoDetectWithNames(channel_names_json: string): string
     detectUartBaud(channel: number, invert: boolean): number | undefined
     findAnomalies(channel_names_json: string, glitch_max_samples: number, limit: number): string
     diagnosticReport(channel_names_json: string): string

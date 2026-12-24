@@ -4,11 +4,14 @@
 
 use crate::capture::{channel_mask, Capture, Snapshot};
 use crate::decoders::{
-    self, can, class, i2c, i2s, onewire, spi, uart, ws2812, Annotation, CanConfig, DecoderConfig, Format, I2cConfig,
-    I2sConfig, I2sVariant, OneWireConfig, Parity, PwmConfig, SpiConfig, UartConfig, Ws2812Config, Ws2812Order,
+    self, can, class, dcf77, i2c, i2s, jtag, onewire, spi, uart, usb_packet, usb_signalling, ws2812, Adns5020Config,
+    Annotation, CanConfig, Dcf77Config, DecoderConfig, EdidConfig, Format, I2cConfig, I2cFilterConfig, I2sConfig,
+    I2sVariant, JtagConfig, JtagStm32Config, Mlx90614Config, Mxc6225xuConfig, NunchukConfig, OneWireConfig,
+    Pan1321Config, Parity, PwmConfig, Rtc8564Config, SpiConfig, SpiFlashConfig, UartConfig, UsbPacketConfig,
+    UsbRequestConfig, UsbSignallingConfig, Ws2812Config, Ws2812Order,
 };
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_STATS_EDGES: usize = 500_000;
@@ -46,6 +49,16 @@ pub struct SuggestedName {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SuggestedStack {
+    pub kind: String,
+    pub label: String,
+    pub reason: String,
+    pub confidence: u8,
+    pub configs: Vec<DecoderConfig>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DetectedProtocol {
     pub kind: String,
     pub label: String,
@@ -54,6 +67,8 @@ pub struct DetectedProtocol {
     pub channels: Vec<u8>,
     pub suggested_names: Vec<SuggestedName>,
     pub config: DecoderConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_stacks: Vec<SuggestedStack>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -740,6 +755,7 @@ fn detect_i2c(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
                         SuggestedName { channel: sda, name: "SDA".into() },
                     ],
                     config: DecoderConfig::I2c(cfg),
+                    suggested_stacks: vec![],
                 },
             ));
         }
@@ -963,6 +979,7 @@ fn detect_i2s(
                         channels: chs,
                         suggested_names: names,
                         config: DecoderConfig::I2s(cfg),
+                        suggested_stacks: vec![],
                     },
                 ));
             }
@@ -1038,9 +1055,96 @@ fn analyze_clock_signal(clk_edges: &[u64]) -> Option<(u64, u64, Vec<(u64, u64)>,
     Some((med_p, p_tol, burst_windows, bursts))
 }
 
-/// Returns true if another unclaimed channel is a twin/echo clock running at the same rate
+/// Soft probe-name hints ONLY for electrically symmetric lines (`MOSI`/`MISO`, `RX`/`TX`,
+/// `TDI`/`TDO`, `DP`/`DM`, 0-lag `TCK`/`RTCK`) and optional JTAG reset attachment.
+/// Never used to override asymmetric physical protocol verification (e.g. swapped I²C SCL/SDA).
+fn norm_probe(names: &[String], ch: u8) -> Option<String> {
+    let raw = names.get(ch as usize)?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(raw.to_ascii_lowercase())
+}
+
+fn probe_hint_spi_data(names: &[String], ch: u8) -> Option<bool> {
+    let n = norm_probe(names, ch)?;
+    let has_mosi = n.contains("mosi") || n.contains("copi") || n == "sdo" || n == "dout" || n.ends_with("_sdo");
+    let has_miso = n.contains("miso") || n.contains("cipo") || n == "sdi" || n == "din" || n.ends_with("_sdi");
+    match (has_mosi, has_miso) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+fn probe_hint_uart_dir(names: &[String], ch: u8) -> Option<&'static str> {
+    let n = norm_probe(names, ch)?;
+    let tokens: Vec<&str> = n.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect();
+    let is_rx = tokens.iter().any(|&t| matches!(t, "rx" | "rxd" | "rx0" | "rx1" | "rx2" | "rx3"))
+        || n.ends_with("rxd");
+    let is_tx = tokens.iter().any(|&t| matches!(t, "tx" | "txd" | "tx0" | "tx1" | "tx2" | "tx3"))
+        || n.ends_with("txd");
+    match (is_rx, is_tx) {
+        (true, false) => Some("RX"),
+        (false, true) => Some("TX"),
+        _ => None,
+    }
+}
+
+fn probe_hint_jtag_data(names: &[String], ch: u8) -> Option<bool> {
+    let n = norm_probe(names, ch)?;
+    let is_tdi = n == "tdi" || n.ends_with("_tdi") || n.ends_with("-tdi") || n.starts_with("tdi");
+    let is_tdo = n == "tdo" || n.ends_with("_tdo") || n.ends_with("-tdo") || n.starts_with("tdo");
+    match (is_tdi, is_tdo) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+fn probe_hint_jtag_clk(names: &[String], ch: u8) -> Option<bool> {
+    let n = norm_probe(names, ch)?;
+    if n.contains("rtck") {
+        return Some(false);
+    }
+    if n == "tck" || n.ends_with("_tck") || n.ends_with("-tck") || n.starts_with("tck") {
+        return Some(true);
+    }
+    None
+}
+
+fn probe_hint_jtag_reset(names: &[String], ch: u8) -> Option<bool> {
+    let n = norm_probe(names, ch)?;
+    let stripped = n.trim_matches(|c: char| c == '#' || c == '!' || c == '_' || c == '-');
+    if stripped.contains("trst") {
+        return Some(true);
+    }
+    if stripped.contains("srst")
+        || matches!(stripped, "rst" | "nrst" | "reset" | "nreset" | "jtag_rst" | "jtag_reset")
+    {
+        return Some(false);
+    }
+    None
+}
+
+fn probe_hint_usb_pin(names: &[String], ch: u8) -> Option<bool> {
+    let n = norm_probe(names, ch)?;
+    let is_dp = matches!(n.as_str(), "dp" | "d+" | "d_p" | "usb_dp" | "usb_d+" | "usb+" | "ud+" | "usbdp")
+        || n.ends_with("_dp")
+        || n.ends_with("d+");
+    let is_dm = matches!(n.as_str(), "dm" | "d-" | "d_m" | "usb_dm" | "usb_d-" | "usb-" | "ud-" | "usbdm")
+        || n.ends_with("_dm")
+        || n.ends_with("d-");
+    match (is_dp, is_dm) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+/// Find another unclaimed channel that is a twin/echo clock running at the same rate
 /// and burst windows as `clk` (e.g. JTAG TCK + RTCK).
-fn has_twin_clock_channel(
+fn find_twin_clock_channel(
     clk: u8,
     clk_edges: &[u64],
     med_p: u64,
@@ -1048,10 +1152,10 @@ fn has_twin_clock_channel(
     burst_windows: &[(u64, u64)],
     candidates: &[u8],
     edge_map: &[Vec<u64>],
-) -> bool {
-    let clk_last = *clk_edges.last().unwrap();
+) -> Option<u8> {
+    let clk_last = *clk_edges.last()?;
     let has_gaps = burst_windows.len() > 1;
-    candidates.iter().any(|&och| {
+    candidates.iter().copied().find(|&och| {
         if och == clk {
             return false;
         }
@@ -1085,6 +1189,20 @@ fn has_twin_clock_channel(
             o_med.abs_diff(med_p) <= p_tol
         }
     })
+}
+
+/// Returns true if another unclaimed channel is a twin/echo clock running at the same rate
+/// and burst windows as `clk` (e.g. JTAG TCK + RTCK).
+fn has_twin_clock_channel(
+    clk: u8,
+    clk_edges: &[u64],
+    med_p: u64,
+    p_tol: u64,
+    burst_windows: &[(u64, u64)],
+    candidates: &[u8],
+    edge_map: &[Vec<u64>],
+) -> bool {
+    find_twin_clock_channel(clk, clk_edges, med_p, p_tol, burst_windows, candidates, edge_map).is_some()
 }
 
 /// Returns true if `ch` is a synchronous data/control line phase-locked to an unclaimed
@@ -1191,6 +1309,7 @@ fn detect_spi(
     stats: &[ChannelStats],
     active: &[u8],
     edge_map: &[Vec<u64>],
+    probe_names: &[String],
     claimed: &mut [bool],
 ) -> Vec<DetectedProtocol> {
     let mut found = Vec::new();
@@ -1454,9 +1573,15 @@ fn detect_spi(
                         }
                     }
                     let mut indexed: Vec<(usize, u8)> = data_chs.iter().copied().enumerate().collect();
+                    let name_rank = |ch: u8| match probe_hint_spi_data(probe_names, ch) {
+                        Some(true) => 0u8,  // MOSI
+                        None => 1u8,
+                        Some(false) => 2u8, // MISO
+                    };
                     indexed.sort_by(|&(ia, ca), &(ib, cb)| {
                         rank_scores[ib]
                             .cmp(&rank_scores[ia])
+                            .then_with(|| name_rank(ca).cmp(&name_rank(cb)))
                             .then_with(|| edge_map[ca as usize].first().cmp(&edge_map[cb as usize].first()))
                             .then_with(|| ca.cmp(&cb))
                     });
@@ -1555,6 +1680,7 @@ fn detect_spi(
                         channels: chs,
                         suggested_names: names,
                         config: DecoderConfig::Spi(cfg),
+                        suggested_stacks: vec![],
                     },
                 ));
             }
@@ -1574,7 +1700,7 @@ fn detect_spi(
 
     // Second pass: detect CS-less SPI (periodic clock bursts or continuous clock paired with
     // edge-synchronized data channel(s)) on any remaining unclaimed channels.
-    found.extend(detect_spi_without_cs(snap, stats, active, edge_map, claimed));
+    found.extend(detect_spi_without_cs(snap, stats, active, edge_map, probe_names, claimed));
     found
 }
 
@@ -1583,6 +1709,7 @@ fn detect_spi_without_cs(
     stats: &[ChannelStats],
     active: &[u8],
     edge_map: &[Vec<u64>],
+    probe_names: &[String],
     claimed: &mut [bool],
 ) -> Vec<DetectedProtocol> {
     let mut found = Vec::new();
@@ -1722,6 +1849,15 @@ fn detect_spi_without_cs(
         let shift_is_leading = shift_on_rising == (cpol == 0);
         let cpha = u8::from(shift_is_leading);
 
+        if data_chs.len() == 2 {
+            let name_rank = |ch: u8| match probe_hint_spi_data(probe_names, ch) {
+                Some(true) => 0u8,
+                None => 1u8,
+                Some(false) => 2u8,
+            };
+            data_chs.sort_by(|&(ca, _), &(cb, _)| name_rank(ca).cmp(&name_rank(cb)).then_with(|| ca.cmp(&cb)));
+        }
+
         let mosi = data_chs.first().map(|&(c, _)| c);
         let miso = data_chs.get(1).map(|&(c, _)| c);
         let cfg = SpiConfig {
@@ -1776,6 +1912,7 @@ fn detect_spi_without_cs(
                 channels: chs,
                 suggested_names: names,
                 config: DecoderConfig::Spi(cfg),
+                suggested_stacks: vec![],
             },
         ));
     }
@@ -1873,6 +2010,7 @@ fn detect_ws2812(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed:
                 channels: vec![ch],
                 suggested_names: vec![SuggestedName { channel: ch, name: "LED".into() }],
                 config: DecoderConfig::Ws2812(cfg),
+                suggested_stacks: vec![],
             });
         }
     }
@@ -1920,6 +2058,7 @@ fn detect_onewire(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed
                 channels: vec![ch],
                 suggested_names: vec![SuggestedName { channel: ch, name: "1W".into() }],
                 config: DecoderConfig::OneWire(cfg),
+                suggested_stacks: vec![],
             });
         }
     }
@@ -1971,6 +2110,7 @@ fn detect_can(snap: &Snapshot, active: &[u8], edge_map: &[Vec<u64>], claimed: &m
                     channels: vec![ch],
                     suggested_names: vec![SuggestedName { channel: ch, name: "CAN".into() }],
                     config: DecoderConfig::Can(cfg),
+                    suggested_stacks: vec![],
                 });
                 break;
             }
@@ -2012,14 +2152,1194 @@ fn detect_pwm(stats: &[ChannelStats], claimed: &mut [bool]) -> Vec<DetectedProto
                     name: if st.activity_kind == "Clock" { "CLK" } else { "PWM" }.into(),
                 }],
                 config: DecoderConfig::Pwm(PwmConfig { channel: ch, active_high: true }),
+                suggested_stacks: vec![],
             });
         }
     }
     found
 }
 
+fn detect_usb(
+    snap: &Snapshot,
+    active: &[u8],
+    edge_map: &[Vec<u64>],
+    probe_names: &[String],
+    claimed: &mut [bool],
+) -> Vec<DetectedProtocol> {
+    let mut found = Vec::new();
+    let rate = snap.meta.samplerate as f64;
+    // Low-Speed (1.5 Mbps) requires >= 2.25 MHz (bit_width >= 1.5); Full-Speed (12 Mbps) requires >= 18 MHz.
+    if rate < 2_250_000.0 {
+        return found;
+    }
+    let rem: Vec<u8> = active
+        .iter()
+        .copied()
+        .filter(|&c| !claimed[c as usize] && edge_map[c as usize].len() >= 16)
+        .collect();
+    if rem.len() < 2 {
+        return found;
+    }
+
+    let mut best_matches: Vec<(i64, u8, u8, DetectedProtocol)> = Vec::new();
+
+    for i in 0..rem.len() {
+        let a = rem[i];
+        let ea = edge_map[a as usize].len();
+        for &b in &rem[(i + 1)..] {
+            let eb = edge_map[b as usize].len();
+            if ea.max(eb) > ea.min(eb).saturating_mul(3).saturating_add(32) {
+                continue;
+            }
+            let a_m = channel_mask(a);
+            let b_m = channel_mask(b);
+            let mask = a_m | b_m;
+
+            // Quick differential integrity pre-filter over the first ~600 combined transitions:
+            // USB spends almost all its time in differential J/K states with brief SE0 EOP/reset
+            // and virtually no sustained SE1=(1,1) states.
+            let mut pos = 0u64;
+            let mut prev_v = snap.get(0);
+            let mut edges = 0usize;
+            let mut diff_transitions = 0usize;
+            let mut se1_long = 0usize;
+            let mut min_diff_pulse = u64::MAX;
+            let skew_max = ((rate / 12_000_000.0) * 0.4).ceil().max(2.0) as u64;
+
+            while let Some(e) = snap.next_change(mask, pos) {
+                let dur = e.saturating_sub(pos);
+                let pa = (prev_v & a_m) != 0;
+                let pb = (prev_v & b_m) != 0;
+                if pa != pb {
+                    diff_transitions += 1;
+                    if dur >= 2 {
+                        min_diff_pulse = min_diff_pulse.min(dur);
+                    }
+                } else if pa && pb && dur > skew_max {
+                    se1_long += 1;
+                }
+                prev_v = snap.get(e);
+                pos = e;
+                edges += 1;
+                if edges >= 600 {
+                    break;
+                }
+            }
+            if diff_transitions < 16 || se1_long * 10 > diff_transitions {
+                continue;
+            }
+
+            let min_pulse_ns = if min_diff_pulse < u64::MAX {
+                min_diff_pulse as f64 * 1e9 / rate
+            } else {
+                1000.0
+            };
+
+            let mut speeds: Vec<&'static str> = Vec::new();
+            if rate >= 18_000_000.0 && min_pulse_ns <= 300.0 {
+                speeds.push("full-speed");
+            }
+            if rate >= 2_250_000.0 && min_pulse_ns >= 250.0 {
+                speeds.push("low-speed");
+            }
+            if speeds.is_empty() {
+                if rate >= 18_000_000.0 {
+                    speeds.push("full-speed");
+                } else {
+                    speeds.push("low-speed");
+                }
+            }
+
+            for &speed_str in &speeds {
+                for &(dp, dm) in &[(a, b), (b, a)] {
+                    let cfg = UsbSignallingConfig {
+                        dp,
+                        dm,
+                        signalling: speed_str.into(),
+                    };
+                    let cancel = AtomicBool::new(false);
+                    let mut frames = Vec::new();
+                    let mut sops = 0usize;
+                    let mut eops = 0usize;
+                    let mut resets = 0usize;
+                    let mut stuff_errs = 0usize;
+                    let mut se1_errs = 0usize;
+
+                    usb_signalling::decode_with_frames(
+                        &cfg,
+                        snap,
+                        &cancel,
+                        &mut |_| {},
+                        &mut |f| {
+                            if let Some(tag) = f.data.get(0).and_then(|v| v.as_str()) {
+                                match tag {
+                                    "SOP" => sops += 1,
+                                    "EOP" => eops += 1,
+                                    "RESET" => resets += 1,
+                                    "STUFF BIT ERROR" => stuff_errs += 1,
+                                    "SE1" => se1_errs += 1,
+                                    _ => {}
+                                }
+                            }
+                            frames.push(f);
+                            if frames.len() >= 4500 || eops >= 48 {
+                                cancel.store(true, Ordering::Relaxed);
+                            }
+                        },
+                    );
+                    if sops < 2 || eops < 2 {
+                        continue;
+                    }
+
+                    let pkt_cancel = AtomicBool::new(false);
+                    let mut pkt_rows = vec![Vec::new(); 3];
+                    let mut pkt_frames = Vec::new();
+                    usb_packet::decode_stacked(
+                        &UsbPacketConfig::default(),
+                        &frames,
+                        &pkt_cancel,
+                        &mut pkt_rows,
+                        &mut pkt_frames,
+                    );
+
+                    let mut valid_crc_pkts = 0usize;
+                    let mut valid_hs_pkts = 0usize;
+                    for pf in &pkt_frames {
+                        if pf.data.get(0).and_then(|v| v.as_str()) != Some("PACKET") {
+                            continue;
+                        }
+                        if let Some(obj) = pf.data.get(1).and_then(|v| v.as_object()) {
+                            let pid = obj.get("pid").and_then(|v| v.as_str()).unwrap_or("");
+                            let crc_ok = obj.get("crc_ok").and_then(|v| v.as_bool());
+                            if crc_ok == Some(true) {
+                                valid_crc_pkts += 1;
+                            } else if matches!(pid, "ACK" | "NAK" | "STALL" | "NYET") {
+                                valid_hs_pkts += 1;
+                            }
+                        }
+                    }
+                    let total_valid = valid_crc_pkts + valid_hs_pkts;
+                    let err_anns = pkt_rows[2].len();
+                    if valid_crc_pkts < 1 || total_valid < 2 {
+                        continue;
+                    }
+                    if err_anns > total_valid || se1_errs * 4 > total_valid {
+                        continue;
+                    }
+
+                    // Soft probe-name tie-breaker (+1 each, never overrides even 1 valid CRC packet).
+                    let name_bonus = i64::from(probe_hint_usb_pin(probe_names, dp) == Some(true))
+                        + i64::from(probe_hint_usb_pin(probe_names, dm) == Some(false));
+
+                    let score = (valid_crc_pkts as i64) * 50
+                        + (valid_hs_pkts as i64) * 20
+                        + (resets.min(4) as i64) * 5
+                        - (err_anns as i64) * 30
+                        - (stuff_errs as i64) * 20
+                        - (se1_errs as i64) * 25
+                        + name_bonus;
+
+                    let speed_label = if speed_str == "full-speed" { "Full-Speed (12 Mbps)" } else { "Low-Speed (1.5 Mbps)" };
+                    let conf = (90 + (valid_crc_pkts.min(8) as u8) + if err_anns == 0 { 2 } else { 0 }).min(99);
+
+                    best_matches.push((
+                        score,
+                        dp,
+                        dm,
+                        DetectedProtocol {
+                            kind: "usb_signalling".into(),
+                            label: format!("USB · {speed_label}"),
+                            detail: format!("D+ D{dp}, D- D{dm} · {total_valid} valid packets ({valid_crc_pkts} CRC OK)"),
+                            confidence: conf,
+                            channels: vec![dp, dm],
+                            suggested_names: vec![
+                                SuggestedName { channel: dp, name: "DP".into() },
+                                SuggestedName { channel: dm, name: "DM".into() },
+                            ],
+                            config: DecoderConfig::UsbSignalling(cfg),
+                            suggested_stacks: vec![],
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    best_matches.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, dp, dm, proto) in best_matches {
+        if claimed[dp as usize] || claimed[dm as usize] {
+            continue;
+        }
+        claimed[dp as usize] = true;
+        claimed[dm as usize] = true;
+        found.push(proto);
+    }
+    found
+}
+
+fn detect_jtag(
+    snap: &Snapshot,
+    stats: &[ChannelStats],
+    active: &[u8],
+    edge_map: &[Vec<u64>],
+    probe_names: &[String],
+    claimed: &mut [bool],
+) -> Vec<DetectedProtocol> {
+    let mut found = Vec::new();
+    let rem: Vec<u8> = active.iter().copied().filter(|&c| !claimed[c as usize]).collect();
+    if rem.len() < 3 {
+        return found;
+    }
+    let rate = snap.meta.samplerate as f64;
+    let mut best_matches: Vec<(i64, Vec<u8>, Option<u8>, DetectedProtocol)> = Vec::new();
+
+    for &clk in &rem {
+        let clk_edges = &edge_map[clk as usize];
+        let Some((med_p, p_tol, burst_windows, _)) = analyze_clock_signal(clk_edges) else {
+            continue;
+        };
+        let clk_m = channel_mask(clk);
+        let clk_last = *clk_edges.last().unwrap();
+
+        // Check for a twin/echo clock channel (e.g. JTAG TCK + RTCK).
+        // Compare burst-start timestamps (not wrapped in-burst edges, which alias when RTCK
+        // lags TCK by > 180° near Nyquist): TCK must initiate each burst <= RTCK.
+        let twin = find_twin_clock_channel(clk, clk_edges, med_p, p_tol, &burst_windows, &rem, edge_map);
+        if let Some(och) = twin {
+            let och_edges = &edge_map[och as usize];
+            let burst_gap = med_p.saturating_mul(3).max(6);
+            let collect_burst_starts = |es: &[u64]| -> Vec<u64> {
+                let mut starts = Vec::new();
+                if let Some(&first) = es.first() {
+                    starts.push(first);
+                }
+                for w in es.windows(2) {
+                    if w[1] - w[0] > burst_gap {
+                        starts.push(w[1]);
+                    }
+                }
+                starts
+            };
+            let clk_bs = collect_burst_starts(clk_edges);
+            let och_bs = collect_burst_starts(och_edges);
+            let mut twin_lags = 0usize;
+            let mut clk_lags = 0usize;
+            let match_win = med_p.saturating_mul(2).max(4);
+            for &cb in clk_bs.iter().take(64) {
+                let idx = och_bs.partition_point(|&ob| ob < cb);
+                let mut best_pair: Option<(u64, i64)> = None;
+                for &cand in &och_bs[idx.saturating_sub(1)..(idx + 2).min(och_bs.len())] {
+                    let dist = cand.abs_diff(cb);
+                    if dist <= match_win {
+                        let signed = cand as i64 - cb as i64;
+                        if best_pair.map_or(true, |(bd, _)| dist < bd) {
+                            best_pair = Some((dist, signed));
+                        }
+                    }
+                }
+                if let Some((_, signed)) = best_pair {
+                    if signed > 0 {
+                        twin_lags += 1;
+                    } else if signed < 0 {
+                        clk_lags += 1;
+                    }
+                }
+            }
+            if clk_lags > twin_lags {
+                continue; // `clk` lags `och` at burst starts, so `och` is TCK and `clk` is RTCK
+            }
+            if clk_lags == twin_lags {
+                // Soft tie-breaker at 0-sample lag quantization (e.g. 4 MHz capture of 1 MHz JTAG).
+                let c_hint = probe_hint_jtag_clk(probe_names, clk);
+                let o_hint = probe_hint_jtag_clk(probe_names, och);
+                let prefer_och = match (c_hint, o_hint) {
+                    (Some(true), _) => false,
+                    (_, Some(true)) => true,
+                    (Some(false), _) => true,
+                    (_, Some(false)) => false,
+                    _ => och < clk,
+                };
+                if prefer_och {
+                    continue;
+                }
+            }
+        }
+
+        // Collect unclaimed synchronous lines phase-locked to `clk` (TCK).
+        // Allow >= 2 edges so short single-scan captures (e.g. irscan_drscan TDI with 2 edges) qualify.
+        let near_tol = (med_p / 2 + 1).max(3);
+        let mut sync_lines: Vec<u8> = Vec::new();
+        for &dch in &rem {
+            if dch == clk || Some(dch) == twin {
+                continue;
+            }
+            if stats[dch as usize].activity_kind == "Clock" {
+                continue;
+            }
+            let de = &edge_map[dch as usize];
+            if de.len() < 2 {
+                continue;
+            }
+            let in_clk_span = de.iter().filter(|&&e| e <= clk_last + med_p).count();
+            if in_clk_span > clk_edges.len() * 3 / 4 + 4 {
+                continue;
+            }
+            let probe_limit = de.len().min(128);
+            let mut near_tck = 0usize;
+            for &e in de.iter().take(probe_limit) {
+                let prev_ok = snap.prev_change(clk_m, e).is_some_and(|ce| e - ce <= near_tol);
+                let next_ok = snap.next_change(clk_m, e).is_some_and(|ce| ce - e <= near_tol);
+                if prev_ok || next_ok {
+                    near_tck += 1;
+                }
+            }
+            if near_tck >= 2 && near_tck * 100 >= probe_limit * 70 {
+                sync_lines.push(dch);
+            }
+        }
+        if sync_lines.len() < 2 {
+            continue;
+        }
+
+        // Collect rising edges of `clk` (up to 3000) for fast IEEE 1149.1 TAP FSM evaluation.
+        let mut tck_rises: Vec<u64> = Vec::with_capacity(clk_edges.len() / 2 + 1);
+        for &e in clk_edges {
+            if (snap.get(e) & clk_m) != 0 {
+                tck_rises.push(e);
+                if tck_rises.len() >= 3000 {
+                    break;
+                }
+            }
+        }
+        if tck_rises.len() < 16 {
+            continue;
+        }
+        let rise_last = *tck_rises.last().unwrap();
+
+        // Group `tck_rises` into idle-separated bursts (> 16 TCK periods of silence)
+        // so burst-entry patterns (TMS `100` / `1100` from RUN-TEST/IDLE) can be scored
+        // and a single aliased clock during reset cannot desync subsequent bursts.
+        let long_gap = med_p.saturating_mul(16).max(32);
+        let mut rise_bursts: Vec<&[u64]> = Vec::new();
+        let mut rb_start = 0usize;
+        for i in 1..tck_rises.len() {
+            if tck_rises[i] - tck_rises[i - 1] > long_gap {
+                rise_bursts.push(&tck_rises[rb_start..i]);
+                rb_start = i;
+            }
+        }
+        rise_bursts.push(&tck_rises[rb_start..]);
+
+        // Evaluate each candidate `tms` in `sync_lines` by simulating the IEEE 1149.1 TAP FSM
+        // and measuring how cleanly the remaining sync lines shift inside SHIFT-IR / SHIFT-DR.
+        #[allow(clippy::type_complexity)]
+        let mut best_tms: Option<(i64, u8, Vec<(u8, usize, usize)>, usize, usize)> = None;
+
+        for &tms in &sync_lines {
+            let tms_m = channel_mask(tms);
+            let others: Vec<u8> = sync_lines.iter().copied().filter(|&c| c != tms).collect();
+            let other_masks: Vec<u64> = others.iter().map(|&c| channel_mask(c)).collect();
+
+            let mut all_spans: Vec<(u64, u64)> = Vec::new();
+            let mut ir_scans = 0usize;
+            let mut dr_scans = 0usize;
+            let mut reset_cycles = 0usize;
+            let mut pause_cycles = 0usize;
+            let mut burst_entry_hits = 0usize;
+            let mut burst_entry_total = 0usize;
+            let mut capture_ir_01: Vec<usize> = vec![0; others.len()];
+
+            for burst in &rise_bursts {
+                if burst.len() >= 4 {
+                    burst_entry_total += 1;
+                    let b0 = (snap.get(burst[0]) & tms_m) != 0;
+                    let b1 = (snap.get(burst[1]) & tms_m) != 0;
+                    let b2 = (snap.get(burst[2]) & tms_m) != 0;
+                    let b3 = (snap.get(burst[3]) & tms_m) != 0;
+                    let pre_s = burst[0].saturating_sub(med_p.saturating_mul(4).max(8));
+                    let pre_low = (snap.get(pre_s) & tms_m) == 0;
+                    // Standard JTAG scan entry from RUN-TEST/IDLE: DR=`100` or IR=`1100`, with TMS idle low.
+                    if pre_low && ((b0 && !b1 && !b2) || (b0 && b1 && !b2 && !b3)) {
+                        burst_entry_hits += 1;
+                    }
+                }
+
+                let mut state = jtag::TapState::RunTestIdle;
+                let mut shift_start: Option<u64> = None;
+                let mut cur_shift_seg: Option<u64> = None;
+                let mut shift_len = 0usize;
+                let mut shift_bits_lsb: Vec<Vec<u8>> = vec![Vec::new(); others.len()];
+
+                for &e in *burst {
+                    let v = snap.get(e);
+                    if matches!(state, jtag::TapState::ShiftIr | jtag::TapState::ShiftDr) {
+                        if shift_start.is_none() {
+                            shift_start = Some(e);
+                            shift_len = 0;
+                            for buf in &mut shift_bits_lsb {
+                                buf.clear();
+                            }
+                        }
+                        if cur_shift_seg.is_none() {
+                            cur_shift_seg = Some(e);
+                        }
+                        shift_len += 1;
+                        for (oi, &om) in other_masks.iter().enumerate() {
+                            if shift_bits_lsb[oi].len() < 64 {
+                                shift_bits_lsb[oi].push(u8::from((v & om) != 0));
+                            }
+                        }
+                    } else if state == jtag::TapState::TestLogicReset {
+                        reset_cycles += 1;
+                    } else if matches!(state, jtag::TapState::PauseDr | jtag::TapState::PauseIr) {
+                        pause_cycles += 1;
+                    }
+
+                    let tms_v = (v & tms_m) != 0;
+                    let next_state = state.next(tms_v);
+                    if matches!(state, jtag::TapState::ShiftIr | jtag::TapState::ShiftDr)
+                        && !matches!(next_state, jtag::TapState::ShiftIr | jtag::TapState::ShiftDr)
+                    {
+                        if let Some(seg_s) = cur_shift_seg.take() {
+                            all_spans.push((seg_s, e));
+                        }
+                    }
+                    match next_state {
+                        jtag::TapState::TestLogicReset | jtag::TapState::CaptureIr | jtag::TapState::CaptureDr => {
+                            shift_start = None;
+                            cur_shift_seg = None;
+                            shift_len = 0;
+                            for buf in &mut shift_bits_lsb {
+                                buf.clear();
+                            }
+                        }
+                        jtag::TapState::UpdateIr => {
+                            if shift_start.take().is_some() && (2..=64).contains(&shift_len) {
+                                ir_scans += 1;
+                                for (oi, buf) in shift_bits_lsb.iter().enumerate() {
+                                    // IEEE 1149.1 §7.1.1(d): CAPTURE-IR loads '01' into the 2 LSBs of TDO.
+                                    if buf.len() >= 2 && buf[0] == 1 && buf[1] == 0 {
+                                        capture_ir_01[oi] += 1;
+                                    }
+                                }
+                            }
+                            shift_len = 0;
+                        }
+                        jtag::TapState::UpdateDr => {
+                            if shift_start.take().is_some() && shift_len >= 2 {
+                                dr_scans += 1;
+                            }
+                            shift_len = 0;
+                        }
+                        _ => {}
+                    }
+                    state = next_state;
+                }
+                if let (Some(seg_s), Some(&last_e)) = (cur_shift_seg.take(), burst.last()) {
+                    all_spans.push((seg_s, last_e));
+                }
+            }
+
+            if ir_scans + dr_scans == 0 {
+                continue;
+            }
+
+            all_spans.sort_unstable_by_key(|s| s.0);
+
+            let span_pad = med_p.saturating_mul(2).max(4);
+            let mut total_in = 0usize;
+            let mut total_out = 0usize;
+            let mut other_stats: Vec<(u8, usize, usize)> = Vec::with_capacity(others.len());
+
+            for (oi, &och) in others.iter().enumerate() {
+                let oe = &edge_map[och as usize];
+                let mut o_in = 0usize;
+                let mut o_out = 0usize;
+                let mut si = 0usize;
+                for &e in oe.iter().filter(|&&e| e <= rise_last + span_pad).take(512) {
+                    while si < all_spans.len() && all_spans[si].1 + span_pad < e {
+                        si += 1;
+                    }
+                    if si < all_spans.len()
+                        && e + span_pad >= all_spans[si].0
+                        && e <= all_spans[si].1 + span_pad
+                    {
+                        o_in += 1;
+                    } else {
+                        o_out += 1;
+                    }
+                }
+                total_in += o_in;
+                total_out += o_out;
+                other_stats.push((och, o_in, capture_ir_01[oi]));
+            }
+
+            let strong_burst_entry = burst_entry_hits >= 3 && burst_entry_hits * 2 >= burst_entry_total;
+            let min_in_pct = if strong_burst_entry { 40 } else { 60 };
+            if total_in < 2 || total_in * 100 < (total_in + total_out) * min_in_pct {
+                continue;
+            }
+
+            let in_ratio = total_in as f64 / (total_in + total_out).max(1) as f64;
+            let reset_ratio = reset_cycles as f64 / tck_rises.len() as f64;
+            let pause_ratio = pause_cycles as f64 / tck_rises.len() as f64;
+            let entry_ratio = if burst_entry_total > 0 {
+                burst_entry_hits as f64 / burst_entry_total as f64
+            } else {
+                0.0
+            };
+            let max_cap01 = capture_ir_01.iter().copied().max().unwrap_or(0);
+            let score = (in_ratio * 1000.0) as i64
+                + (entry_ratio * 450.0) as i64
+                + (ir_scans.min(30) as i64) * 20
+                + (dr_scans.min(30) as i64) * 15
+                + (max_cap01.min(20) as i64) * 40
+                - (total_out.min(100) as i64) * 8
+                - (reset_ratio * 350.0) as i64
+                - (pause_ratio * 500.0) as i64
+                + if sync_lines.len() >= 3 { 150 } else { 0 };
+
+            if best_tms.as_ref().map_or(true, |b| score > b.0) {
+                best_tms = Some((score, tms, other_stats, ir_scans, dr_scans));
+            }
+        }
+
+        let Some((tms_score, tms, mut other_stats, ir_scans, dr_scans)) = best_tms else {
+            continue;
+        };
+
+        // Pick top 2 data lines by activity inside SHIFT-IR/SHIFT-DR spans.
+        other_stats.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        other_stats.truncate(2);
+
+        // Assign TDI vs TDO: physical IEEE 1149.1 CAPTURE-IR `..01` first, then soft probe-name tie-breaker.
+        let (tdi, tdo) = match other_stats.as_slice() {
+            [(ca, _, cap_a), (cb, _, cap_b)] => {
+                if cap_a > cap_b {
+                    (Some(*cb), Some(*ca))
+                } else if cap_b > cap_a {
+                    (Some(*ca), Some(*cb))
+                } else {
+                    match (probe_hint_jtag_data(probe_names, *ca), probe_hint_jtag_data(probe_names, *cb)) {
+                        (Some(true), _) | (_, Some(false)) => (Some(*ca), Some(*cb)),
+                        (_, Some(true)) | (Some(false), _) => (Some(*cb), Some(*ca)),
+                        _ => (Some((*ca).min(*cb)), Some((*ca).max(*cb))),
+                    }
+                }
+            }
+            [(ca, _, cap_a)] => {
+                if *cap_a > 0 || probe_hint_jtag_data(probe_names, *ca) == Some(false) {
+                    (None, Some(*ca))
+                } else {
+                    (Some(*ca), None)
+                }
+            }
+            _ => (None, None),
+        };
+
+        // Attach optional active-low TRST / SRST when cleanly indicated by probe name & idle-high profile.
+        let mut trst: Option<u8> = None;
+        let mut srst: Option<u8> = None;
+        for st in stats {
+            let ch = st.channel;
+            if claimed[ch as usize]
+                || ch == clk
+                || ch == tms
+                || Some(ch) == tdi
+                || Some(ch) == tdo
+                || Some(ch) == twin
+            {
+                continue;
+            }
+            if st.edges <= 10 && st.duty_pct.unwrap_or(0.0) >= 50.0 {
+                match probe_hint_jtag_reset(probe_names, ch) {
+                    Some(true) if trst.is_none() => trst = Some(ch),
+                    Some(false) if srst.is_none() => srst = Some(ch),
+                    _ => {}
+                }
+            }
+        }
+
+        let cfg = JtagConfig {
+            tdi,
+            tdo,
+            tck: clk,
+            tms,
+            trst,
+            srst,
+            format: Format::Hex,
+        };
+
+        // Confirm with native JTAG decoder (capped for speed on huge captures).
+        let cancel = AtomicBool::new(false);
+        let mut shift_anns = 0usize;
+        jtag::decode_with_frames(
+            &cfg,
+            snap,
+            &cancel,
+            &mut |a| {
+                if a.row == 0 || a.row == 1 {
+                    shift_anns += 1;
+                    if shift_anns >= 200 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            },
+            &mut |_| {},
+        );
+        if shift_anns == 0 {
+            continue;
+        }
+
+        let hz = rate / med_p as f64;
+        let mut chs = vec![clk, tms];
+        let mut s_names = vec![
+            SuggestedName { channel: clk, name: "TCK".into() },
+            SuggestedName { channel: tms, name: "TMS".into() },
+        ];
+        if let Some(c) = tdi {
+            chs.push(c);
+            s_names.push(SuggestedName { channel: c, name: "TDI".into() });
+        }
+        if let Some(c) = tdo {
+            chs.push(c);
+            s_names.push(SuggestedName { channel: c, name: "TDO".into() });
+        }
+        if let Some(c) = trst {
+            chs.push(c);
+            s_names.push(SuggestedName { channel: c, name: "TRST".into() });
+        }
+        if let Some(c) = srst {
+            chs.push(c);
+            s_names.push(SuggestedName { channel: c, name: "SRST".into() });
+        }
+
+        let conf = (86
+            + if tdi.is_some() && tdo.is_some() { 6 } else { 0 }
+            + if ir_scans > 0 && dr_scans > 0 { 4 } else { 0 }
+            + if twin.is_some() { 2 } else { 0 })
+        .min(99);
+        let detail = format!("TCK D{clk}, TMS D{tms} · {ir_scans} IR, {dr_scans} DR scans");
+
+        best_matches.push((
+            tms_score + (shift_anns.min(100) as i64) * 5,
+            chs.clone(),
+            twin,
+            DetectedProtocol {
+                kind: "jtag".into(),
+                label: format!("JTAG · {}", fmt_freq_short(hz)),
+                detail,
+                confidence: conf,
+                channels: chs,
+                suggested_names: s_names,
+                config: DecoderConfig::Jtag(cfg),
+                suggested_stacks: vec![],
+            },
+        ));
+    }
+
+    best_matches.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, chs, twin, proto) in best_matches {
+        if chs.iter().any(|&c| claimed[c as usize]) {
+            continue;
+        }
+        for c in chs {
+            claimed[c as usize] = true;
+        }
+        if let Some(rtck) = twin {
+            claimed[rtck as usize] = true;
+        }
+        found.push(proto);
+    }
+    found
+}
+
+fn detect_dcf77(
+    snap: &Snapshot,
+    active: &[u8],
+    edge_map: &[Vec<u64>],
+    claimed: &mut [bool],
+) -> Vec<DetectedProtocol> {
+    let mut found = Vec::new();
+    let rate = snap.meta.samplerate as f64;
+    if rate <= 0.0 || (snap.len as f64 / rate) < 5.0 {
+        return found;
+    }
+
+    for &ch in active {
+        if claimed[ch as usize] {
+            continue;
+        }
+        let edges = &edge_map[ch as usize];
+        if edges.len() < 10 {
+            continue;
+        }
+        let mask = channel_mask(ch);
+        let mut rise: Option<u64> = None;
+        let mut bit0 = 0usize;
+        let mut bit1 = 0usize;
+        let mut non_glitch = 0usize;
+        let mut prev_valid_rise: Option<u64> = None;
+        let mut on_1s = 0usize;
+        let mut on_2s = 0usize;
+        let mut total_steps = 0usize;
+
+        for &e in edges {
+            let high = (snap.get(e) & mask) != 0;
+            if high {
+                rise = Some(e);
+            } else if let Some(r) = rise.take() {
+                let dur_ms = (e - r) as f64 * 1000.0 / rate;
+                if dur_ms < 5.0 {
+                    continue; // ignore brief AM receiver bounce glitches
+                }
+                non_glitch += 1;
+                let is_valid = if (40.0..=160.0).contains(&dur_ms) {
+                    bit0 += 1;
+                    true
+                } else if dur_ms > 160.0 && dur_ms <= 260.0 {
+                    bit1 += 1;
+                    true
+                } else {
+                    false
+                };
+                if is_valid {
+                    if let Some(pr) = prev_valid_rise {
+                        let dt_ms = (r - pr) as f64 * 1000.0 / rate;
+                        if dt_ms >= 500.0 {
+                            total_steps += 1;
+                            if (850.0..=1150.0).contains(&dt_ms) {
+                                on_1s += 1;
+                            } else if (1700.0..=2300.0).contains(&dt_ms) {
+                                on_2s += 1;
+                            }
+                            prev_valid_rise = Some(r);
+                        }
+                    } else {
+                        prev_valid_rise = Some(r);
+                    }
+                }
+            }
+        }
+
+        let valid = bit0 + bit1;
+        if valid < 8
+            || bit0 == 0
+            || bit1 == 0
+            || non_glitch == 0
+            || valid * 10 < non_glitch * 7
+            || total_steps < 6
+            || on_1s < 5
+            || (on_1s + on_2s) * 10 < total_steps * 7
+        {
+            continue;
+        }
+
+        // Verify with native DCF77 decoder (capped via cancel so billion-sample captures finish in < 1 ms).
+        let cfg = Dcf77Config { channel: ch };
+        let cancel = AtomicBool::new(false);
+        let mut bit_anns = 0usize;
+        let mut minute_marks = 0usize;
+        let mut timestamps: Vec<String> = Vec::new();
+        let mut total_anns = 0usize;
+
+        dcf77::decode(&cfg, snap, &cancel, &mut |a| {
+            total_anns += 1;
+            if a.row == 0 {
+                if timestamps.is_empty() {
+                    timestamps.push(a.text.clone());
+                }
+            } else if a.row == 1 && a.text == "Minute mark" {
+                minute_marks += 1;
+            } else if a.row == 2 && a.class != class::WARN {
+                bit_anns += 1;
+            }
+            if total_anns >= 320 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        if bit_anns < 8 {
+            continue;
+        }
+
+        claimed[ch as usize] = true;
+        let conf = (90
+            + if minute_marks > 0 { 5 } else { 0 }
+            + if !timestamps.is_empty() { 4 } else { 0 })
+        .min(99);
+        let detail = if let Some(ts) = timestamps.first() {
+            format!("D{ch} · {bit_anns}+ bits · {ts}")
+        } else if minute_marks > 0 {
+            format!("D{ch} · {bit_anns} bits · {minute_marks} minute mark")
+        } else {
+            format!("D{ch} · {bit_anns} bits (1 Hz PWM)")
+        };
+
+        found.push(DetectedProtocol {
+            kind: "dcf77".into(),
+            label: "DCF77 · 1 Hz".into(),
+            detail,
+            confidence: conf,
+            channels: vec![ch],
+            suggested_names: vec![SuggestedName { channel: ch, name: "DATA".into() }],
+            config: DecoderConfig::Dcf77(cfg),
+            suggested_stacks: vec![],
+        });
+    }
+    found
+}
+
+/// Fingerprint follow-up native stacked decoders from a detected base protocol's decoded frames.
+fn suggest_stacks_for_protocol(snap: &Snapshot, proto: &DetectedProtocol) -> Vec<SuggestedStack> {
+    let mut out = Vec::new();
+    match &proto.config {
+        DecoderConfig::I2c(cfg) => {
+            let cancel = AtomicBool::new(false);
+            let mut frames = Vec::new();
+            i2c::decode_with_frames(
+                cfg,
+                snap,
+                &cancel,
+                &mut |_| {},
+                &mut |f| {
+                    frames.push(f);
+                    if frames.len() >= 800 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                },
+            );
+
+            let mut seen_addrs: HashSet<u8> = HashSet::new();
+            let mut per_addr_bytes: HashMap<u8, Vec<u8>> = HashMap::new();
+            let mut cur_addr: Option<u8> = None;
+            let mut saw_sr = false;
+            let mut cur_cmd: Option<u8> = None;
+            let mut cur_data_after_sr = 0usize;
+            let mut mlx_smbus_match = false;
+            let mut rtc8564_reg_match = false;
+
+            for f in &frames {
+                let Some(tag) = f.data.get(0).and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                match tag {
+                    "START" => {
+                        cur_addr = None;
+                        saw_sr = false;
+                        cur_cmd = None;
+                        cur_data_after_sr = 0;
+                    }
+                    "START REPEAT" => {
+                        saw_sr = true;
+                    }
+                    "STOP" => {
+                        if cur_addr == Some(0x00)
+                            && saw_sr
+                            && cur_cmd.is_some_and(|c| matches!(c, 0x06..=0x08))
+                            && cur_data_after_sr >= 2
+                        {
+                            mlx_smbus_match = true;
+                        }
+                        cur_addr = None;
+                        saw_sr = false;
+                        cur_cmd = None;
+                        cur_data_after_sr = 0;
+                    }
+                    "ADDRESS WRITE" | "ADDRESS READ" => {
+                        if let Some(a) = f.data.get(1).and_then(|v| v.as_u64()) {
+                            let addr = a as u8;
+                            seen_addrs.insert(addr);
+                            cur_addr = Some(addr);
+                        }
+                    }
+                    "DATA WRITE" | "DATA READ" => {
+                        if let (Some(addr), Some(b)) = (cur_addr, f.data.get(1).and_then(|v| v.as_u64())) {
+                            let byte = b as u8;
+                            if tag == "DATA WRITE" && cur_cmd.is_none() && !saw_sr {
+                                cur_cmd = Some(byte);
+                                if addr == 0x51 && byte <= 0x0F {
+                                    rtc8564_reg_match = true;
+                                }
+                            } else if saw_sr {
+                                cur_data_after_sr += 1;
+                            }
+                            let buf = per_addr_bytes.entry(addr).or_default();
+                            if buf.len() < 128 {
+                                buf.push(byte);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if seen_addrs.contains(&0x50) {
+                const EDID_HDR: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
+                let has_edid_hdr = per_addr_bytes
+                    .get(&0x50)
+                    .is_some_and(|bs| bs.windows(8).any(|w| w == EDID_HDR));
+                if has_edid_hdr {
+                    out.push(SuggestedStack {
+                        kind: "edid".into(),
+                        label: "VESA EDID (via I²C Filter 0x50)".into(),
+                        reason: "I²C address 0x50 with VESA EDID header".into(),
+                        confidence: 97,
+                        configs: vec![
+                            DecoderConfig::I2cFilter(I2cFilterConfig {
+                                parent_id: None,
+                                address: 0x50,
+                                direction: "both".into(),
+                            }),
+                            DecoderConfig::Edid(EdidConfig::default()),
+                        ],
+                    });
+                }
+            }
+            if seen_addrs.contains(&0x52) {
+                out.push(SuggestedStack {
+                    kind: "nunchuk".into(),
+                    label: "Wii Nunchuk".into(),
+                    reason: "I²C address 0x52".into(),
+                    confidence: 90,
+                    configs: vec![DecoderConfig::Nunchuk(NunchukConfig::default())],
+                });
+            }
+            if seen_addrs.contains(&0x5A) || mlx_smbus_match {
+                out.push(SuggestedStack {
+                    kind: "mlx90614".into(),
+                    label: "Melexis MLX90614".into(),
+                    reason: if seen_addrs.contains(&0x5A) {
+                        "I²C/SMBus address 0x5A".into()
+                    } else {
+                        "SMBus 0x00 temperature read (RAM 0x06–0x08)".into()
+                    },
+                    confidence: 92,
+                    configs: vec![DecoderConfig::Mlx90614(Mlx90614Config::default())],
+                });
+            }
+            if seen_addrs.contains(&0x51) && rtc8564_reg_match {
+                out.push(SuggestedStack {
+                    kind: "rtc8564".into(),
+                    label: "Epson RTC-8564".into(),
+                    reason: "I²C address 0x51 with RTC register pointers (0x00–0x0F)".into(),
+                    confidence: 90,
+                    configs: vec![DecoderConfig::Rtc8564(Rtc8564Config::default())],
+                });
+            }
+            if seen_addrs.contains(&0x15) {
+                out.push(SuggestedStack {
+                    kind: "mxc6225xu".into(),
+                    label: "MXC6225XU Accelerometer (via I²C Filter 0x15)".into(),
+                    reason: "I²C address 0x15".into(),
+                    confidence: 90,
+                    configs: vec![
+                        DecoderConfig::I2cFilter(I2cFilterConfig {
+                            parent_id: None,
+                            address: 0x15,
+                            direction: "both".into(),
+                        }),
+                        DecoderConfig::Mxc6225xu(Mxc6225xuConfig::default()),
+                    ],
+                });
+            }
+        }
+        DecoderConfig::Spi(cfg) => {
+            if cfg.cs.is_none() && cfg.cpol == 1 && cfg.cpha == 1 && cfg.mosi.is_some() && cfg.miso.is_none() {
+                out.push(SuggestedStack {
+                    kind: "adns5020".into(),
+                    label: "Avago ADNS-5020 / ADNS-2051".into(),
+                    reason: "CS-less 2-wire SPI Mode 3 sensor bus".into(),
+                    confidence: 88,
+                    configs: vec![DecoderConfig::Adns5020(Adns5020Config::default())],
+                });
+            } else if cfg.cs.is_some() && cfg.mosi.is_some() {
+                let cancel = AtomicBool::new(false);
+                let mut frames = Vec::new();
+                spi::decode_with_frames(
+                    cfg,
+                    snap,
+                    &cancel,
+                    &mut |_| {},
+                    &mut |f| {
+                        frames.push(f);
+                        if frames.len() >= 600 {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                    },
+                );
+                let mut saw_jedec_9f = false;
+                let mut tx_start = true;
+                let mut tx_first_bytes: Vec<u8> = Vec::new();
+                for f in &frames {
+                    let Some(tag) = f.data.get(0).and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if tag == "CS-CHANGE" {
+                        tx_start = true;
+                    } else if tag == "DATA" && tx_start {
+                        tx_start = false;
+                        if let Some(mosi_b) = f.data.get(1).and_then(|v| v.as_u64()) {
+                            let cmd = mosi_b as u8;
+                            tx_first_bytes.push(cmd);
+                            if cmd == 0x9F {
+                                saw_jedec_9f = true;
+                            }
+                        }
+                    }
+                }
+                let has_nor_ops = cfg.cpol == 0
+                    && cfg.cpha == 0
+                    && cfg.miso.is_some()
+                    && tx_first_bytes.contains(&0x05)
+                    && tx_first_bytes
+                        .iter()
+                        .any(|&b| matches!(b, 0x06 | 0x03 | 0x02 | 0x20 | 0x52 | 0xD8));
+                if saw_jedec_9f || has_nor_ops {
+                    out.push(SuggestedStack {
+                        kind: "spiflash".into(),
+                        label: "JEDEC SPI Flash".into(),
+                        reason: if saw_jedec_9f {
+                            "JEDEC RDID command (0x9F) observed on MOSI".into()
+                        } else {
+                            "SPI NOR Flash command sequence (RDSR/WREN/READ/PP)".into()
+                        },
+                        confidence: if saw_jedec_9f { 96 } else { 86 },
+                        configs: vec![DecoderConfig::SpiFlash(SpiFlashConfig::default())],
+                    });
+                }
+            }
+        }
+        DecoderConfig::Uart(cfg) => {
+            let cancel = AtomicBool::new(false);
+            let mut text = String::new();
+            let mut seen = 0usize;
+            uart::decode(cfg, snap, &cancel, &mut |a| {
+                if a.row == 0 {
+                    seen += 1;
+                    if let Some(b) = decoders::parse_byte_token_with_dec(&a.text, false) {
+                        if (0x20..=0x7E).contains(&b) {
+                            text.push(b as char);
+                        }
+                    }
+                    if seen >= 400 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            });
+            if text.contains("AT+J") {
+                out.push(SuggestedStack {
+                    kind: "pan1321".into(),
+                    label: "Panasonic PAN1321 Bluetooth AT".into(),
+                    reason: "PAN1321 AT+J command prefix detected".into(),
+                    confidence: 96,
+                    configs: vec![DecoderConfig::Pan1321(Pan1321Config::default())],
+                });
+            }
+        }
+        DecoderConfig::Jtag(cfg) => {
+            let cancel = AtomicBool::new(false);
+            let mut frames = Vec::new();
+            jtag::decode_with_frames(
+                cfg,
+                snap,
+                &cancel,
+                &mut |_| {},
+                &mut |f| {
+                    frames.push(f);
+                    if frames.len() >= 800 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                },
+            );
+            let mut matched_idcode = false;
+            let mut stm32_ir9_hits = 0usize;
+            let mut stm32_dr36_hits = 0usize;
+            let is_stm32_idcode = |id: u32| -> bool {
+                if id == 0x3BA0_0477 {
+                    return true;
+                }
+                let mfr_lo = id & 0x0FFF;
+                let part = (id >> 12) & 0xFFFF;
+                mfr_lo == 0x041 && matches!(part, 0x6410 | 0x6412 | 0x6414 | 0x6418 | 0x6420 | 0x6430)
+            };
+
+            for f in &frames {
+                let (Some(tag), Some(bits)) = (
+                    f.data.get(0).and_then(|v| v.as_str()),
+                    f.data.get(1).and_then(|v| v.as_str()),
+                ) else {
+                    continue;
+                };
+                match tag {
+                    "IR TDI" if bits.len() == 9 => {
+                        if bits.starts_with("11111")
+                            && matches!(&bits[5..9], "1010" | "1011" | "1110" | "1000")
+                        {
+                            stm32_ir9_hits += 1;
+                        }
+                    }
+                    "DR TDO" => {
+                        if bits.len() == 36 && bits.ends_with("010") {
+                            stm32_dr36_hits += 1;
+                        }
+                        // Check 32-bit IDCODE chunks aligned from LSB (handles 32b, 33b, 64b, 640b chain probes).
+                        let n = bits.len();
+                        let mut off = n;
+                        while off >= 32 {
+                            let start = off - 32;
+                            if let Ok(id) = u32::from_str_radix(&bits[start..off], 2) {
+                                if is_stm32_idcode(id) {
+                                    matched_idcode = true;
+                                    break;
+                                }
+                            }
+                            off -= 32;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if matched_idcode || (stm32_ir9_hits >= 2 && stm32_dr36_hits >= 2) {
+                out.push(SuggestedStack {
+                    kind: "jtag_stm32".into(),
+                    label: "STM32 JTAG (Cortex-M3)".into(),
+                    reason: if matched_idcode {
+                        "STM32 / ARM Cortex-M3 JTAG IDCODE detected".into()
+                    } else {
+                        "STM32 9-bit TAP chain with 36-bit ADIv5 DPACC/APACC".into()
+                    },
+                    confidence: if matched_idcode { 98 } else { 90 },
+                    configs: vec![DecoderConfig::JtagStm32(JtagStm32Config::default())],
+                });
+            }
+        }
+        DecoderConfig::UsbSignalling(_) => {
+            out.push(SuggestedStack {
+                kind: "usb_request".into(),
+                label: "USB Packet → USB Request".into(),
+                reason: "Standard USB protocol stack above USB Signalling".into(),
+                confidence: 98,
+                configs: vec![
+                    DecoderConfig::UsbPacket(UsbPacketConfig::default()),
+                    DecoderConfig::UsbRequest(UsbRequestConfig::default()),
+                ],
+            });
+        }
+        _ => {}
+    }
+    out
+}
+
 /// Automatically characterize every channel and detect protocols with ready-to-add decoder configs.
 pub fn auto_detect(snap: &Snapshot) -> AutoDetectResult {
+    auto_detect_with_names(snap, &[])
+}
+
+/// Automatically characterize every channel and detect protocols, using `names` strictly as soft
+/// tie-breakers for electrically symmetric lines (`MOSI`/`MISO`, `RX`/`TX`, `TDI`/`TDO`, `DP`/`DM`).
+/// Physical signal verification always takes precedence over probe labels.
+pub fn auto_detect_with_names(snap: &Snapshot, names: &[String]) -> AutoDetectResult {
     let channels = channel_stats(snap, 0, snap.len);
     if snap.len < 4 || channels.is_empty() {
         return AutoDetectResult { channels, protocols: vec![] };
@@ -2037,9 +3357,12 @@ pub fn auto_detect(snap: &Snapshot) -> AutoDetectResult {
     // Multi-channel buses first (highest specificity), then single-wire protocols, then PWM/Clock.
     protocols.extend(detect_i2c(snap, &active, &edge_map, &mut claimed));
     protocols.extend(detect_i2s(snap, &channels, &active, &edge_map, &mut claimed));
-    protocols.extend(detect_spi(snap, &channels, &active, &edge_map, &mut claimed));
+    protocols.extend(detect_spi(snap, &channels, &active, &edge_map, names, &mut claimed));
+    protocols.extend(detect_usb(snap, &active, &edge_map, names, &mut claimed));
+    protocols.extend(detect_jtag(snap, &channels, &active, &edge_map, names, &mut claimed));
     protocols.extend(detect_ws2812(snap, &active, &edge_map, &mut claimed));
     protocols.extend(detect_onewire(snap, &active, &edge_map, &mut claimed));
+    protocols.extend(detect_dcf77(snap, &active, &edge_map, &mut claimed));
     protocols.extend(detect_can(snap, &active, &edge_map, &mut claimed));
 
     // UART on remaining active channels that aren't pure clocks/PWM or synchronous lines
@@ -2058,19 +3381,26 @@ pub fn auto_detect(snap: &Snapshot) -> AutoDetectResult {
         if let Some((cfg, conf, detail)) = detect_uart_with_edges(snap, ch, &edge_map[ch as usize], None) {
             claimed[ch as usize] = true;
             let baud_label = fmt_baud_short(cfg.baud);
+            let dir_name = probe_hint_uart_dir(names, ch).unwrap_or("TX");
             protocols.push(DetectedProtocol {
                 kind: "uart".into(),
                 label: format!("UART · {baud_label}"),
                 detail: format!("D{ch} · {detail}"),
                 confidence: conf,
                 channels: vec![ch],
-                suggested_names: vec![SuggestedName { channel: ch, name: "TX".into() }],
+                suggested_names: vec![SuggestedName { channel: ch, name: dir_name.into() }],
                 config: DecoderConfig::Uart(cfg),
+                suggested_stacks: vec![],
             });
         }
     }
 
     protocols.extend(detect_pwm(&channels, &mut claimed));
+
+    for proto in &mut protocols {
+        proto.suggested_stacks = suggest_stacks_for_protocol(snap, proto);
+    }
+
     protocols.sort_by_key(|p| p.channels.first().copied().unwrap_or(255));
     AutoDetectResult { channels, protocols }
 }
@@ -2996,7 +4326,7 @@ mod tests {
         let jtag_snap = b.snap(4_000_000);
         let jtag_res = auto_detect(&jtag_snap);
         assert!(
-            jtag_res.protocols.is_empty(),
+            jtag_res.protocols.iter().all(|p| p.kind == "jtag"),
             "JTAG must produce 0 false positives (no SPI, WS2812, or UART): {:?}",
             jtag_res.protocols
         );
@@ -3032,6 +4362,403 @@ mod tests {
             ws_res.protocols.iter().any(|p| p.kind == "ws2812"),
             "real WS2812 must still be detected: {:?}",
             ws_res.protocols
+        );
+    }
+
+    fn emit_jtag_clk(b: &mut Builder, tck: u8, tms: u8, tdi: u8, tdo: u8, rtck: Option<u8>, v_tms: bool, v_tdi: bool, v_tdo: bool) {
+        b.set(tms, v_tms);
+        b.set(tdi, v_tdi);
+        b.set(tdo, v_tdo);
+        b.set(tck, false);
+        if let Some(r) = rtck {
+            b.set(r, false);
+        }
+        b.hold(2);
+        b.set(tck, true);
+        b.hold(1);
+        if let Some(r) = rtck {
+            b.set(r, true);
+        }
+        b.hold(1);
+    }
+
+    #[test]
+    fn auto_detect_identifies_jtag_and_stm32_stack() {
+        // D0=TRST, D1=TDI, D2=TMS, D3=TCK, D4=TDO, D5=RST, D6=RTCK
+        let mut b = Builder::new((1 << 0) | (1 << 5));
+        b.hold(40);
+        // Perform 2 complete IR (9-bit: BS BYPASS 11111 + M3 IDCODE 1110) + DR (33-bit: 0 + 0x3BA00477) scans.
+        let ir_tdi: u16 = 0b11111_1110;
+        let ir_tdo: u16 = 0b00001_0001; // ends in 01 per IEEE 1149.1 CAPTURE-IR
+        let dr_tdi: u64 = 0;
+        let dr_tdo: u64 = 0x3BA0_0477;
+        for _ in 0..2 {
+            // RTI -> Select-DR -> Select-IR -> Capture-IR -> Shift-IR (TMS: 1, 1, 0, 0)
+            for &tms_v in &[true, true, false, false] {
+                emit_jtag_clk(&mut b, 3, 2, 1, 4, Some(6), tms_v, false, false);
+            }
+            for i in 0..9 {
+                let last = i == 8;
+                emit_jtag_clk(
+                    &mut b,
+                    3,
+                    2,
+                    1,
+                    4,
+                    Some(6),
+                    last,
+                    (ir_tdi >> i) & 1 == 1,
+                    (ir_tdo >> i) & 1 == 1,
+                );
+            }
+            // Exit1-IR -> Update-IR -> RTI (TMS: 1, 0)
+            emit_jtag_clk(&mut b, 3, 2, 1, 4, Some(6), true, false, false);
+            emit_jtag_clk(&mut b, 3, 2, 1, 4, Some(6), false, false, false);
+
+            // RTI -> Select-DR -> Capture-DR -> Shift-DR (TMS: 1, 0, 0)
+            for &tms_v in &[true, false, false] {
+                emit_jtag_clk(&mut b, 3, 2, 1, 4, Some(6), tms_v, false, false);
+            }
+            for i in 0..33 {
+                let last = i == 32;
+                emit_jtag_clk(
+                    &mut b,
+                    3,
+                    2,
+                    1,
+                    4,
+                    Some(6),
+                    last,
+                    (dr_tdi >> i) & 1 == 1,
+                    (dr_tdo >> i) & 1 == 1,
+                );
+            }
+            // Exit1-DR -> Update-DR -> RTI (TMS: 1, 0)
+            emit_jtag_clk(&mut b, 3, 2, 1, 4, Some(6), true, false, false);
+            emit_jtag_clk(&mut b, 3, 2, 1, 4, Some(6), false, false, false);
+            b.set(3, false);
+            b.set(6, false);
+            b.hold(120);
+        }
+        let snap = b.snap(4_000_000);
+        let names = ["TRST", "TDI", "TMS", "TCK", "TDO", "RST", "RTCK"]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let res = auto_detect_with_names(&snap, &names);
+        assert_eq!(res.protocols.len(), 1, "expected only JTAG, got {:?}", res.protocols);
+        let j = &res.protocols[0];
+        assert_eq!(j.kind, "jtag");
+        if let DecoderConfig::Jtag(cfg) = &j.config {
+            assert_eq!(cfg.tck, 3);
+            assert_eq!(cfg.tms, 2);
+            assert_eq!(cfg.tdi, Some(1));
+            assert_eq!(cfg.tdo, Some(4));
+            assert_eq!(cfg.trst, Some(0));
+            assert_eq!(cfg.srst, Some(5));
+        } else {
+            panic!("expected JtagConfig");
+        }
+        assert!(
+            j.suggested_stacks.iter().any(|s| s.kind == "jtag_stm32"),
+            "expected jtag_stm32 stack suggestion, got {:?}",
+            j.suggested_stacks
+        );
+    }
+
+    #[test]
+    fn auto_detect_identifies_dcf77_and_rejects_1hz_square_wave() {
+        // Synthetic DCF77 @ 1 kHz (1 sample = 1 ms): 20 seconds with bimodal 100ms/200ms pulses and a 2s minute gap.
+        let rate = 1_000u64;
+        let mut samples = Vec::new();
+        samples.extend(std::iter::repeat_n(0u8, 500));
+        let bits = [0u8, 1, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1];
+        for (i, &bit) in bits.iter().enumerate() {
+            let hi = if bit == 1 { 200 } else { 100 };
+            samples.extend(std::iter::repeat_n(1u8 << 1, hi));
+            let lo = if i == 8 { 2000 - hi } else { 1000 - hi };
+            samples.extend(std::iter::repeat_n(0u8, lo));
+        }
+        let cap = Capture::new(rate, 2);
+        cap.append(&samples);
+        let res = auto_detect(&cap.snapshot());
+        assert_eq!(res.protocols.len(), 1, "expected only DCF77, got {:?}", res.protocols);
+        let dcf = &res.protocols[0];
+        assert_eq!(dcf.kind, "dcf77");
+        if let DecoderConfig::Dcf77(cfg) = &dcf.config {
+            assert_eq!(cfg.channel, 1);
+        } else {
+            panic!("expected Dcf77Config");
+        }
+
+        // Pure 1 Hz constant-100ms pulse train (not bimodal) must NOT be classified as DCF77.
+        let mut sq = Vec::new();
+        for _ in 0..15 {
+            sq.extend(std::iter::repeat_n(1u8, 100));
+            sq.extend(std::iter::repeat_n(0u8, 900));
+        }
+        let sq_cap = Capture::new(rate, 1);
+        sq_cap.append(&sq);
+        let sq_res = auto_detect(&sq_cap.snapshot());
+        assert!(
+            sq_res.protocols.iter().all(|p| p.kind != "dcf77"),
+            "constant-duty 1 Hz clock must not detect as DCF77: {:?}",
+            sq_res.protocols
+        );
+    }
+
+    fn emit_usb_fs_packet(samples: &mut Vec<u8>, dp: u8, dm: u8, spb: usize, raw_bits_lsb: &[u8]) {
+        let j = 1u8 << dp;
+        let k = 1u8 << dm;
+        let se0 = 0u8;
+        let mut cur = j;
+        let mut ones = 0u8;
+        // SYNC (00000001) + body with NRZI + bit stuffing
+        let mut full_bits = vec![0u8, 0, 0, 0, 0, 0, 0, 1];
+        full_bits.extend_from_slice(raw_bits_lsb);
+        for &bit in &full_bits {
+            if bit == 0 {
+                cur = if cur == j { k } else { j };
+                ones = 0;
+            } else {
+                ones += 1;
+            }
+            samples.extend(std::iter::repeat_n(cur, spb));
+            if ones == 6 {
+                // Stuff a 0 (toggle state)
+                cur = if cur == j { k } else { j };
+                ones = 0;
+                samples.extend(std::iter::repeat_n(cur, spb));
+            }
+        }
+        // EOP: 2 bit-times SE0 + 1 bit-time J
+        samples.extend(std::iter::repeat_n(se0, spb * 2));
+        samples.extend(std::iter::repeat_n(j, spb * 4));
+    }
+
+    fn bytes_to_lsb_bits(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len() * 8);
+        for &b in bytes {
+            for i in 0..8 {
+                out.push((b >> i) & 1);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn auto_detect_identifies_usb_full_speed_alongside_spi() {
+        // 48 MHz capture (4 samples/bit @ 12 Mbps): D0=DM, D1=DP, D2=CS#, D3=SCK, D4=MOSI.
+        let rate = 48_000_000u64;
+        let spb = 4usize;
+        let dp = 1u8;
+        let dm = 0u8;
+        let mut samples = vec![1u8 << dp; 80];
+
+        // Emit SOF (frame 42) + IN (addr 1, ep 0) + ACK packets.
+        let frame_num: u16 = 42;
+        let crc5_sof = usb_packet::usb_crc5(frame_num);
+        let sof_body = ((crc5_sof as u16) << 11) | frame_num;
+        emit_usb_fs_packet(&mut samples, dp, dm, spb, &bytes_to_lsb_bits(&[0xA5, (sof_body & 0xFF) as u8, (sof_body >> 8) as u8]));
+        samples.extend(std::iter::repeat_n(1u8 << dp, 60));
+        let tok11: u16 = 1; // addr=1, ep=0
+        let crc5_in = usb_packet::usb_crc5(tok11);
+        let in_body = ((crc5_in as u16) << 11) | tok11;
+        emit_usb_fs_packet(&mut samples, dp, dm, spb, &bytes_to_lsb_bits(&[0x69, (in_body & 0xFF) as u8, (in_body >> 8) as u8]));
+        samples.extend(std::iter::repeat_n(1u8 << dp, 40));
+        emit_usb_fs_packet(&mut samples, dp, dm, spb, &bytes_to_lsb_bits(&[0xD2])); // ACK
+        samples.extend(std::iter::repeat_n(1u8 << dp, 2000));
+
+        // Overlay a 2-byte SPI Mode 0 transaction on D2=CS#, D3=SCK, D4=MOSI.
+        for s in &mut samples {
+            *s |= 1u8 << 2; // CS# idle high
+        }
+        let mut pos = 500usize;
+        for &byte in &[0x9Fu8, 0xAAu8] {
+            for s in &mut samples[pos..pos + 360] {
+                *s &= !(1u8 << 2); // CS# low
+            }
+            let mut p = pos + 20;
+            for bit in (0..8).rev() {
+                let v = (byte >> bit) & 1;
+                for s in &mut samples[p..p + 40] {
+                    if v == 1 { *s |= 1u8 << 4; } else { *s &= !(1u8 << 4); }
+                }
+                for s in &mut samples[p + 20..p + 40] {
+                    *s |= 1u8 << 3;
+                }
+                p += 40;
+            }
+            pos += 440;
+        }
+
+        let cap = Capture::new(rate, 5);
+        cap.append(&samples);
+        let res = auto_detect(&cap.snapshot());
+        let usb = res
+            .protocols
+            .iter()
+            .find(|p| p.kind == "usb_signalling")
+            .unwrap_or_else(|| panic!("expected usb_signalling, got {:?}", res.protocols));
+        if let DecoderConfig::UsbSignalling(cfg) = &usb.config {
+            assert_eq!(cfg.dp, 1);
+            assert_eq!(cfg.dm, 0);
+            assert_eq!(cfg.signalling, "full-speed");
+        } else {
+            panic!("expected UsbSignallingConfig");
+        }
+        assert!(
+            usb.suggested_stacks.iter().any(|s| s.kind == "usb_request" && s.configs.len() == 2),
+            "expected usb_packet+usb_request stack, got {:?}",
+            usb.suggested_stacks
+        );
+        assert!(
+            res.protocols.iter().any(|p| p.kind == "spi"),
+            "SPI must be preserved alongside USB: {:?}",
+            res.protocols
+        );
+    }
+
+    fn emit_i2c_byte(b: &mut Builder, scl: u8, sda: u8, byte: u8, ack: bool) {
+        for bit in (0..8).rev() {
+            b.set(scl, false);
+            b.hold(2);
+            b.set(sda, (byte >> bit) & 1 == 1);
+            b.hold(2);
+            b.set(scl, true);
+            b.hold(4);
+        }
+        b.set(scl, false);
+        b.hold(2);
+        b.set(sda, !ack);
+        b.hold(2);
+        b.set(scl, true);
+        b.hold(4);
+        b.set(scl, false);
+        b.hold(2);
+    }
+
+    fn emit_i2c_tx(b: &mut Builder, scl: u8, sda: u8, addr7: u8, is_read: bool, bytes: &[u8]) {
+        b.set(scl, true);
+        b.set(sda, true);
+        b.hold(8);
+        // START
+        b.set(sda, false);
+        b.hold(4);
+        emit_i2c_byte(b, scl, sda, (addr7 << 1) | u8::from(is_read), true);
+        for (i, &byte) in bytes.iter().enumerate() {
+            let ack = !(is_read && i + 1 == bytes.len());
+            emit_i2c_byte(b, scl, sda, byte, ack);
+        }
+        // STOP
+        b.set(sda, false);
+        b.hold(2);
+        b.set(scl, true);
+        b.hold(4);
+        b.set(sda, true);
+        b.hold(12);
+    }
+
+    #[test]
+    fn auto_detect_with_names_soft_tie_breaks_and_ignores_swapped_i2c_labels() {
+        // 1. Swapped I2C probe labels ("sda" on physical SCL D0, "scl" on physical SDA D1):
+        // physical verification MUST win and still suggest EDID on 0x50 with EDID header!
+        let mut ib = Builder::new(0b11);
+        emit_i2c_tx(&mut ib, 0, 1, 0x50, true, &[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x4C, 0x2D]);
+        let i2c_snap = ib.snap(1_000_000);
+        let swapped = vec!["sda".to_string(), "scl".to_string()];
+        let i2c_res = auto_detect_with_names(&i2c_snap, &swapped);
+        let i2c_p = i2c_res.protocols.iter().find(|p| p.kind == "i2c").expect("expected i2c");
+        if let DecoderConfig::I2c(cfg) = &i2c_p.config {
+            assert_eq!((cfg.scl, cfg.sda), (0, 1), "swapped sda/scl labels must never override physical I2C");
+        } else {
+            panic!("expected I2cConfig");
+        }
+        assert!(
+            i2c_p.suggested_stacks.iter().any(|s| s.kind == "edid"),
+            "expected EDID stack on 0x50 with VESA header: {:?}",
+            i2c_p.suggested_stacks
+        );
+
+        // 2. Symmetric CS-less 2-line SPI: probe names break the MOSI/MISO tie cleanly.
+        let mut sb = Builder::new(0);
+        sb.hold(100);
+        for _ in 0..6 {
+            for byte in [0xA5u8, 0x3Cu8] {
+                for bit in (0..8).rev() {
+                    let v = (byte >> bit) & 1 == 1;
+                    sb.set(1, v);  // labeled MISO
+                    sb.set(2, !v); // labeled MOSI
+                    sb.hold(10);
+                    sb.set(0, true);
+                    sb.hold(10);
+                    sb.set(0, false);
+                }
+            }
+            sb.hold(120);
+        }
+        let spi_snap = sb.snap(2_000_000);
+        let spi_names = vec!["SCLK".into(), "MISO".into(), "MOSI".into()];
+        let spi_res = auto_detect_with_names(&spi_snap, &spi_names);
+        let spi_p = spi_res.protocols.iter().find(|p| p.kind == "spi").expect("expected SPI");
+        if let DecoderConfig::Spi(cfg) = &spi_p.config {
+            assert_eq!(cfg.mosi, Some(2), "probe name should tie-break MOSI to D2: {cfg:?}");
+            assert_eq!(cfg.miso, Some(1), "probe name should tie-break MISO to D1: {cfg:?}");
+        } else {
+            panic!("expected SpiConfig");
+        }
+
+        // 3. UART RX vs TX probe-name tie-breaker + PAN1321 stack fingerprint on "AT+J".
+        let uart_snap = build_uart_capture(1_000_000, 115200.0, 8, Parity::None, b"AT+JRES\r\nAT+JSEC=1,1,2,04,7777\r\n", &[]);
+        let uart_res = auto_detect_with_names(&uart_snap, &["UART_RX".into()]);
+        let uart_p = uart_res.protocols.iter().find(|p| p.kind == "uart").expect("expected UART");
+        assert_eq!(uart_p.suggested_names[0].name, "RX");
+        assert!(
+            uart_p.suggested_stacks.iter().any(|s| s.kind == "pan1321"),
+            "expected pan1321 stack on AT+J: {:?}",
+            uart_p.suggested_stacks
+        );
+    }
+
+    #[test]
+    fn auto_detect_stacked_fingerprints_for_i2c_devices_and_adns5020() {
+        // Multi-device I2C bus with 0x52 (Nunchuk), 0x5A (MLX90614), 0x51 (RTC-8564), 0x15 (MXC6225XU).
+        let mut b = Builder::new(0b11);
+        emit_i2c_tx(&mut b, 0, 1, 0x52, false, &[0x40, 0x00]);
+        emit_i2c_tx(&mut b, 0, 1, 0x5A, false, &[0x07]);
+        emit_i2c_tx(&mut b, 0, 1, 0x51, false, &[0x02, 0x54]);
+        emit_i2c_tx(&mut b, 0, 1, 0x15, false, &[0x02]);
+        let res = auto_detect(&b.snap(1_000_000));
+        let i2c_p = res.protocols.iter().find(|p| p.kind == "i2c").expect("expected i2c");
+        let stack_kinds: Vec<&str> = i2c_p.suggested_stacks.iter().map(|s| s.kind.as_str()).collect();
+        for want in ["nunchuk", "mlx90614", "rtc8564", "mxc6225xu"] {
+            assert!(stack_kinds.contains(&want), "missing {want} in {stack_kinds:?}");
+        }
+        let mxc = i2c_p.suggested_stacks.iter().find(|s| s.kind == "mxc6225xu").unwrap();
+        assert_eq!(mxc.configs.len(), 2, "mxc6225xu should chain via i2cfilter");
+
+        // CS-less Mode 3 single-data-line SPI -> ADNS-5020 stack suggestion.
+        let mut mb = Builder::new(1); // CLK=D0 idles HIGH (CPOL=1)
+        mb.hold(100);
+        for _ in 0..8 {
+            for byte in [0x02u8, 0x80u8] {
+                for bit in (0..8).rev() {
+                    // Mode 3 (CPOL=1, CPHA=1): shift on falling (leading) edge, sample on rising (trailing) edge.
+                    mb.set(0, false);
+                    mb.set(1, (byte >> bit) & 1 == 1);
+                    mb.hold(10);
+                    mb.set(0, true);
+                    mb.hold(10);
+                }
+            }
+            mb.hold(120);
+        }
+        let m_res = auto_detect(&mb.snap(2_000_000));
+        let spi_p = m_res.protocols.iter().find(|p| p.kind == "spi").expect("expected CS-less Mode 3 SPI");
+        assert!(
+            spi_p.suggested_stacks.iter().any(|s| s.kind == "adns5020"),
+            "expected adns5020 stack on CS-less Mode 3 SPI: {:?}",
+            spi_p.suggested_stacks
         );
     }
 }

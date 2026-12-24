@@ -122,6 +122,8 @@ export async function installWebBridge(): Promise<void> {
         return parseJson(wasm.channelStats(Number(args[0]), Number(args[1])))
       case 'autoDetect':
         return parseJson(wasm.autoDetect())
+      case 'autoDetectWithNames':
+        return parseJson(wasm.autoDetectWithNames(JSON.stringify(args[0] ?? [])))
       case 'detectUartBaud':
         return wasm.detectUartBaud(Number(args[0]), Boolean(args[1])) ?? null
       case 'findAnomalies':

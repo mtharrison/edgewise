@@ -28,7 +28,7 @@ const engine = new Engine()
 const ENGINE_METHODS = new Set([
   'listDevices', 'rescanDevices', 'sigrokStatus', 'start', 'stop', 'clear', 'setGlitchFilter', 'setSamplerate', 'status',
   'render', 'samples', 'analogRender', 'analogSamples', 'analogValueAt', 'analogRange', 'measure', 'findEdge', 'burstAt',
-  'channelStats', 'autoDetect', 'detectUartBaud', 'findAnomalies', 'diagnosticReport',
+  'channelStats', 'autoDetect', 'autoDetectWithNames', 'detectUartBaud', 'findAnomalies', 'diagnosticReport',
   'addDecoder', 'updateDecoder', 'removeDecoder', 'decode', 'decoderRows', 'decoderBusy', 'decoderFrames',
   'annotations', 'annotationPage', 'annotationPageFiltered', 'annotationTerminal', 'annotationIndex', 'segmentPage', 'segmentDetail', 'exportAnnotations',
   'pinReference', 'loadReferenceFile', 'clearReference', 'referenceStatus', 'referenceRender', 'computeDiff',

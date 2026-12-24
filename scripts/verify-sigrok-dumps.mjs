@@ -7,7 +7,7 @@
  * Usage:
  *   node scripts/verify-sigrok-dumps.mjs [--dumps-dir <dir>] [--decoders-dir <dir>]
  *                                        [--sigrok-cli <bin>] [--filter <substr>]
- *                                        [--native] [--json <report.json>]
+ *                                        [--native] [--native-only] [--json <report.json>]
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -132,6 +132,7 @@ function parseArgs(argv) {
     sigrokCli: 'sigrok-cli',
     filter: null,
     native: false,
+    nativeOnly: false,
     jsonOut: null
   }
   for (let i = 0; i < argv.length; i++) {
@@ -141,10 +142,11 @@ function parseArgs(argv) {
     else if (a === '--sigrok-cli') opts.sigrokCli = argv[++i]
     else if (a === '--filter') opts.filter = argv[++i]
     else if (a === '--native') opts.native = true
+    else if (a === '--native-only') opts.nativeOnly = true
     else if (a === '--json') opts.jsonOut = resolve(argv[++i])
     else if (a === '--help' || a === '-h') {
       console.log(
-        'Usage: node scripts/verify-sigrok-dumps.mjs [--dumps-dir <dir>] [--decoders-dir <dir>] [--sigrok-cli <bin>] [--filter <substr>] [--native] [--json <file>]'
+        'Usage: node scripts/verify-sigrok-dumps.mjs [--dumps-dir <dir>] [--decoders-dir <dir>] [--sigrok-cli <bin>] [--filter <substr>] [--native] [--native-only] [--json <file>]'
       )
       process.exit(0)
     } else {
@@ -488,18 +490,433 @@ function buildNativeConfig(stage0, channels) {
   return null
 }
 
+function resolveChannelIndex(loadedNames, spec, rel) {
+  let chIdx = loadedNames.indexOf(spec)
+  if (chIdx < 0 && /^\d+$/.test(spec)) chIdx = Number(spec)
+  if (chIdx < 0) {
+    throw new Error(`Channel "${spec}" not found in [${loadedNames.join(', ')}] for ${rel}`)
+  }
+  return chIdx
+}
+
+const NATIVE_STAGE_CHANNEL_KEYS = {
+  dcf77: new Set(['data']),
+  i2c: new Set(['scl', 'sda']),
+  i2s: new Set(['sck', 'ws', 'sd']),
+  jtag: new Set(['tck', 'tms', 'tdi', 'tdo', 'trst', 'srst', 'rtck']),
+  spi: new Set(['clk', 'mosi', 'miso', 'cs']),
+  uart: new Set(['rx', 'tx']),
+  usb_signalling: new Set(['dp', 'dm'])
+}
+
+function parseNativeStageParams(stage, loadedNames, rel) {
+  const chKeys = NATIVE_STAGE_CHANNEL_KEYS[stage.decoderId] ?? new Set()
+  const channels = {}
+  const options = {}
+  for (const [k, v] of stage.params) {
+    if (chKeys.has(k)) {
+      channels[k] = resolveChannelIndex(loadedNames, v, rel)
+    } else {
+      options[k] = v
+    }
+  }
+  return { channels, options }
+}
+
+function buildNativeStageConfig(stage, loadedNames, rel, parentId) {
+  const { channels, options } = parseNativeStageParams(stage, loadedNames, rel)
+  switch (stage.decoderId) {
+    case 'dcf77':
+      return { kind: 'dcf77', channel: channels.data }
+    case 'i2c':
+      return { kind: 'i2c', scl: channels.scl, sda: channels.sda, format: 'hex' }
+    case 'i2s':
+      return {
+        kind: 'i2s',
+        sck: channels.sck,
+        ws: channels.ws,
+        sd: channels.sd,
+        bits: 0,
+        variant: 'philips',
+        signed: true,
+        wsHighRight: true,
+        format: 'hex'
+      }
+    case 'jtag':
+      return {
+        kind: 'jtag',
+        tck: channels.tck,
+        tms: channels.tms,
+        tdi: channels.tdi ?? null,
+        tdo: channels.tdo ?? null,
+        trst: channels.trst ?? null,
+        srst: channels.srst ?? null,
+        format: 'hex'
+      }
+    case 'spi':
+      return {
+        kind: 'spi',
+        clk: channels.clk,
+        mosi: channels.mosi ?? null,
+        miso: channels.miso ?? null,
+        cs: channels.cs ?? null,
+        cpol: Number(options.cpol ?? 0),
+        cpha: Number(options.cpha ?? 0),
+        wordBits: Number(options.wordsize ?? 8),
+        msbFirst: (options.bitorder ?? 'msb-first') !== 'lsb-first',
+        csActiveLow: (options.cs_polarity ?? 'active-low') !== 'active-high',
+        format: 'hex'
+      }
+    case 'uart': {
+      const hasBoth = channels.rx != null && channels.tx != null
+      return {
+        kind: 'uart',
+        channel: channels.rx ?? channels.tx ?? 0,
+        ...(hasBoth ? { tx: channels.tx } : {}),
+        baud: Number(options.baudrate ?? 115200),
+        dataBits: Number(options.data_bits ?? 8),
+        parity: options.parity ?? 'none',
+        stopBits: Number(options.stop_bits ?? 1),
+        invert: options.invert_rx === 'yes' || options.invert_tx === 'yes',
+        format: options.format === 'ascii' ? 'ascii' : 'hex'
+      }
+    }
+    case 'usb_signalling':
+      return {
+        kind: 'usb_signalling',
+        dp: channels.dp,
+        dm: channels.dm,
+        signalling: options.signalling ?? 'auto'
+      }
+    case 'i2cfilter':
+      return {
+        kind: 'i2cfilter',
+        parentId,
+        address: Number(options.address ?? 0),
+        direction: options.direction ?? 'both'
+      }
+    case 'edid':
+      return { kind: 'edid', parentId }
+    case 'mlx90614':
+      return { kind: 'mlx90614', parentId }
+    case 'rtc8564':
+      return { kind: 'rtc8564', parentId }
+    case 'mxc6225xu':
+      return { kind: 'mxc6225xu', parentId }
+    case 'nunchuk':
+      return { kind: 'nunchuk', parentId }
+    case 'jtag_stm32':
+      return { kind: 'jtag_stm32', parentId }
+    case 'adns5020':
+      return { kind: 'adns5020', parentId }
+    case 'spiflash':
+      return { kind: 'spiflash', parentId, chip: options.chip ?? '' }
+    case 'pan1321':
+      return { kind: 'pan1321', parentId }
+    case 'usb_packet':
+      return { kind: 'usb_packet', parentId, format: 'hex' }
+    case 'usb_request':
+      return { kind: 'usb_request', parentId }
+    default:
+      throw new Error(`No native Rust decoder mapping for "${stage.decoderId}"`)
+  }
+}
+
+function verifyAutoDetectForCapture(rel, fileRuns, loadedNames, autoRes, checkNames) {
+  const issues = []
+  const expectedKinds = new Set(fileRuns.map((r) => parsePArg(r.pArg)[0].decoderId))
+  const detected = autoRes.protocols ?? []
+
+  // 1. Zero false positives: every detected protocol kind must be expected for this capture.
+  const fps = detected.filter((p) => !expectedKinds.has(p.kind))
+  if (fps.length > 0) {
+    issues.push(`FP(${fps.map((p) => `${p.kind}@D${p.channels.join(',')}`).join('; ')})`)
+  }
+
+  // 2. Every expected protocol target must be detected with physically accurate pin assignments.
+  let targetsMatched = 0
+  for (const run of fileRuns) {
+    const stage0 = parsePArg(run.pArg)[0]
+    const { channels, options } = parseNativeStageParams(stage0, loadedNames, rel)
+    const matching = detected.filter((p) => p.kind === stage0.decoderId)
+    if (matching.length === 0) {
+      issues.push(`MISSING(${stage0.decoderId})`)
+      continue
+    }
+
+    let pinOk = false
+    if (stage0.decoderId === 'i2c') {
+      pinOk = matching.some((p) => p.config.scl === channels.scl && p.config.sda === channels.sda)
+    } else if (stage0.decoderId === 'spi') {
+      pinOk = matching.some(
+        (p) =>
+          p.config.clk === channels.clk &&
+          (channels.cs == null || p.config.cs === channels.cs) &&
+          (!checkNames || channels.mosi == null || p.config.mosi === channels.mosi) &&
+          (!checkNames || channels.miso == null || p.config.miso === channels.miso)
+      )
+    } else if (stage0.decoderId === 'i2s') {
+      pinOk = matching.some(
+        (p) => p.config.sck === channels.sck && p.config.ws === channels.ws && p.config.sd === channels.sd
+      )
+    } else if (stage0.decoderId === 'jtag') {
+      pinOk = matching.some(
+        (p) =>
+          p.config.tck === channels.tck &&
+          p.config.tms === channels.tms &&
+          (!checkNames || channels.tdi == null || p.config.tdi === channels.tdi) &&
+          (!checkNames || channels.tdo == null || p.config.tdo === channels.tdo)
+      )
+    } else if (stage0.decoderId === 'dcf77') {
+      pinOk = matching.some((p) => p.config.channel === channels.data)
+    } else if (stage0.decoderId === 'usb_signalling') {
+      pinOk = matching.some(
+        (p) =>
+          p.config.dp === channels.dp &&
+          p.config.dm === channels.dm &&
+          (!options.signalling || p.config.signalling === options.signalling)
+      )
+    } else if (stage0.decoderId === 'uart') {
+      const expBaud = Number(options.baudrate ?? 115200)
+      const expChs = [channels.tx, channels.rx].filter((c) => c != null)
+      pinOk = expChs.every((ch) =>
+        matching.some((p) => p.config.channel === ch && Math.abs(p.config.baud - expBaud) / expBaud < 0.03)
+      )
+    } else {
+      pinOk = true
+    }
+
+    if (pinOk) {
+      targetsMatched++
+    } else {
+      issues.push(
+        `PIN_MISMATCH(${stage0.decoderId}: got ${JSON.stringify(matching.map((m) => m.config))}, exp ${JSON.stringify(channels)})`
+      )
+    }
+  }
+
+  return {
+    ok: issues.length === 0 && targetsMatched === fileRuns.length,
+    targetsMatched,
+    targetsTotal: fileRuns.length,
+    fpCount: fps.length,
+    issues
+  }
+}
+
+async function runNativeOnly(opts, Engine, dumpsDir) {
+  const runs = opts.filter
+    ? MANIFEST.filter((r) => r.rel.includes(opts.filter) || r.pArg.includes(opts.filter))
+    : MANIFEST
+
+  // Group manifest targets by unique `.sr` file (76 unique files / 77 decoder targets).
+  const runsByFile = new Map()
+  for (const r of runs) {
+    let list = runsByFile.get(r.rel)
+    if (!list) {
+      list = []
+      runsByFile.set(r.rel, list)
+    }
+    list.push(r)
+  }
+
+  console.log(
+    `Verifying ${runs.length}/${MANIFEST.length} native Rust decoder runs & ${runsByFile.size} unique captures (ZERO Python, --native-only)`
+  )
+
+  const tSuite0 = Date.now()
+  let decodePass = 0
+  let autoPass = 0
+  let autoNamedPass = 0
+  let totalTargetsMatched = 0
+  let totalTargets = 0
+  let totalFps = 0
+  let totalNamedFps = 0
+  const byCategory = new Map()
+  const checkedFiles = new Set()
+  const results = []
+
+  for (let idx = 0; idx < runs.length; idx++) {
+    const run = runs[idx]
+    const srPath = join(dumpsDir, run.rel)
+    if (!existsSync(srPath)) {
+      throw new Error(`Missing dump file: ${srPath}`)
+    }
+    const stages = parsePArg(run.pArg)
+    const engine = new Engine()
+    const loadedNames = engine.load(srPath)
+    if (run.samplerate) {
+      engine.setSamplerate(run.samplerate)
+    }
+
+    const t0 = Date.now()
+    let decodeError = null
+    const stageCounts = []
+    const addedIds = []
+
+    try {
+      let parentId = null
+      for (const st of stages) {
+        const cfg = buildNativeStageConfig(st, loadedNames, run.rel, parentId)
+        const id = engine.addDecoder(cfg)
+        addedIds.push(id)
+        engine.decode(id)
+        const deadline = Date.now() + 60_000
+        while (engine.decoderBusy(id)) {
+          if (Date.now() > deadline) throw new Error(`Native decoder ${st.decoderId} timed out`)
+          await new Promise((r) => setTimeout(r, 5))
+        }
+        const rowNames = engine.decoderRows(cfg)
+        let anns = 0
+        for (let r = 0; r < rowNames.length; r++) {
+          anns += engine.annotationPage(id, r, 0, 1).total
+        }
+        if (anns === 0) {
+          throw new Error(`Native decoder ${st.decoderId} emitted 0 annotations`)
+        }
+        stageCounts.push(`${st.decoderId}:${anns}`)
+        parentId = id
+      }
+    } catch (err) {
+      decodeError = err instanceof Error ? err.message : String(err)
+    }
+
+    const decodeMs = Date.now() - t0
+    const decodeOk = !decodeError
+    if (decodeOk) decodePass++
+
+    for (let i = addedIds.length - 1; i >= 0; i--) {
+      engine.removeDecoder(addedIds[i])
+    }
+
+    let autoSummary = ''
+    let autoReport = null
+    if (!checkedFiles.has(run.rel)) {
+      checkedFiles.add(run.rel)
+      const fileRuns = runsByFile.get(run.rel)
+      const cat = run.rel.split('/')[0]
+      if (!byCategory.has(cat)) {
+        byCategory.set(cat, { files: 0, pass: 0, namedPass: 0, targets: 0, targetsPass: 0, fps: 0 })
+      }
+      const catStats = byCategory.get(cat)
+      catStats.files++
+      catStats.targets += fileRuns.length
+      totalTargets += fileRuns.length
+
+      const autoRaw = await engine.autoDetect()
+      const autoNamed = await engine.autoDetectWithNames(loadedNames)
+      const rawCheck = verifyAutoDetectForCapture(run.rel, fileRuns, loadedNames, autoRaw, false)
+      const namedCheck = verifyAutoDetectForCapture(run.rel, fileRuns, loadedNames, autoNamed, true)
+
+      if (rawCheck.ok) {
+        autoPass++
+        catStats.pass++
+      }
+      if (namedCheck.ok) {
+        autoNamedPass++
+        catStats.namedPass++
+      }
+      totalTargetsMatched += namedCheck.targetsMatched
+      catStats.targetsPass += namedCheck.targetsMatched
+      totalFps += rawCheck.fpCount
+      totalNamedFps += namedCheck.fpCount
+      catStats.fps += rawCheck.fpCount + namedCheck.fpCount
+
+      const stacks = autoNamed.protocols
+        .flatMap((p) => (p.suggestedStacks ?? []).map((s) => s.kind))
+        .join(',')
+      const stackTag = stacks ? ` stacks=[${stacks}]` : ''
+      if (rawCheck.ok && namedCheck.ok) {
+        autoSummary = ` | Auto:PASS(${autoNamed.protocols.map((p) => p.kind).join('+')}${stackTag})`
+      } else {
+        autoSummary = ` | Auto:FAIL(raw:${rawCheck.issues.join(',') || 'ok'}; named:${namedCheck.issues.join(',') || 'ok'})`
+      }
+      autoReport = { rawCheck, namedCheck, detected: autoNamed.protocols.map((p) => ({ kind: p.kind, channels: p.channels, stacks: (p.suggestedStacks ?? []).map((s) => s.kind) })) }
+    }
+
+    const tag = decodeOk ? 'PASS' : 'FAIL'
+    console.log(
+      `[${String(idx + 1).padStart(2, '0')}/${runs.length}] ${tag} ${run.rel} (${stages.map((s) => s.decoderId).join('->')}) ${decodeMs}ms ${decodeError ? 'ERROR: ' + decodeError : stageCounts.join(', ')}${autoSummary}`
+    )
+
+    results.push({
+      index: idx + 1,
+      rel: run.rel,
+      pArg: run.pArg,
+      decodeOk,
+      decodeMs,
+      decodeError,
+      stageCounts,
+      autoReport
+    })
+  }
+
+  const totalElapsedS = ((Date.now() - tSuite0) / 1000).toFixed(1)
+  console.log('\nCategory Auto-Detect Breakdown:')
+  for (const [cat, st] of [...byCategory.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    console.log(
+      `  ${cat.padEnd(15)} captures=${st.pass}/${st.files} (named=${st.namedPass}/${st.files}) targets=${st.targetsPass}/${st.targets} FPs=${st.fps}`
+    )
+  }
+  console.log(`\nSummary (native-only, ZERO Python, ${totalElapsedS}s):`)
+  console.log(`  Native decode targets: ${decodePass}/${runs.length} PASS`)
+  console.log(`  Auto-detect (physical): ${autoPass}/${runsByFile.size} captures PASS (${totalFps} FPs)`)
+  console.log(
+    `  Auto-detect (named):    ${autoNamedPass}/${runsByFile.size} captures PASS, ${totalTargetsMatched}/${totalTargets} protocol targets (${totalNamedFps} FPs)`
+  )
+
+  if (opts.jsonOut) {
+    writeFileSync(
+      opts.jsonOut,
+      JSON.stringify(
+        {
+          mode: 'native-only',
+          decodePass,
+          totalRuns: runs.length,
+          uniqueFiles: runsByFile.size,
+          autoPass,
+          autoNamedPass,
+          totalTargetsMatched,
+          totalTargets,
+          totalFps,
+          totalNamedFps,
+          results
+        },
+        null,
+        2
+      )
+    )
+    console.log(`Wrote JSON report to ${opts.jsonOut}`)
+  }
+
+  const allOk =
+    decodePass === runs.length &&
+    autoPass === runsByFile.size &&
+    autoNamedPass === runsByFile.size &&
+    totalTargetsMatched === totalTargets &&
+    totalFps === 0 &&
+    totalNamedFps === 0
+  process.exitCode = allOk ? 0 : 1
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
-  if (!existsSync(opts.decodersDir)) {
-    throw new Error(`Sigrok decoders dir missing: ${opts.decodersDir} (run "npm run fetch:sigrok-decoders")`)
-  }
   const nativePath = join(REPO_ROOT, 'native', 'logic.node')
   if (!existsSync(nativePath)) {
     throw new Error(`Native addon missing: ${nativePath} (run "npm run native")`)
   }
   const { Engine } = require(nativePath)
-  const sigrokCli = resolveSigrokCli(opts.sigrokCli)
   const dumpsDir = await ensureDumpsDir(opts.dumpsDir)
+
+  if (opts.nativeOnly) {
+    await runNativeOnly(opts, Engine, dumpsDir)
+    return
+  }
+
+  if (!existsSync(opts.decodersDir)) {
+    throw new Error(`Sigrok decoders dir missing: ${opts.decodersDir} (run "npm run fetch:sigrok-decoders")`)
+  }
+  const sigrokCli = resolveSigrokCli(opts.sigrokCli)
 
   const workerScript = join(REPO_ROOT, 'resources', 'sigrok-host', 'worker.py')
   const host = new SigrokHost({

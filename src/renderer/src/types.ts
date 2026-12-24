@@ -186,6 +186,14 @@ export interface SuggestedName {
   name: string
 }
 
+export interface SuggestedStack {
+  kind: NativeDecoderKind
+  label: string
+  reason: string
+  confidence: number
+  configs: NativeDecoderConfig[]
+}
+
 export interface DetectedProtocol {
   kind: NativeDecoderKind
   label: string
@@ -194,6 +202,7 @@ export interface DetectedProtocol {
   channels: number[]
   suggestedNames: SuggestedName[]
   config: NativeDecoderConfig
+  suggestedStacks?: SuggestedStack[]
 }
 
 export interface AutoDetectResult {

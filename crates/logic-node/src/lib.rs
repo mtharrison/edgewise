@@ -194,6 +194,7 @@ impl<'task> ScopedTask<'task> for Rescan {
 
 pub struct AutoDetectTask {
     engine: Arc<engine::Engine>,
+    names: Vec<String>,
 }
 
 impl<'task> ScopedTask<'task> for AutoDetectTask {
@@ -201,7 +202,11 @@ impl<'task> ScopedTask<'task> for AutoDetectTask {
     type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        Ok(self.engine.auto_detect())
+        if self.names.is_empty() {
+            Ok(self.engine.auto_detect())
+        } else {
+            Ok(self.engine.auto_detect_with_names(&self.names))
+        }
     }
 
     fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -400,7 +405,14 @@ impl Engine {
     /// Automatic protocol & signal detection, off the main thread.
     #[napi(ts_return_type = "Promise<unknown>")]
     pub fn auto_detect(&self) -> AsyncTask<AutoDetectTask> {
-        AsyncTask::new(AutoDetectTask { engine: self.inner.clone() })
+        AsyncTask::new(AutoDetectTask { engine: self.inner.clone(), names: Vec::new() })
+    }
+
+    /// Automatic protocol & signal detection using probe names only as soft tie-breakers
+    /// for electrically symmetric lines (`MOSI`/`MISO`, `RX`/`TX`, `TDI`/`TDO`, `DP`/`DM`).
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn auto_detect_with_names(&self, channel_names: Vec<String>) -> AsyncTask<AutoDetectTask> {
+        AsyncTask::new(AutoDetectTask { engine: self.inner.clone(), names: channel_names })
     }
 
     /// Estimate UART baud rate on a channel.
