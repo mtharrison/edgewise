@@ -1,4 +1,5 @@
 import initWasm, { WasmEngine } from '@edgewise-wasm'
+import type { WebCustomDecoderHost, WebEnginePluginBridge } from './custom-decoder-host'
 
 function isMac(): boolean {
   return typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent)
@@ -8,13 +9,13 @@ function parseJson<T>(raw: string): T {
   return JSON.parse(raw) as T
 }
 
-function createHiddenFileInput(): HTMLInputElement {
-  const existing = document.querySelector<HTMLInputElement>('input[data-testid="web-file-input"]')
+function createHiddenFileInput(accept = '.sr,.csv,.fst,.vcd,.ghw', testId = 'web-file-input'): HTMLInputElement {
+  const existing = document.querySelector<HTMLInputElement>(`input[data-testid="${testId}"]`)
   if (existing) return existing
   const input = document.createElement('input')
   input.type = 'file'
-  input.accept = '.sr,.csv,.fst,.vcd,.ghw'
-  input.setAttribute('data-testid', 'web-file-input')
+  input.accept = accept
+  input.setAttribute('data-testid', testId)
   input.style.position = 'fixed'
   input.style.width = '1px'
   input.style.height = '1px'
@@ -47,6 +48,57 @@ export async function installWebBridge(): Promise<void> {
   }
 
   const fileInput = createHiddenFileInput()
+  const pluginFileInput = createHiddenFileInput('.js,.mjs,text/javascript,application/javascript', 'web-plugin-file-input')
+
+  // Lazy-loaded 100% MIT custom JS decoder Web Worker host: 0 KB fetched and
+  // 0 workers created until the user explicitly runs a custom decoder or script.
+  let customHostPromise: Promise<WebCustomDecoderHost> | null = null
+  const pluginBridge: WebEnginePluginBridge = {
+    status: () => parseJson(wasm.status()),
+    extractTransitions: (channelMask, maxTransitions) =>
+      wasm.extractTransitions(channelMask.toString(), maxTransitions),
+    annotationPage: (id, row, offset, limit) => parseJson(wasm.annotationPage(id, row, offset, limit)),
+    addExternalDecoder: (kind, name, rowNames) => wasm.addExternalDecoder(kind, name, JSON.stringify(rowNames)),
+    updateExternalDecoder: (id, name, rowNames) => wasm.updateExternalDecoder(id, name, JSON.stringify(rowNames)),
+    setExternalDecoderBusy: (id, busy) => wasm.setExternalDecoderBusy(id, busy),
+    setExternalAnnotations: (id, rows) => wasm.setExternalAnnotations(id, JSON.stringify(rows))
+  }
+  const getCustomHost = (): Promise<WebCustomDecoderHost> => {
+    if (!customHostPromise) {
+      customHostPromise = import('./custom-decoder-host').then(
+        ({ WebCustomDecoderHost }) => new WebCustomDecoderHost(pluginBridge)
+      )
+    }
+    return customHostPromise
+  }
+
+  const choosePluginDecoderFile = (): Promise<{ path: string; source: string } | null> =>
+    new Promise((resolve) => {
+      let settled = false
+      const finish = (value: { path: string; source: string } | null) => {
+        if (settled) return
+        settled = true
+        pluginFileInput.removeEventListener('change', onChange)
+        pluginFileInput.removeEventListener('cancel', onCancel)
+        resolve(value)
+      }
+      const onChange = () => {
+        const file = pluginFileInput.files?.[0]
+        pluginFileInput.value = ''
+        if (!file) {
+          finish(null)
+          return
+        }
+        file.text().then(
+          (source) => finish({ path: file.name || 'custom-decoder.js', source }),
+          () => finish(null)
+        )
+      }
+      const onCancel = () => finish(null)
+      pluginFileInput.addEventListener('change', onChange, { once: true })
+      pluginFileInput.addEventListener('cancel', onCancel, { once: true })
+      pluginFileInput.click()
+    })
 
   const openDialog = (): Promise<string | null> =>
     new Promise((resolve) => {
@@ -147,6 +199,25 @@ export async function installWebBridge(): Promise<void> {
         return wasm.decoderBusy(Number(args[0]))
       case 'decoderFrames':
         return parseJson(wasm.decoderFrames(Number(args[0])))
+      case 'addExternalDecoder':
+        return wasm.addExternalDecoder(String(args[0] ?? 'custom'), String(args[1] ?? 'Custom'), JSON.stringify(args[2] ?? ['Data']))
+      case 'updateExternalDecoder':
+        wasm.updateExternalDecoder(Number(args[0]), String(args[1] ?? 'Custom'), JSON.stringify(args[2] ?? ['Data']))
+        return
+      case 'setExternalDecoderBusy':
+        wasm.setExternalDecoderBusy(Number(args[0]), Boolean(args[1]))
+        return
+      case 'setExternalAnnotations':
+        wasm.setExternalAnnotations(Number(args[0]), JSON.stringify(args[1] ?? []))
+        return
+      case 'setExternalFrames':
+        wasm.setExternalFrames(Number(args[0]), JSON.stringify(args[1] ?? []))
+        return
+      case 'extractTransitions': {
+        const mask = args[0] != null ? String(args[0]) : '0'
+        const maxT = args[1] != null ? Number(args[1]) : undefined
+        return wasm.extractTransitions(mask, maxT)
+      }
       case 'annotations':
         return parseJson(
           wasm.annotations(
@@ -302,6 +373,46 @@ export async function installWebBridge(): Promise<void> {
     chooseFirmware: async () => false,
     installUsbDriver: async () => ({ status: 'cancelled', message: 'Not available in web viewer' }),
     installLinuxUdevRules: async () => ({ status: 'cancelled', message: 'Not available in web viewer' }),
+    pluginsChooseDecoderFile: choosePluginDecoderFile,
+    pluginsRunDecoder: async (req) => {
+      const host = await getCustomHost()
+      return host.runCustomDecoder(req)
+    },
+    pluginsRunScript: async (req) => {
+      const host = await getCustomHost()
+      return host.runUserScript(req)
+    },
+    pluginsSaveExport: async (artifact) => {
+      let blobPart: BlobPart
+      if (artifact.encoding === 'base64') {
+        const bin = atob(artifact.content)
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        blobPart = bytes
+      } else {
+        blobPart = artifact.content
+      }
+      const blob = new Blob([blobPart], { type: 'application/octet-stream' })
+      const url = URL.createObjectURL(blob)
+      try {
+        const a = document.createElement('a')
+        a.href = url
+        a.download = artifact.filename || 'export.txt'
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+      return artifact.filename || 'export.txt'
+    },
+    pluginsLoadSynthesizedVcd: async (vcdText) => {
+      if (typeof vcdText !== 'string' || !vcdText.includes('$timescale') || !vcdText.includes('$enddefinitions')) {
+        throw new Error('Invalid VCD capture text')
+      }
+      const bytes = new TextEncoder().encode(vcdText)
+      return parseJson(wasm.loadSessionBytes(bytes, 'synthesized.vcd'))
+    },
     confirmClear: async () => window.confirm('Clear the current capture?'),
     onMenu: (cb) => {
       onMenuListeners.add(cb)

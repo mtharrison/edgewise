@@ -91,12 +91,14 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     const errors = []
     const badResponses = []
+    const requestedUrls = []
 
     page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`))
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`)
     })
     page.on('response', (res) => {
+      requestedUrls.push(res.url())
       const status = res.status()
       if (status >= 400) {
         badResponses.push(`${status} ${res.url()}`)
@@ -104,6 +106,13 @@ async function main() {
     })
 
     await page.goto(`${url}viewer/`, { waitUntil: 'networkidle' })
+
+    // Zero-GPL & lazy-load invariant: no Pyodide, GPL, or custom-decoder worker assets loaded on boot.
+    const eagerBloat = requestedUrls.filter((u) => /pyodide|sigrok|custom-decoder/i.test(u))
+    if (eagerBloat.length > 0) {
+      throw new Error(`Expected zero eager custom-decoder/Pyodide requests on initial load, got: ${eagerBloat.join(', ')}`)
+    }
+    console.log('Zero-GPL & lazy-load boot verified (0 eager plugin/worker chunks)')
 
     // Verify read-only chrome.
     await page.locator('[data-testid="web-import-btn"]').waitFor({ timeout: 20_000 })
@@ -187,6 +196,32 @@ async function main() {
     )
     const afterGen = await page.evaluate(async () => (await window.edgewise.call('status')).decodeGen)
     console.log(`Decoder update verified: decodeGen ${beforeGen} -> ${afterGen}`)
+
+    // Verify 100% MIT Custom JS Decoders (Web Worker) workflow end-to-end in Chromium.
+    await page.locator('[data-testid="analyzers-more-btn"]').click()
+    const customSection = page.locator('[data-testid="web-custom-decoders-section"]')
+    await customSection.waitFor({ timeout: 5_000 })
+    const customSectionText = (await customSection.textContent()) || ''
+    if (/pyodide|gpl|libsigrokdecode/i.test(customSectionText)) {
+      throw new Error(`Unexpected Pyodide/GPL reference in web viewer More menu: ${customSectionText}`)
+    }
+    await page.locator('[data-testid="custom-template-pulse_width_custom"]').click()
+    await page.locator('[data-testid="custom-decoder-editor"]').waitFor({ timeout: 5_000 })
+    await page.locator('[data-testid="custom-decoder-channels"]').fill('7')
+    const genBeforeCustom = await page.evaluate(async () => (await window.edgewise.call('status')).decodeGen)
+    await page.locator('[data-testid="custom-decoder-run-btn"]').click()
+    await page.waitForFunction(
+      async (prev) => (await window.edgewise.call('status')).decodeGen > prev,
+      genBeforeCustom,
+      { timeout: 10_000 }
+    )
+    const customInfo = await page.locator('text=/Decoded \\d+ annotation\\(s\\)/').first().textContent()
+    console.log('Custom JS Web Worker decoder verified:', customInfo?.trim())
+    await page.locator('[aria-label="Close"]').click()
+    const customBadgeVisible = await page.locator('.right .card .analyzer-badge', { hasText: 'custom JS' }).isVisible()
+    if (!customBadgeVisible) {
+      throw new Error('Expected active Custom JS decoder card with "custom JS" badge in Analyzers panel')
+    }
 
     // Regression check: WasmEngine::computeDiff unwraps Result (returns report directly, rejects on error).
     const diffResult = await page.evaluate(async () => {

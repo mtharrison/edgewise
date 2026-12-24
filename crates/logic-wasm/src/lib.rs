@@ -1,9 +1,9 @@
 //! WebAssembly bindings exposing Edgewise's read-only viewer, decoder,
 //! simulation, diff, timing contract, and pipeline tracer engine in browsers.
 
-use js_sys::{BigUint64Array, Float32Array};
+use js_sys::{BigUint64Array, Float32Array, Object, Reflect};
 use logic_core::contracts::TimingContractRule;
-use logic_core::decoders::DecoderConfig;
+use logic_core::decoders::{Annotation, DecoderConfig, ProtocolFrame};
 use logic_core::diff::DiffAnchor;
 use logic_core::engine::{self, StartOptions};
 use logic_core::pipeline::PipelineSpec;
@@ -310,6 +310,127 @@ impl WasmEngine {
     #[wasm_bindgen(js_name = decoderFrames)]
     pub fn decoder_frames(&self, id: u32) -> Result<String, JsValue> {
         to_json_str(self.inner.decoder_frames(id))
+    }
+
+    // ---- external decoders (100% MIT Web Worker custom JS plugins) ----
+
+    #[wasm_bindgen(js_name = addExternalDecoder)]
+    pub fn add_external_decoder(
+        &self,
+        kind: &str,
+        name: &str,
+        row_names_json: &str,
+    ) -> Result<u32, JsValue> {
+        let row_names: Vec<String> = from_json_str(row_names_json)?;
+        Ok(self
+            .inner
+            .add_external_decoder(kind.to_string(), name.to_string(), row_names))
+    }
+
+    #[wasm_bindgen(js_name = updateExternalDecoder)]
+    pub fn update_external_decoder(
+        &self,
+        id: u32,
+        name: &str,
+        row_names_json: &str,
+    ) -> Result<(), JsValue> {
+        let row_names: Vec<String> = from_json_str(row_names_json)?;
+        self.inner
+            .update_external_decoder(id, name.to_string(), row_names);
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = setExternalDecoderBusy)]
+    pub fn set_external_decoder_busy(&self, id: u32, busy: bool) {
+        self.inner.set_external_decoder_busy(id, busy);
+    }
+
+    #[wasm_bindgen(js_name = setExternalAnnotations)]
+    pub fn set_external_annotations(&self, id: u32, rows_json: &str) -> Result<(), JsValue> {
+        let parsed: Vec<Vec<Annotation>> = from_json_str(rows_json)?;
+        self.inner.set_external_annotations(id, parsed);
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = setExternalFrames)]
+    pub fn set_external_frames(&self, id: u32, frames_json: &str) -> Result<(), JsValue> {
+        let parsed: Vec<ProtocolFrame> = from_json_str(frames_json)?;
+        self.inner.set_external_frames(id, parsed);
+        Ok(())
+    }
+
+    /// Extract edge-change transitions on `channel_mask` (decimal or `0x`-prefixed
+    /// 64-bit unsigned integer string) into a JS object with packed interleaved
+    /// `[sample, value, ...]` `BigUint64Array` data for zero-copy Web Worker transfer.
+    #[wasm_bindgen(js_name = extractTransitions)]
+    pub fn extract_transitions(
+        &self,
+        channel_mask: &str,
+        max_transitions: Option<u32>,
+    ) -> Result<JsValue, JsValue> {
+        let trimmed = channel_mask.trim();
+        let mask = if let Some(hex) = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+        {
+            u64::from_str_radix(hex, 16).map_err(js_err)?
+        } else if trimmed.is_empty() {
+            0u64
+        } else {
+            trimmed.parse::<u64>().map_err(js_err)?
+        };
+        let max_t = match max_transitions {
+            Some(0) => usize::MAX,
+            Some(n) => n as usize,
+            None => 250_000,
+        };
+        let stream = self.inner.extract_transitions(mask, max_t);
+        let mut interleaved = Vec::with_capacity(stream.transitions.len() * 2);
+        for &(sample, val) in &stream.transitions {
+            interleaved.push(sample);
+            interleaved.push(val);
+        }
+        let data = BigUint64Array::new_with_length(interleaved.len() as u32);
+        data.copy_from(&interleaved);
+
+        let obj = Object::new();
+        Reflect::set(
+            &obj,
+            &JsValue::from_str("captureId"),
+            &JsValue::from_f64(stream.capture_id as f64),
+        )?;
+        Reflect::set(
+            &obj,
+            &JsValue::from_str("samplerate"),
+            &JsValue::from_f64(stream.samplerate as f64),
+        )?;
+        Reflect::set(
+            &obj,
+            &JsValue::from_str("totalSamples"),
+            &JsValue::from_f64(stream.total_samples as f64),
+        )?;
+        Reflect::set(
+            &obj,
+            &JsValue::from_str("channels"),
+            &JsValue::from_f64(stream.channels as f64),
+        )?;
+        Reflect::set(
+            &obj,
+            &JsValue::from_str("initialValue"),
+            &JsValue::from_str(&stream.initial_value.to_string()),
+        )?;
+        Reflect::set(
+            &obj,
+            &JsValue::from_str("truncated"),
+            &JsValue::from_bool(stream.truncated),
+        )?;
+        Reflect::set(
+            &obj,
+            &JsValue::from_str("transitionCount"),
+            &JsValue::from_f64(stream.transitions.len() as f64),
+        )?;
+        Reflect::set(&obj, &JsValue::from_str("data"), &data)?;
+        Ok(obj.into())
     }
 
     #[wasm_bindgen(js_name = annotations)]
