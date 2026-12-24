@@ -63,9 +63,15 @@ fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String {
 
 fn decoder_label_with_parent(cfg: &DecoderConfig, parent_kind: Option<&str>, ch_names: &[String]) -> String {
     if cfg.is_stacked() {
+        let extra = match cfg {
+            DecoderConfig::I2cFilter(c) if c.address != 0 => format!(" · 0x{:02X}", c.address & 0x7F),
+            DecoderConfig::SpiFlash(c) if !c.chip.trim().is_empty() => format!(" · {}", c.chip.trim()),
+            _ => String::new(),
+        };
         if let Some(pk) = parent_kind {
-            return format!("{} · on {pk}", cfg.kind_name());
+            return format!("{}{extra} · on {pk}", cfg.kind_name());
         }
+        return format!("{}{extra}", cfg.kind_name());
     }
     decoder_label(cfg, ch_names)
 }

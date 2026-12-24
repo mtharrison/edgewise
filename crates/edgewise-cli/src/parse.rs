@@ -877,4 +877,37 @@ mod tests {
         // Duplicate explicit id rejected
         assert!(resolve_parent_links(&[(Some(1), None, None), (Some(1), None, None)]).is_err());
     }
+
+    #[test]
+    fn loads_three_level_i2c_i2cfilter_edid_config_and_rejects_protocol_mismatch() {
+        let names = vec!["SCL".into(), "SDA".into()];
+        let specs = load_decoder_specs(
+            &[r#"[
+                {"kind":"i2c","scl":"SCL","sda":"SDA"},
+                {"kind":"i2cfilter","parentIndex":0,"address":80,"direction":"both"},
+                {"kind":"edid","parentIndex":1}
+            ]"#
+            .into()],
+            &names,
+            2,
+        )
+        .unwrap();
+        assert_eq!(specs.len(), 3);
+        assert_eq!(specs[0].parent_index, None);
+        assert_eq!(specs[1].parent_index, Some(0));
+        assert_eq!(specs[2].parent_index, Some(1));
+
+        // Mismatched protocol (SPI Flash stacked on I2C) must be rejected cleanly.
+        let err = load_decoder_specs(
+            &[r#"[
+                {"kind":"i2c","scl":0,"sda":1},
+                {"kind":"spiflash","parentIndex":0}
+            ]"#
+            .into()],
+            &names,
+            2,
+        )
+        .unwrap_err();
+        assert!(err.0.contains("expects input protocol 'spi'"), "{err}");
+    }
 }

@@ -130,13 +130,30 @@ describe('native-to-native stacked decoder infrastructure', () => {
   })
 
   it('derives logic decoders and compatible native stacked decoders from metadata catalog', () => {
-    expect(NATIVE_LOGIC_DECODERS.length).toBe(NATIVE_DECODER_CATALOG.length)
+    expect(NATIVE_LOGIC_DECODERS.length).toBe(9)
+    expect(NATIVE_DECODER_CATALOG.length).toBe(19)
     const i2cParent: DecoderInst = {
       id: 1,
       name: 'I²C',
       color: '#7c6cff',
       config: { kind: 'i2c', scl: 1, sda: 2, format: 'hex' },
       rows: ['Data', 'Events'],
+      visible: true
+    }
+    const spiParent: DecoderInst = {
+      id: 3,
+      name: 'SPI',
+      color: '#51cf66',
+      config: { kind: 'spi', clk: 0, mosi: 1, miso: 2, cs: 3, csActiveLow: true, cpol: 0, cpha: 0, wordBits: 8, msbFirst: true, format: 'hex' },
+      rows: ['MOSI', 'MISO'],
+      visible: true
+    }
+    const uartParent: DecoderInst = {
+      id: 4,
+      name: 'UART',
+      color: '#ff9f43',
+      config: { kind: 'uart', channel: 0, baud: 115200, dataBits: 8, parity: 'none', stopBits: 1, invert: false, msbFirst: false, format: 'ascii' },
+      rows: ['Data', 'Errors'],
       visible: true
     }
     const pwmParent: DecoderInst = {
@@ -147,10 +164,13 @@ describe('native-to-native stacked decoder infrastructure', () => {
       rows: ['Cycles'],
       visible: true
     }
-    const mockCatalog = [...NATIVE_DECODER_CATALOG, MOCK_I2C_FILTER_META, MOCK_EDID_META]
-    const matches = compatibleNativeStackedDecoders(i2cParent, mockCatalog)
-    expect(matches.map((m) => m.name)).toEqual(['EDID', 'I²C Filter'])
-    expect(compatibleNativeStackedDecoders(pwmParent, mockCatalog)).toEqual([])
+    const i2cMatches = compatibleNativeStackedDecoders(i2cParent)
+    expect(i2cMatches.map((m) => m.kind)).toEqual(['edid', 'i2cfilter', 'mlx90614', 'mxc6225xu', 'rtc8564', 'nunchuk'])
+    const spiMatches = compatibleNativeStackedDecoders(spiParent)
+    expect(spiMatches.map((m) => m.kind)).toEqual(['adns5020', 'spiflash'])
+    const uartMatches = compatibleNativeStackedDecoders(uartParent)
+    expect(uartMatches.map((m) => m.kind)).toEqual(['pan1321'])
+    expect(compatibleNativeStackedDecoders(pwmParent)).toEqual([])
   })
 
   it('executes 3-level native-to-native and mixed native->sigrok cascades in strict topological order', async () => {

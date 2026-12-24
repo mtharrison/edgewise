@@ -243,7 +243,26 @@ export interface Channel {
   trigger: TriggerCondition | null
 }
 
-export type NativeDecoderKind = 'uart' | 'i2c' | 'spi' | 'can' | 'onewire' | 'i2s' | 'parallel' | 'ws2812' | 'pwm'
+export type NativeDecoderKind =
+  | 'uart'
+  | 'i2c'
+  | 'spi'
+  | 'can'
+  | 'onewire'
+  | 'i2s'
+  | 'parallel'
+  | 'ws2812'
+  | 'pwm'
+  | 'i2cfilter'
+  | 'jtag_stm32'
+  | 'rtc8564'
+  | 'mlx90614'
+  | 'mxc6225xu'
+  | 'nunchuk'
+  | 'pan1321'
+  | 'adns5020'
+  | 'spiflash'
+  | 'edid'
 export type DecoderKind = NativeDecoderKind | 'sigrok'
 
 export interface SigrokChannelDef {
@@ -505,6 +524,119 @@ export const NATIVE_DECODER_CATALOG: readonly NativeDecoderMeta[] = [
     ],
     channelKeys: ['channel'],
     summary: (c, name) => `${name(c.channel)}`
+  },
+  {
+    kind: 'i2cfilter',
+    name: 'I²C Filter',
+    desc: 'Filter & re-emit I²C traffic by 7-bit address and direction',
+    inputs: ['i2c'],
+    outputs: ['i2c'],
+    defaults: { kind: 'i2cfilter', address: 0, direction: 'both' },
+    fields: [
+      { key: 'address', label: '7-bit Addr', type: 'number' },
+      {
+        key: 'direction',
+        label: 'Direction',
+        type: 'select',
+        options: [
+          ['both', 'Read & Write'],
+          ['read', 'Read only'],
+          ['write', 'Write only']
+        ]
+      }
+    ],
+    channelKeys: [],
+    summary: (c) => (Number(c.address) > 0 ? `0x${(Number(c.address) & 0x7f).toString(16).toUpperCase().padStart(2, '0')} · ${c.direction}` : `All · ${c.direction}`)
+  },
+  {
+    kind: 'jtag_stm32',
+    name: 'JTAG STM32',
+    desc: 'STM32F10x JTAG IR/DR/IDCODE & ADIv5 DPACC/APACC',
+    inputs: ['jtag'],
+    outputs: [],
+    defaults: { kind: 'jtag_stm32' },
+    fields: [],
+    channelKeys: []
+  },
+  {
+    kind: 'rtc8564',
+    name: 'RTC-8564',
+    desc: 'Epson RTC-8564JE/NB I²C BCD clock/calendar & alarms',
+    inputs: ['i2c'],
+    outputs: [],
+    defaults: { kind: 'rtc8564' },
+    fields: [],
+    channelKeys: []
+  },
+  {
+    kind: 'mlx90614',
+    name: 'MLX90614',
+    desc: 'Melexis MLX90614 IR thermometer (°C/K, RAM/EEPROM, PEC)',
+    inputs: ['i2c'],
+    outputs: [],
+    defaults: { kind: 'mlx90614' },
+    fields: [],
+    channelKeys: []
+  },
+  {
+    kind: 'mxc6225xu',
+    name: 'MXC6225XU',
+    desc: 'MEMSIC MXC6225XU I²C accelerometer (X/Y, orientation, shake)',
+    inputs: ['i2c'],
+    outputs: [],
+    defaults: { kind: 'mxc6225xu' },
+    fields: [],
+    channelKeys: []
+  },
+  {
+    kind: 'nunchuk',
+    name: 'Wii Nunchuk',
+    desc: 'Nintendo Wii Nunchuk joystick, 10-bit accel & C/Z buttons',
+    inputs: ['i2c'],
+    outputs: [],
+    defaults: { kind: 'nunchuk' },
+    fields: [],
+    channelKeys: []
+  },
+  {
+    kind: 'pan1321',
+    name: 'PAN1321',
+    desc: 'Panasonic PAN1321 Bluetooth SPP AT commands & replies',
+    inputs: ['uart'],
+    outputs: [],
+    defaults: { kind: 'pan1321' },
+    fields: [],
+    channelKeys: []
+  },
+  {
+    kind: 'adns5020',
+    name: 'ADNS-5020',
+    desc: 'Avago ADNS-5020 / ADNS-2051 optical mouse sensor registers',
+    inputs: ['spi'],
+    outputs: [],
+    defaults: { kind: 'adns5020' },
+    fields: [],
+    channelKeys: []
+  },
+  {
+    kind: 'spiflash',
+    name: 'SPI Flash',
+    desc: 'JEDEC SPI NOR Flash (RDID, READ, PP, SE/BE/CE, RDSR)',
+    inputs: ['spi'],
+    outputs: [],
+    defaults: { kind: 'spiflash', chip: '' },
+    fields: [{ key: 'chip', label: 'Chip', type: 'text' }],
+    channelKeys: []
+  },
+  {
+    kind: 'edid',
+    name: 'EDID',
+    desc: 'VESA E-EDID 1.3/1.4 display identification & timings',
+    inputs: ['i2c'],
+    outputs: [],
+    defaults: { kind: 'edid' },
+    fields: [],
+    channelKeys: []
   }
 ]
 
