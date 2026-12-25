@@ -3,6 +3,8 @@
 // cookies, localStorage, or PII. Not loaded in /viewer/.
 (function () {
   var ENDPOINT = 'https://metrics.edgewiselogic.dev/event';
+  var CF_BEACON_SRC = 'https://static.cloudflareinsights.com/beacon.min.js';
+  var CF_BEACON_TOKEN = '15cd6bf95fec4aed99fdd6e8d9b76a21';
   var PROD_HOSTS = { 'edgewiselogic.dev': true, 'www.edgewiselogic.dev': true };
   var REPO_HOST = 'github.com';
   var REPO_PREFIX = '/mtharrison/edgewise';
@@ -128,9 +130,20 @@
     } catch (e) {}
   }
 
+  function loadCloudflareWebAnalytics() {
+    if (document.querySelector('script[data-cf-beacon]')) return;
+    var s = document.createElement('script');
+    s.type = 'module';
+    s.src = CF_BEACON_SRC;
+    s.setAttribute('data-cf-beacon', JSON.stringify({ token: CF_BEACON_TOKEN }));
+    (document.head || document.documentElement).appendChild(s);
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       ENDPOINT: ENDPOINT,
+      CF_BEACON_SRC: CF_BEACON_SRC,
+      CF_BEACON_TOKEN: CF_BEACON_TOKEN,
       classifyLink: classifyLink,
       detectLocale: detectLocale,
       detectPlacement: detectPlacement,
@@ -141,6 +154,8 @@
 
   if (typeof document === 'undefined' || typeof location === 'undefined') return;
   if (!isProductionHost(location.hostname)) return;
+
+  loadCloudflareWebAnalytics();
 
   function handlePointerClick(e) {
     if (e.type === 'click' && e.button !== 0) return;

@@ -242,7 +242,10 @@ describe('site/analytics.js link classification and page wiring', () => {
     expect(siteAnalytics.isProductionHost('')).toBe(false)
   })
 
-  it('includes Cloudflare Web Analytics and analytics.js on all 6 marketing pages, and excludes /viewer/', () => {
+  it('loads analytics.js (which host-guards Cloudflare Web Analytics) on all 6 marketing pages, and excludes /viewer/', () => {
+    expect(siteAnalytics.CF_BEACON_SRC).toBe('https://static.cloudflareinsights.com/beacon.min.js')
+    expect(siteAnalytics.CF_BEACON_TOKEN).toBe('15cd6bf95fec4aed99fdd6e8d9b76a21')
+
     const pages = [
       'site/index.html',
       'site/pulseview-alternative.html',
@@ -253,10 +256,10 @@ describe('site/analytics.js link classification and page wiring', () => {
     ]
     for (const rel of pages) {
       const html = readFileSync(resolve(ROOT, rel), 'utf8')
-      const beaconMatches = [...html.matchAll(/static\.cloudflareinsights\.com\/beacon\.min\.js/g)]
-      expect(beaconMatches, rel).toHaveLength(1)
-      expect(html, rel).toContain('"token": "15cd6bf95fec4aed99fdd6e8d9b76a21"')
       expect(html, rel).toMatch(/src="\.{1,2}\/analytics\.js" defer/)
+      // Beacon must be injected by analytics.js only on production hosts so local
+      // smoke tests (127.0.0.1) do not hit Cloudflare RUM CORS errors.
+      expect(html, rel).not.toContain('cloudflareinsights.com')
     }
 
     const viewerHtml = readFileSync(resolve(ROOT, 'src/web/index.html'), 'utf8')
