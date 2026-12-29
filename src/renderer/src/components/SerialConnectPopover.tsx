@@ -513,7 +513,7 @@ export function SerialConnectPopover({ busy }: { busy: boolean }) {
         setError(e instanceof Error ? e.message : String(e))
       }
     } finally {
-      if (!silent && reqId === reqIdRef.current) setLoadingPorts(false)
+      if (reqId === reqIdRef.current) setLoadingPorts(false)
     }
   }, [])
 
