@@ -133,6 +133,12 @@ export async function installWebBridge(): Promise<void> {
         return parseJson(wasm.listDevices())
       case 'rescanDevices':
         return parseJson(wasm.rescanDevices())
+      case 'listSerialPorts':
+        return []
+      case 'connectSerialDevice':
+        throw new Error('Serial hardware capture is available in the Edgewise desktop app.')
+      case 'disconnectSerialDevice':
+        return false
       case 'sigrokStatus':
         return { available: false, path: null, version: null }
       case 'start':

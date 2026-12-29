@@ -23,10 +23,13 @@ import {
 } from 'lucide-react'
 import { bridge } from '../api'
 import {
+  bufferedDurationOptions,
   clearCapture,
   copyDiagnosticReport,
   dismissLinuxUdevPrompt,
   dismissOverrunRetry,
+  effectiveDurationValue,
+  effectiveSampleLimit,
   installLinuxUsbAccess,
   installUsbDriver,
   isBusy,
@@ -42,10 +45,11 @@ import {
   toast,
   toggleCapture
 } from '../actions'
-import { fmtCount, fmtFreq, fmtRate, fmtTime } from '../format'
-import { DURATIONS, set, setTheme, useStore } from '../store'
+import { fmtFreq, fmtRate, fmtTime } from '../format'
+import { set, setTheme, useStore } from '../store'
 import type { ThemeMode } from '../theme'
 import type { PulseTrigger } from '../types'
+import { SerialConnectPopover } from './SerialConnectPopover'
 
 const COND_LABEL = { rising: '↑ Rising', falling: '↓ Falling', edge: '↕ Any edge', high: '▔ High', low: '▁ Low' }
 const MOD = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
@@ -167,28 +171,31 @@ export function TopBar() {
       </div>
 
       <div className="controls">
-        <label className="field">
-          <span className="field-label">Device</span>
-          <div className="field-row">
-            <select value={deviceId ?? ''} onChange={(e) => selectDevice(e.target.value)} disabled={busy}>
-              {devices.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                  {d.driver === 'sigrok' ? ' via sigrok-cli' : ''}
-                  {d.id === deviceId && !deviceConnected ? ' (disconnected)' : ''}
-                </option>
-              ))}
-            </select>
-            <button
-              className="icon-btn"
-              title={scanning ? 'Scanning for devices…' : 'Rescan devices'}
-              onClick={() => refreshDevices({ rescan: true })}
-              disabled={busy || scanning}
-            >
-              <RefreshCw size={14} />
-            </button>
-          </div>
-        </label>
+        <div className="field-group">
+          <label className="field">
+            <span className="field-label">Device</span>
+            <div className="field-row">
+              <select value={deviceId ?? ''} onChange={(e) => selectDevice(e.target.value)} disabled={busy}>
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                    {d.driver === 'sigrok' ? ' via sigrok-cli' : ''}
+                    {d.id === deviceId && !deviceConnected ? ' (disconnected)' : ''}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="icon-btn"
+                title={scanning ? 'Scanning for devices…' : 'Rescan devices'}
+                onClick={() => refreshDevices({ rescan: true })}
+                disabled={busy || scanning}
+              >
+                <RefreshCw size={14} />
+              </button>
+            </div>
+          </label>
+          <SerialConnectPopover busy={busy} />
+        </div>
 
         <label className="field">
           <span className="field-label">Sample rate</span>
@@ -203,10 +210,19 @@ export function TopBar() {
 
         <label className="field">
           <span className="field-label">Duration</span>
-          <select value={duration} onChange={(e) => set({ duration: Number(e.target.value) })} disabled={busy}>
-            {DURATIONS.map((d) => (
-              <option key={d} value={d}>
-                {d === 0 ? 'Until stopped' : `${fmtTime(d)} · ${fmtCount(d * samplerate)}`}
+          <select
+            value={effectiveDurationValue(duration, samplerate, dev?.maxSamples)}
+            onChange={(e) => set({ duration: Number(e.target.value) })}
+            disabled={busy}
+            title={
+              dev?.maxSamples
+                ? `Hardware buffer limit: ${dev.maxSamples.toLocaleString('en-US')} samples max (${fmtTime(dev.maxSamples / Math.max(samplerate, 1))} at ${fmtRate(samplerate)}). Lower the sample rate for a longer capture window.`
+                : undefined
+            }
+          >
+            {bufferedDurationOptions(samplerate, dev?.maxSamples).map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
               </option>
             ))}
           </select>
@@ -419,7 +435,8 @@ function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnect
   const status = useStore((s) => s.status)
   const duration = useStore((s) => s.duration)
   const rate = useStore((s) => s.samplerate)
-  const limit = duration * rate
+  const maxSamples = useStore((s) => s.devices.find((d) => d.id === s.deviceId)?.maxSamples)
+  const limit = effectiveSampleLimit(duration, rate, maxSamples)
   const pct = busy && limit > 0 ? Math.min(100, (status.samples / limit) * 100) : 0
   const label =
     status.state === 'starting' ? status.message || 'Starting…' : status.state === 'waiting' ? 'Armed' : busy ? 'Stop' : 'Start'
@@ -596,7 +613,7 @@ function TriggerChip() {
   const pretriggerTime = useStore((s) => s.pretriggerTime)
   const pulseTrigger = useStore((s) => s.pulseTrigger)
   // "Until stopped" has no length to take a percentage of, so it keeps a time instead.
-  const untilStopped = useStore((s) => s.duration === 0)
+  const untilStopped = useStore((s) => s.duration === 0 && !s.devices.find((d) => d.id === s.deviceId)?.maxSamples)
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const ref = useRef<HTMLDivElement>(null)

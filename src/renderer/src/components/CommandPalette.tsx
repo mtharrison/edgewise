@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Command, Search } from 'lucide-react'
+import { bridge } from '../api'
 import {
   addBookmark,
   addDecoder,
@@ -180,6 +181,16 @@ export function CommandPalette() {
         }
       },
       { id: 'capture-toggle', category: 'Capture', title: 'Start / Stop Capture', hint: 'Space', run: () => toggleCapture() },
+      ...(!bridge.readOnly
+        ? [
+            {
+              id: 'connect-serial',
+              category: 'Capture',
+              title: 'Connect Serial Device (OLS / SUMP)…',
+              run: () => set({ serialConnectOpen: true })
+            }
+          ]
+        : []),
       { id: 'fit', category: 'View', title: 'Zoom to Fit Capture', hint: 'F', run: () => { set({ follow: false }); fit() } },
       { id: 'page-left', category: 'View', title: 'Page Left (Previous Viewport)', hint: 'PgUp / ⇧←', run: () => pageBy(-1) },
       { id: 'page-right', category: 'View', title: 'Page Right (Next Viewport)', hint: 'PgDn / ⇧→', run: () => pageBy(1) },

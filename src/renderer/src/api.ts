@@ -23,6 +23,7 @@ import type {
   SegmentDetail,
   SegmentPage,
   SegmentRuleMode,
+  SerialPortEntry,
   SigrokDecoderConfig,
   SigrokDecoderInfo,
   SigrokHostStatus,
@@ -115,6 +116,13 @@ export const engine = {
   listDevices: (): Promise<DeviceInfo[]> => call('listDevices'),
   /** Full scan including sigrok-cli; can take seconds. */
   rescanDevices: (): Promise<DeviceInfo[]> => call('rescanDevices'),
+  /** Lists available OS serial ports without probing them. */
+  listSerialPorts: (): Promise<SerialPortEntry[]> => call('listSerialPorts'),
+  /** Explicitly probes a serial port for an OLS/SUMP logic analyzer and registers it. */
+  connectSerialDevice: (portName: string, baudRate: number): Promise<DeviceInfo> =>
+    call('connectSerialDevice', portName, baudRate),
+  /** Unregisters a previously connected OLS/SUMP serial device. */
+  disconnectSerialDevice: (deviceId: string): Promise<boolean> => call('disconnectSerialDevice', deviceId),
   sigrokStatus: (): Promise<SigrokStatus> => call('sigrokStatus'),
   start: (opts: {
     deviceId: string

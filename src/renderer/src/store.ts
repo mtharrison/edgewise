@@ -225,6 +225,7 @@ export interface State {
   autoDetect: AutoDetectResult | null
   detecting: boolean
   paletteOpen: boolean
+  serialConnectOpen: boolean
   scriptsOpen: boolean
   customDecoderDraft: CustomDecoderDraft | null
   table: TableState
@@ -300,6 +301,7 @@ export const useStore = create<State>(() => ({
   autoDetect: null,
   detecting: false,
   paletteOpen: false,
+  serialConnectOpen: false,
   scriptsOpen: false,
   customDecoderDraft: null,
   table: {

@@ -23,9 +23,9 @@
 > **100% local — nothing leaves your browser.**  
 > The Web Viewer runs Edgewise's Rust engine locally via WebAssembly. **Zero uploads, zero servers, zero telemetry** — safe for proprietary hardware, NDA firmware, and offline captures.
 
-**Live USB board support (Desktop App):**
-- **Native (plug-and-play):** `$5` FX2 / Saleae clones (`fx2lafw` bundled + auto WinUSB on Windows, no Zadig), genuine Saleae Logic 8, Raspberry Pi Pico (`sigrok-pico` / `gusmanb`), Sipeed SLogic (up to 800 MS/s)
-- **Via `sigrok-cli`:** DreamSourceLab DSLogic, Kingst LA series, OpenBench Logic Sniffer & other `libsigrok` boards
+**Live USB &amp; serial board support (Desktop App):**
+- **Native (plug-and-play):** `$5` FX2 / Saleae clones (`fx2lafw` bundled + auto WinUSB on Windows, no Zadig), genuine Saleae Logic 8, Raspberry Pi Pico (`sigrok-pico` / `gusmanb`), Sipeed SLogic (up to 800 MS/s), and OLS / SUMP serial analyzers (OpenBench Logic Sniffer, JTAGulator, Bus Pirate &amp; clones via **Connect Serial Device**)
+- **Via `sigrok-cli`:** DreamSourceLab DSLogic, Kingst LA series &amp; other `libsigrok` boards
 
 ## Why
 
@@ -33,13 +33,13 @@ Saleae's Logic 2 sets the bar for logic analyzer software: fast, polished, a ple
 
 PulseView is the open alternative, and the sigrok project behind it is a huge achievement. It supports a vast range of hardware, and Edgewise builds on its work, including the open `fx2lafw` firmware and out-of-process Python decoders. But the interface shows its age, and it can struggle with large captures.
 
-Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scales to **64 digital channels + mixed-signal analog tracks**, speaks natively to **$5 FX2 boards, genuine Saleae Logic 8, Raspberry Pi Pico (`sigrok-pico` / `gusmanb`), Sipeed SLogic (up to 800 MS/s), and `sigrok-cli` analyzers**, opens **RTL simulations (`.fst`, `.vcd`, `.ghw`)**, and ships a **standalone Rust CLI** for CI gating and Hardware-in-the-Loop (HIL) bench testing.
+Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scales to **64 digital channels + mixed-signal analog tracks**, speaks natively to **$5 FX2 boards, genuine Saleae Logic 8, Raspberry Pi Pico (`sigrok-pico` / `gusmanb`), Sipeed SLogic (up to 800 MS/s), OLS / SUMP serial devices (OpenBench Logic Sniffer, JTAGulator, Bus Pirate), and `sigrok-cli` analyzers**, opens **RTL simulations (`.fst`, `.vcd`, `.ghw`)**, and ships a **standalone Rust CLI** for CI gating and Hardware-in-the-Loop (HIL) bench testing.
 
 ## Edgewise vs. PulseView, Saleae Logic 2 & GTKWave
 
 | Capability | Edgewise | PulseView | Saleae Logic 2 | GTKWave |
 |---|---|---|---|---|
-| **Hardware support** | Native FX2 (`fx2lafw`), Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic + `sigrok-cli` (DSLogic, Kingst, OLS, etc.) | Broad `libsigrok` hardware support | Saleae hardware only | Offline simulation files only |
+| **Hardware support** | Native FX2 (`fx2lafw`), Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, OLS / SUMP serial (JTAGulator, Bus Pirate, clones) + `sigrok-cli` (DSLogic, Kingst, etc.) | Broad `libsigrok` hardware support | Saleae hardware only | Offline simulation files only |
 | **Protocol decoders** | 38 built-in clean-room MIT Rust (25 base + 13 stacked, Desktop/CLI/Web) + MIT Custom JS plugins (Desktop `node:vm` &amp; lazy Web Worker in `/viewer/`); also runs sigrok's 130+ Python decoders (stacked) from an existing desktop sigrok/PulseView install | 130+ sigrok Python decoders (stacked) | Built-in C++ + Python High-Level Analyzers | External transaction filters |
 | **Windows / macOS / Linux setup** | Prebuilt installers (Apple Silicon + Intel macOS, Windows, Linux); bundled `fx2lafw` + automated `libwdi` WinUSB (no Zadig) | Manual Zadig driver setup on Windows; older macOS builds | Polished installers with bundled drivers | Package managers / manual macOS builds |
 | **Large-capture performance** | 60 fps Rust 32-ary mipmap summary trees + smooth camera glide | Qt software canvas; can slow down on deep captures | Fast GPU-accelerated canvas | Fast native C/GTK for large RTL dumps |
@@ -53,7 +53,7 @@ Edgewise goes beyond both: a restrained, hardware-agnostic instrument that scale
 
 - **Open `.sr` captures directly**: Press `⌘O` / `Ctrl+O` to load existing PulseView and `sigrok-cli` session files natively with full channel names and sample rates.
 - **Reuse sigrok's 130+ Python decoders**: Run the `sigrokdecode` API v3 decoders from your PulseView or sigrok install — including stacked protocol chains — out-of-process alongside Edgewise's 38 built-in clean-room MIT Rust decoders and MIT Custom JS plugins. They are not bundled: you need Python 3 and a sigrok decoder folder. Edgewise finds the ones from standard PulseView and sigrok installs, or choose one under **Analyzers → More → Folder…**.
-- **Plug in your existing hardware with zero Zadig**: Bare `$5` FX2 boards work with bundled `fx2lafw` firmware and an automated, allow-listed Windows WinUSB installer (`libwdi`), or a [one-time USB rule on Linux](#linux-usb-access); Raspberry Pi Pico, Sipeed SLogic, Saleae Logic 8, and `sigrok-cli` analyzers (DSLogic, Kingst, OLS) are supported too.
+- **Plug in your existing hardware with zero Zadig**: Bare `$5` FX2 boards work with bundled `fx2lafw` firmware and an automated, allow-listed Windows WinUSB installer (`libwdi`), or a [one-time USB rule on Linux](#linux-usb-access); Raspberry Pi Pico, Sipeed SLogic, Saleae Logic 8, OLS / SUMP serial analyzers (JTAGulator, OpenBench Logic Sniffer, Bus Pirate via **Connect Serial Device**), and `sigrok-cli` analyzers (DSLogic, Kingst) are supported too.
 - **Save backward-compatible `.sr` sessions**: Edgewise embeds its workspace state (markers, colors, decoders, layout) in an optional `edgewise.json` entry inside the `.sr` archive, so files still open cleanly in PulseView and `sigrok-cli`.
 
 See the [PulseView Alternative & Migration Guide](docs/pulseview-alternative.md) for platform setup (macOS Apple Silicon, Windows without Zadig, Linux), FX2/Saleae clone notes, and replacing PulseView + GTKWave in one workflow.
@@ -62,7 +62,7 @@ See the [PulseView Alternative & Migration Guide](docs/pulseview-alternative.md)
 
 ### Hardware Setup, Live Capture & Triggers
 
-Pick a device (native FX2 with bundled firmware, native Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic with configurable 0.0–6.0 V threshold, any `sigrok-cli` analyzer, or the built-in mixed-signal Demo device), set sample rate and duration (fixed or **Until stopped** with configurable pre-trigger history), and arm edge, level, or pulse-width triggers right from the TopBar (with a filterable trigger popover for up to 64 channels) or by clicking any channel's inline trigger icon to cycle `Rising ↑`, `Falling ↓`, `Any edge ↕`, `High ▔`, or `Low ▁`. Press `Space` to stream live captures straight onto the trigger marker `T`.
+Pick a device (native FX2 with bundled firmware, native Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic with configurable 0.0–6.0 V threshold, native OLS / SUMP serial devices via **Connect Serial Device**, any `sigrok-cli` analyzer, or the built-in mixed-signal Demo device), set sample rate and duration (fixed or **Until stopped** with configurable pre-trigger history), and arm edge, level, or pulse-width triggers right from the TopBar (with a filterable trigger popover for up to 64 channels) or by clicking any channel's inline trigger icon to cycle `Rising ↑`, `Falling ↓`, `Any edge ↕`, `High ▔`, or `Low ▁`. Press `Space` to stream live captures straight onto the trigger marker `T`.
 
 ![Configuring capture settings and pre-trigger, cycling inline per-channel triggers, and streaming a live triggered capture onto marker T](docs/media/basics-capture-triggers.gif)
 
@@ -238,7 +238,7 @@ Needs Rust (rustup) and Node 20+.
 
 ## Layout
 
-- `crates/logic-core`: 64-channel digital + `f32` analog sample storage with per-chunk 32-ary summary trees, edge/burst search, signal intelligence (`analyze`), cross-capture diff (`diff`), timing contracts (`contracts`), bus pipeline tracer (`pipeline`), deterministic burst segmentation, 38 clean-room MIT native decoders (25 base + 13 stacked), `wellen` `.fst`/`.vcd`/`.ghw` loader, `.sr` (with `edgewise.json` session state) & `.vcd` I/O, and native drivers (`fx2lafw`, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, demo generator, `sigrok-cli` fallback)
+- `crates/logic-core`: 64-channel digital + `f32` analog sample storage with per-chunk 32-ary summary trees, edge/burst search, signal intelligence (`analyze`), cross-capture diff (`diff`), timing contracts (`contracts`), bus pipeline tracer (`pipeline`), deterministic burst segmentation, 38 clean-room MIT native decoders (25 base + 13 stacked), `wellen` `.fst`/`.vcd`/`.ghw` loader, `.sr` (with `edgewise.json` session state) & `.vcd` I/O, and native drivers (`fx2lafw`, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, OLS / SUMP serial, demo generator, `sigrok-cli` fallback)
 - `crates/edgewise-cli`: standalone headless `edgewise` CLI binary (`capture`, `decode`, `check`, `diff`, `report`, `devices`) with JSON/CSV/JUnit/Markdown CI outputs — see [docs/cli.md](docs/cli.md)
 - `crates/edgewise-winusb`: allow-listed Windows WinUSB driver installer helper (`libwdi`) for FX2 and Saleae VID:PIDs
 - `crates/logic-node`: N-API binding, copied to `native/logic.node` by `scripts/build-native.mjs`
@@ -253,8 +253,9 @@ Needs Rust (rustup) and Node 20+.
 - **FX2 (`fx2lafw`)**: Native `nusb 0.2` USB driver using WinUSB `RAW_IO` on Windows bulk IN endpoints and a dedicated USB reader thread for drop-free high-speed captures. Bare boards need no separate firmware download thanks to bundled `fx2lafw` firmware (shipped with its GPL-2.0-or-later license and source tarball). On Windows, Edgewise includes an optional, allow-listed `libwdi` WinUSB setup helper (`crates/edgewise-winusb`) available in the NSIS installer and via an in-app prompt banner.
 - **Saleae Logic 8 (2nd gen, `21a9:1004`)**: Driven natively up to 25 MS/s on all 8 digital channels. Edgewise does not bundle Saleae's FX2 firmware or FPGA bitstreams (Xilinx Spartan-6 or Lattice ECP5); on first capture it asks before copying them from an installed copy of Saleae Logic 2 into the app's firmware folder. Those files remain covered by the [Saleae Software License Agreement](https://www.saleae.com/support/community-contact/license). Close Saleae Logic 2 while capturing.
 - **Raspberry Pi Pico**: Native USB CDC serial drivers (MPL-2.0 `serialport`) for both `sigrok-pico` and `gusmanb/logicanalyzer` V6.0+ firmware.
+- **OLS / SUMP Serial (OpenBench Logic Sniffer, JTAGulator, Bus Pirate & clones)**: Clean-room MIT native serial driver (`serialport`, no `sigrok-cli` required). Click **Connect Serial Device** next to the Device selector in the TopBar (or run `edgewise capture --device sump:<port>[@<baud>]` in the CLI) to pick your serial port and baud rate (default `115200`) — Edgewise never blind-probes arbitrary serial ports during background scans.
 - **Sipeed SLogic**: Native `nusb` driver for **SLogic Combo 8** (up to 160 MS/s) and **SLogic16U3** (up to 800 MS/s over USB 3.0) with configurable `0.0–6.0 V` voltage threshold DAC across the UI and CLI.
-- **`sigrok-cli` fallback**: With [sigrok-cli](https://sigrok.org/wiki/Downloads) installed, Edgewise also lists and captures from sigrok-supported analyzers (DSLogic, Kingst, OLS, and more). FX2 boards are offered both natively and via `sigrok-cli` so the two paths can be compared.
+- **`sigrok-cli` fallback**: With [sigrok-cli](https://sigrok.org/wiki/Downloads) installed, Edgewise also lists and captures from sigrok-supported analyzers (DSLogic, Kingst, and more). FX2 boards are offered both natively and via `sigrok-cli` so the two paths can be compared.
 
 ## Code Signing
 

@@ -197,8 +197,8 @@
             <h3>Live hardware support</h3>
             <p>Browsers can't run native USB drivers, so live capture happens in the free MIT-licensed desktop app:</p>
             <ul class="compat-formats">
-              <li><strong>Native (plug-and-play):</strong> $5 FX2 / Saleae clones (bundled <code>fx2lafw</code> + auto WinUSB on Windows, no Zadig), genuine Saleae Logic&nbsp;8, Raspberry Pi Pico (<code>sigrok-pico</code> / <code>gusmanb</code>), Sipeed SLogic (up to 800&nbsp;MS/s)</li>
-              <li><strong>Via <code>sigrok-cli</code>:</strong> DreamSourceLab DSLogic, Kingst LA series, OpenBench Logic Sniffer &amp; other <code>libsigrok</code> boards</li>
+              <li><strong>Native (plug-and-play):</strong> $5 FX2 / Saleae clones (bundled <code>fx2lafw</code> + auto WinUSB on Windows, no Zadig), genuine Saleae Logic&nbsp;8, Raspberry Pi Pico (<code>sigrok-pico</code> / <code>gusmanb</code>), Sipeed SLogic (up to 800&nbsp;MS/s), and OLS / SUMP serial devices (OpenBench Logic Sniffer, JTAGulator, Bus Pirate &amp; clones via <strong>Connect Serial Device</strong>)</li>
+              <li><strong>Via <code>sigrok-cli</code>:</strong> DreamSourceLab DSLogic, Kingst LA series &amp; other <code>libsigrok</code> boards</li>
             </ul>
             <div class="compat-actions">
               <a class="btn" data-os-download href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">Download Desktop App</a>
@@ -226,8 +226,8 @@
 
           <article class="card">
             <span class="card-tag">Hardware Agnostic</span>
-            <h3>Native FX2, Saleae, Pico &amp; SLogic — No Zadig</h3>
-            <p>Native <code>nusb</code> drivers for $5 FX2 boards (bundled <code>fx2lafw</code> + allow-listed <code>libwdi</code> WinUSB installer on Windows), genuine Saleae Logic&nbsp;8, Raspberry Pi Pico, Sipeed SLogic (up to 800&nbsp;MS/s), plus <code>sigrok-cli</code> analyzers.</p>
+            <h3>Native FX2, Saleae, Pico, SLogic &amp; OLS/SUMP — No Zadig</h3>
+            <p>Native drivers for $5 FX2 boards (bundled <code>fx2lafw</code> + allow-listed <code>libwdi</code> WinUSB installer on Windows), genuine Saleae Logic&nbsp;8, Raspberry Pi Pico, Sipeed SLogic (up to 800&nbsp;MS/s), OLS / SUMP serial analyzers (JTAGulator, OpenBench Logic Sniffer, Bus Pirate), plus <code>sigrok-cli</code> analyzers.</p>
           </article>
 
           <article class="card">
@@ -671,7 +671,7 @@
             <tbody>
               <tr>
                 <td>Hardware support</td>
-                <td class="col-edgewise">Native FX2 (<code>fx2lafw</code>), Saleae Logic&nbsp;8, Raspberry Pi Pico, Sipeed SLogic + <code>sigrok-cli</code> (DSLogic, Kingst, OLS, etc.)</td>
+                <td class="col-edgewise">Native FX2 (<code>fx2lafw</code>), Saleae Logic&nbsp;8, Raspberry Pi Pico, Sipeed SLogic, OLS / SUMP serial (JTAGulator, Bus Pirate, clones) + <code>sigrok-cli</code> (DSLogic, Kingst, etc.)</td>
                 <td>Broad <code>libsigrok</code> hardware support</td>
                 <td>Saleae hardware only</td>
                 <td>Offline simulation files only</td>
@@ -757,7 +757,7 @@
           </article>
           <article class="step-card">
             <h3>Plug in existing hardware with zero Zadig</h3>
-            <p>Bare $5 FX2 boards work with bundled <code>fx2lafw</code> firmware and an automated, allow-listed Windows WinUSB installer (<code>libwdi</code>), or a <a href="./pulseview-alternative.html#linux-usb-access">one-time USB rule on Linux</a>; Pico, SLogic, Saleae Logic&nbsp;8, and <code>sigrok-cli</code> analyzers are ready too.</p>
+            <p>Bare $5 FX2 boards work with bundled <code>fx2lafw</code> firmware and an automated, allow-listed Windows WinUSB installer (<code>libwdi</code>), or a <a href="./pulseview-alternative.html#linux-usb-access">one-time USB rule on Linux</a>; Pico, SLogic, Saleae Logic&nbsp;8, OLS / SUMP serial boards (JTAGulator, OpenBench Logic Sniffer, Bus Pirate via <strong>Connect Serial Device</strong>), and <code>sigrok-cli</code> analyzers are ready too.</p>
           </article>
           <article class="step-card">
             <h3>Save backward-compatible <code>.sr</code> sessions</h3>

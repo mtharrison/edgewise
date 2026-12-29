@@ -189,8 +189,8 @@
             <h3>即時硬體擷取支援</h3>
             <p>瀏覽器無法直接載入原生 USB 驅動程式，因此即時擷取請使用免費、MIT 授權的桌面版應用程式：</p>
             <ul class="compat-formats">
-              <li><strong>原生支援（隨插即用）：</strong>約 US$5 的 FX2 / Saleae 相容板（內建 <code>fx2lafw</code> 韌體 + Windows 自動安裝 WinUSB，免用 Zadig）、原廠 Saleae Logic&nbsp;8、Raspberry Pi Pico（<code>sigrok-pico</code> / <code>gusmanb</code>）、Sipeed SLogic（最高 800&nbsp;MS/s）</li>
-              <li><strong>透過 <code>sigrok-cli</code>：</strong>DreamSourceLab DSLogic、Kingst LA 系列、OpenBench Logic Sniffer 及其他 <code>libsigrok</code> 支援的板卡</li>
+              <li><strong>原生支援（隨插即用）：</strong>約 US$5 的 FX2 / Saleae 相容板（內建 <code>fx2lafw</code> 韌體 + Windows 自動安裝 WinUSB，免用 Zadig）、原廠 Saleae Logic&nbsp;8、Raspberry Pi Pico（<code>sigrok-pico</code> / <code>gusmanb</code>）、Sipeed SLogic（最高 800&nbsp;MS/s），以及 OLS / SUMP 序列埠分析儀（OpenBench Logic Sniffer、JTAGulator、Bus Pirate 與相容板，透過 <strong>Connect Serial Device</strong> 連線）</li>
+              <li><strong>透過 <code>sigrok-cli</code>：</strong>DreamSourceLab DSLogic、Kingst LA 系列及其他 <code>libsigrok</code> 支援的板卡</li>
             </ul>
             <div class="compat-actions">
               <a class="btn" data-os-download href="https://github.com/mtharrison/edgewise/releases/tag/v1.0.0-beta.1">下載桌面版</a>
@@ -218,8 +218,8 @@
 
           <article class="card">
             <span class="card-tag">跨廠商硬體支援</span>
-            <h3>原生 FX2、Saleae、Pico &amp; SLogic — 免用 Zadig</h3>
-            <p>原生 <code>nusb</code> 驅動支援約 US$5 的 FX2 開發板（內建 <code>fx2lafw</code> 韌體，Windows 另附白名單 <code>libwdi</code> WinUSB 安裝輔助程式）、原廠 Saleae Logic&nbsp;8、Raspberry Pi Pico、Sipeed SLogic（最高 800&nbsp;MS/s）以及 <code>sigrok-cli</code> 分析儀。</p>
+            <h3>原生 FX2、Saleae、Pico、SLogic &amp; OLS/SUMP — 免用 Zadig</h3>
+            <p>原生驅動支援約 US$5 的 FX2 開發板（內建 <code>fx2lafw</code> 韌體，Windows 另附白名單 <code>libwdi</code> WinUSB 安裝輔助程式）、原廠 Saleae Logic&nbsp;8、Raspberry Pi Pico、Sipeed SLogic（最高 800&nbsp;MS/s）、OLS / SUMP 序列埠分析儀（JTAGulator、OpenBench Logic Sniffer、Bus Pirate）以及 <code>sigrok-cli</code> 分析儀。</p>
           </article>
 
           <article class="card">
@@ -663,7 +663,7 @@
             <tbody>
               <tr>
                 <td>硬體支援</td>
-                <td class="col-edgewise">原生 FX2（<code>fx2lafw</code>）、Saleae Logic&nbsp;8、Raspberry Pi Pico、Sipeed SLogic + <code>sigrok-cli</code>（DSLogic、Kingst、OLS 等）</td>
+                <td class="col-edgewise">原生 FX2（<code>fx2lafw</code>）、Saleae Logic&nbsp;8、Raspberry Pi Pico、Sipeed SLogic、OLS / SUMP 序列埠（JTAGulator、Bus Pirate 等）+ <code>sigrok-cli</code>（DSLogic、Kingst 等）</td>
                 <td>廣泛的 <code>libsigrok</code> 硬體支援</td>
                 <td>僅限 Saleae 硬體</td>
                 <td>僅限離線模擬檔案</td>
@@ -749,7 +749,7 @@
           </article>
           <article class="step-card">
             <h3>插上現有硬體即可使用，免用 Zadig</h3>
-            <p>約 US$5 的 FX2 裸板搭配內建 <code>fx2lafw</code> 韌體與白名單制 Windows WinUSB 自動安裝程式（<code>libwdi</code>）即可開箱使用，Linux 只需設定<a href="./pulseview-alternative.html#linux-usb-access">一次性 USB 權限規則</a>；Pico、SLogic、Saleae Logic&nbsp;8 與 <code>sigrok-cli</code> 分析儀也都就緒。</p>
+            <p>約 US$5 的 FX2 裸板搭配內建 <code>fx2lafw</code> 韌體與白名單制 Windows WinUSB 自動安裝程式（<code>libwdi</code>）即可開箱使用，Linux 只需設定<a href="./pulseview-alternative.html#linux-usb-access">一次性 USB 權限規則</a>；Pico、SLogic、Saleae Logic&nbsp;8、OLS / SUMP 序列埠裝置（JTAGulator、OpenBench Logic Sniffer、Bus Pirate，透過 <strong>Connect Serial Device</strong> 連線）與 <code>sigrok-cli</code> 分析儀也都就緒。</p>
           </article>
           <article class="step-card">
             <h3>儲存向下相容的 <code>.sr</code> 檔案</h3>

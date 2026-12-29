@@ -39,6 +39,14 @@ export interface Saved {
 }
 
 const KEY = 'edgewise.settings'
+const SERIAL_DEFAULTS_KEY = 'edgewise.serialDefaults'
+export const SERIAL_BAUD_RATES = [57600, 115200, 230400, 460800, 921600, 1000000] as const
+export const DEFAULT_SERIAL_BAUD = 115200
+
+export interface SerialConnectDefaults {
+  portName: string
+  baudRate: number
+}
 const DEFAULT_DURATION = 0.1
 const DEFAULT_PRETRIGGER = 0.1
 const DEFAULT_PRETRIGGER_TIME = 0.1
@@ -244,6 +252,37 @@ export function load(): Saved | null {
 export function save(saved: Saved) {
   try {
     localStorage.setItem(KEY, JSON.stringify(saved))
+  } catch {}
+}
+
+/** Parses last-used serial popover defaults (convenience only; never auto-probed on startup). */
+export function parseSerialDefaults(text: string | null): SerialConnectDefaults | null {
+  if (!text) return null
+  let v: unknown
+  try {
+    v = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!isObj(v)) return null
+  const portName = typeof v.portName === 'string' ? v.portName.trim() : ''
+  const baudRate =
+    typeof v.baudRate === 'number' && Number.isInteger(v.baudRate) && v.baudRate > 0 ? v.baudRate : DEFAULT_SERIAL_BAUD
+  if (!portName && baudRate === DEFAULT_SERIAL_BAUD) return null
+  return { portName, baudRate }
+}
+
+export function loadSerialDefaults(): SerialConnectDefaults | null {
+  try {
+    return parseSerialDefaults(localStorage.getItem(SERIAL_DEFAULTS_KEY))
+  } catch {
+    return null
+  }
+}
+
+export function saveSerialDefaults(defaults: SerialConnectDefaults) {
+  try {
+    localStorage.setItem(SERIAL_DEFAULTS_KEY, JSON.stringify(defaults))
   } catch {}
 }
 

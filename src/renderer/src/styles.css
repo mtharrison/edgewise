@@ -170,6 +170,7 @@ kbd {
 
 .app {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto 1fr auto;
   height: 100%;
 }
@@ -181,6 +182,7 @@ kbd {
   align-items: center;
   gap: 14px;
   height: 58px;
+  min-width: 0;
   padding: 0 14px;
   background: var(--topbar-bg);
   border-bottom: 1px solid var(--border);
@@ -198,6 +200,7 @@ kbd {
 .app-header {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .winusb-banner {
@@ -267,6 +270,7 @@ kbd {
   display: flex;
   align-items: flex-end;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .field {
@@ -287,6 +291,13 @@ kbd {
 .field-row {
   display: flex;
   gap: 4px;
+}
+
+.field-group {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  position: relative;
 }
 
 select,
@@ -335,10 +346,13 @@ input[type='checkbox'] {
 }
 
 .spacer {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .device-note {
+  flex: 0 1 280px;
+  min-width: 0;
   color: var(--muted);
   font-size: 11.5px;
   max-width: 280px;
@@ -350,6 +364,7 @@ input[type='checkbox'] {
 .icon-btn {
   display: inline-grid;
   place-items: center;
+  flex-shrink: 0;
   width: 26px;
   height: 26px;
   padding: 0;
@@ -360,11 +375,251 @@ input[type='checkbox'] {
   transition: background 0.12s, color 0.12s;
 }
 
-.field-row .icon-btn {
+.field-row .icon-btn,
+.icon-btn.serial-connect-btn,
+.icon-btn.serial-refresh-btn {
   height: 28px;
   width: 28px;
   border-color: var(--border-2);
   background: var(--panel-2);
+}
+
+.icon-btn.serial-connect-btn.active {
+  background: var(--panel-3);
+  border-color: var(--border-hover);
+  color: var(--text);
+}
+
+.icon-btn.serial-connect-btn.on-accent {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.serial-connect-wrap {
+  position: relative;
+}
+
+.popover.serial-popover {
+  width: 368px;
+}
+
+.serial-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.serial-popover-head .popover-title {
+  margin-bottom: 0;
+}
+
+.icon-btn.serial-close-btn {
+  width: 22px;
+  height: 22px;
+}
+
+.serial-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.serial-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.serial-field-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.serial-protocol-box {
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.serial-port-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.serial-port-row select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.serial-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px dashed var(--border-2);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.serial-field select {
+  width: 100%;
+  min-width: 0;
+}
+
+.serial-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(239, 71, 111, 0.42);
+  background: rgba(239, 71, 111, 0.11);
+  color: var(--danger-text);
+  font-size: 11.5px;
+  line-height: 1.45;
+  user-select: text;
+}
+
+.serial-error-icon {
+  color: var(--danger);
+  flex: none;
+  margin-top: 1px;
+}
+
+.serial-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.serial-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.serial-connect-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--cta-border);
+  background: var(--cta-bg);
+  color: var(--cta-text);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background 0.12s ease;
+}
+
+.serial-connect-cta:hover:not(:disabled) {
+  background: var(--cta-hover);
+}
+
+.serial-connect-cta:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.serial-connected-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.serial-connected-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.serial-connected-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.serial-connected-item.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.serial-connected-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.serial-connected-info {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.serial-connected-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.serial-connected-caps {
+  font-size: 10.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.serial-connected-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.serial-disconnect-btn {
+  flex: none;
+  gap: 4px;
+}
+
+.serial-disconnect-btn:hover:not(:disabled) {
+  border-color: rgba(239, 71, 111, 0.5);
+  background: rgba(239, 71, 111, 0.12);
+  color: var(--danger-text);
 }
 
 .icon-btn:hover:not(:disabled) {
@@ -534,6 +789,7 @@ input[type='checkbox'] {
 .capture-btn {
   position: relative;
   overflow: hidden;
+  flex-shrink: 0;
   height: 34px;
   min-width: 112px;
   padding: 0 16px;

@@ -174,7 +174,7 @@
         <ul>
           <li>Download the native <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-arm64.dmg"><code>arm64</code> (Apple Silicon)</a> or <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-x64.dmg"><code>x64</code> (Intel)</a> <code>.dmg</code> — no Rosetta, Homebrew Qt builds, or manual <code>libsigrok</code> compilation required.</li>
           <li>Native USB devices (FX2, Saleae Logic&nbsp;8, Sipeed SLogic) talk directly through <code>nusb</code> with no kernel extensions.</li>
-          <li>Raspberry Pi Pico (<code>sigrok-pico</code> / <code>gusmanb</code>) connects over standard macOS USB CDC serial.</li>
+          <li>Raspberry Pi Pico (<code>sigrok-pico</code> / <code>gusmanb</code>) and OLS / SUMP serial boards (OpenBench Logic Sniffer, JTAGulator, Bus Pirate) connect over standard macOS USB serial ports.</li>
         </ul>
 
         <h3 id="windows-setup">Windows (no Zadig required)</h3>
@@ -200,8 +200,9 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
           <li><strong>$5 FX2 / "Saleae clone" boards (<code>CY7C68013A</code>, 8ch @ 24&nbsp;MHz)</strong>: Driven natively via <code>nusb</code> using sigrok's open <code>fx2lafw</code> firmware. The installers bundle <code>fx2lafw</code> (with its GPL-2.0-or-later license and source tarball), so bare boards upload firmware automatically on first capture. Edgewise checks its own firmware folder (<code>File → Open Firmware Folder</code>), then the bundled copy, then existing PulseView / <code>sigrok-firmware</code> locations.</li>
           <li><strong>Genuine Saleae Logic&nbsp;8 (2nd gen, <code>21a9:1004</code>)</strong>: Driven natively up to 25&nbsp;MS/s on all 8 digital channels. Edgewise does not ship Saleae's firmware or FPGA bitstreams; on first capture it asks permission before copying them from your local Saleae Logic&nbsp;2 installation. Close Saleae Logic&nbsp;2 while capturing.</li>
           <li><strong>Raspberry Pi Pico</strong>: Native USB CDC serial support for both <code>sigrok-pico</code> and <code>gusmanb/logicanalyzer</code> V6.0+ firmware.</li>
+          <li><strong>OpenBench Logic Sniffer / SUMP Serial (JTAGulator, Bus Pirate &amp; clones)</strong>: Native clean-room MIT serial driver with zero <code>sigrok-cli</code> dependency. Click <strong>Connect Serial Device</strong> next to the Device picker in the TopBar (or pass <code>--device sump:&lt;port&gt;[@&lt;baud&gt;]</code> in the CLI) to select your serial port and baud rate (default <code>115200</code>) without blind-probing unrelated serial devices.</li>
           <li><strong>Sipeed SLogic</strong>: Native USB driver for <strong>SLogic Combo&nbsp;8</strong> (up to 160&nbsp;MS/s) and <strong>SLogic16U3</strong> (up to 800&nbsp;MS/s over USB&nbsp;3.0), including configurable <code>0.0–6.0&nbsp;V</code> voltage threshold control in both the UI and CLI.</li>
-          <li><strong>DSLogic, Kingst, OLS &amp; other <code>sigrok-cli</code> analyzers</strong>: Install <a href="https://sigrok.org/wiki/Downloads"><code>sigrok-cli</code></a> and Edgewise automatically discovers and captures from sigrok-supported hardware. FX2 boards appear both natively and via <code>sigrok-cli</code> so you can compare both paths.</li>
+          <li><strong>DSLogic, Kingst &amp; other <code>sigrok-cli</code> analyzers</strong>: Install <a href="https://sigrok.org/wiki/Downloads"><code>sigrok-cli</code></a> and Edgewise automatically discovers and captures from sigrok-supported hardware. FX2 boards appear both natively and via <code>sigrok-cli</code> so you can compare both paths.</li>
         </ul>
 
         <h2 id="sigrok-decoders">Reusing sigrok's 130+ Python decoders (without GPL contamination)</h2>

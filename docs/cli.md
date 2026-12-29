@@ -32,7 +32,7 @@ cargo build --release -p edgewise-cli
 
 ### `edgewise devices`
 
-List connected native USB hardware (FX2, Saleae Logic 8), optional `sigrok-cli` analyzers (`--rescan`), and the built-in `demo` generator:
+List connected native USB/serial hardware (FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, connected OLS/SUMP serial devices), optional `sigrok-cli` analyzers (`--rescan`), and the built-in `demo` generator:
 
 ```bash
 edgewise devices
@@ -55,7 +55,7 @@ edgewise capture \
 ```
 
 Key flags:
-- `--device <id|auto>`: exact device ID (e.g. `demo`, `fx2:...`, `saleae:...`, `sigrok:...`), driver prefix (`fx2`, `saleae`), or `auto` (picks the first ready physical device, falling back to `demo` unless `--no-demo` is passed).
+- `--device <id|auto>`: exact device ID (e.g. `demo`, `fx2:...`, `saleae:...`, `sump:/dev/cu.usbserial-...@115200`, `sigrok:...`), driver prefix (`fx2`, `saleae`), or `auto` (picks the first ready physical device, falling back to `demo` unless `--no-demo` is passed). For native OLS / SUMP serial boards (JTAGulator, OpenBench Logic Sniffer, Bus Pirate), pass `--device sump:<port>` or `--device sump:<port>@<baud>` (default `115200`).
 - `--rate <hz>`: accepts integers or units (`20000000`, `20M`, `20MHz`, `25 MS/s`, `500kHz`).
 - `--duration <dur>` or `--samples <n>`: capture length (`20ms`, `500us`, `1s`, or exact sample count).
 - `--trigger <spec>`: repeatable, comma-separated `<ch>=<cond>` (`rising`, `falling`, `edge`, `high`, `low`), e.g. `--trigger D5=high,D6=rising`.

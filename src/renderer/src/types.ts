@@ -5,6 +5,16 @@ export interface VoltageThresholdSpec {
   default: number
 }
 
+export interface SerialPortEntry {
+  portName: string
+  label: string
+  vid?: number
+  pid?: number
+  manufacturer?: string
+  product?: string
+  serialNumber?: string
+}
+
 export interface DeviceInfo {
   id: string
   name: string
@@ -19,6 +29,12 @@ export interface DeviceInfo {
   needsWinusbDriver?: boolean
   /** Software-adjustable logic threshold range (e.g. Sipeed SLogic16U3 0.0–6.0 V). */
   voltageThreshold?: VoltageThresholdSpec | null
+  /** Hardware buffer sample limit for buffered single-shot devices (e.g. 1,024 on JTAGulator). */
+  maxSamples?: number
+  /** Serial port path for user-connected serial devices (e.g. `/dev/cu.usbserial-...` or `COM5`). */
+  portName?: string
+  /** Configured baud rate for user-connected serial devices (e.g. `115200`). */
+  baudRate?: number
 }
 
 export type WinUsbInstallStatus =

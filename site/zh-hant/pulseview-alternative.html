@@ -176,7 +176,7 @@
         <ul>
           <li>直接下載原生 <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-arm64.dmg"><code>arm64</code>（Apple Silicon）</a>或 <a href="https://github.com/mtharrison/edgewise/releases/download/v1.0.0-beta.1/Edgewise-1.0.0-beta.1-mac-x64.dmg"><code>x64</code>（Intel）</a><code>.dmg</code> — 無需 Rosetta、Homebrew Qt 編譯或手動建置 <code>libsigrok</code>。</li>
           <li>原生 USB 裝置（FX2、Saleae Logic&nbsp;8、Sipeed SLogic）透過 <code>nusb</code> 直接通訊，不需安裝任何核心延伸模組（kext）。</li>
-          <li>Raspberry Pi Pico（<code>sigrok-pico</code> / <code>gusmanb</code>）透過 macOS 標準 USB CDC 序列埠連線。</li>
+          <li>Raspberry Pi Pico（<code>sigrok-pico</code> / <code>gusmanb</code>）與 OLS / SUMP 序列埠裝置（OpenBench Logic Sniffer、JTAGulator、Bus Pirate）透過 macOS 標準 USB 序列埠連線。</li>
         </ul>
 
         <h3 id="windows-setup">Windows（免用 Zadig）</h3>
@@ -202,8 +202,9 @@ sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code></pre>
           <li><strong>約 US$5 的 FX2 /「Saleae 相容板」（<code>CY7C68013A</code>，8 通道 @ 24&nbsp;MHz）</strong>：透過 <code>nusb</code> 搭配 sigrok 開源 <code>fx2lafw</code> 韌體原生驅動。安裝檔已內建 <code>fx2lafw</code>（含 GPL-2.0-or-later 授權與原始碼壓縮檔），因此裸板在首次擷取時會自動上傳韌體。搜尋順序為：Edgewise 韌體資料夾（<code>File → Open Firmware Folder</code>）、內建副本、既有的 PulseView / <code>sigrok-firmware</code> 路徑。</li>
           <li><strong>原廠 Saleae Logic&nbsp;8（第二代，<code>21a9:1004</code>）</strong>：8 個數位通道全數原生支援最高 25&nbsp;MS/s。Edgewise 不會散佈 Saleae 的韌體或 FPGA 位元流；首次擷取前會先詢問您的同意，再從本機已安裝的 Saleae Logic&nbsp;2 複製。擷取期間請關閉 Saleae Logic&nbsp;2。</li>
           <li><strong>Raspberry Pi Pico</strong>：原生支援透過 USB CDC 序列埠連接 <code>sigrok-pico</code> 與 <code>gusmanb/logicanalyzer</code> V6.0+ 韌體。</li>
+          <li><strong>OpenBench Logic Sniffer / SUMP 序列埠（JTAGulator、Bus Pirate 與相容板）</strong>：淨室 MIT 原生序列埠驅動，無需 <code>sigrok-cli</code>。在頂部工具列裝置選擇器旁點擊 <strong>Connect Serial Device</strong>（或在 CLI 中使用 <code>--device sump:&lt;port&gt;[@&lt;baud&gt;]</code>）即可選擇序列埠與鮑率（預設 <code>115200</code>），絕不在背景盲探其他序列埠裝置。</li>
           <li><strong>Sipeed SLogic</strong>：提供 <strong>SLogic Combo&nbsp;8</strong>（最高 160&nbsp;MS/s）與 <strong>SLogic16U3</strong>（透過 USB&nbsp;3.0 最高 800&nbsp;MS/s）原生 USB 驅動，並可在 UI 與 CLI 中設定 <code>0.0–6.0&nbsp;V</code> 電壓門檻。</li>
-          <li><strong>DSLogic、Kingst、OLS 及其他 <code>sigrok-cli</code> 分析儀</strong>：安裝 <a href="https://sigrok.org/wiki/Downloads"><code>sigrok-cli</code></a> 後，Edgewise 會自動偵測並從所有 sigrok 支援的硬體進行擷取。FX2 板卡會同時出現在原生與 <code>sigrok-cli</code> 清單中，方便您比較兩種路徑。</li>
+          <li><strong>DSLogic、Kingst 及其他 <code>sigrok-cli</code> 分析儀</strong>：安裝 <a href="https://sigrok.org/wiki/Downloads"><code>sigrok-cli</code></a> 後，Edgewise 會自動偵測並從所有 sigrok 支援的硬體進行擷取。FX2 板卡會同時出現在原生與 <code>sigrok-cli</code> 清單中，方便您比較兩種路徑。</li>
         </ul>
 
         <h2 id="sigrok-decoders">沿用 sigrok 的 130+ 款 Python 解碼器（無 GPL 授權感染風險）</h2>

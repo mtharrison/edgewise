@@ -1,5 +1,5 @@
 import { bridge, engine } from './api'
-import { fmtRate, fmtTime } from './format'
+import { fmtCount, fmtRate, fmtTime } from './format'
 import { layoutRows, rowTrackKey } from './layout'
 import { colorForBadge, getPrimaryMarkerSample, nextMarkerBadge, resolveMarkerRange } from './markers'
 import { getDecoderSegmentRule } from './packets'
@@ -12,9 +12,10 @@ import {
   restoreSessionChannels,
   restoreSessionUnifiedMarkers
 } from './session'
-import { clampThreshold, fitToDevice, overlayChannels, type Saved, type SavedDecoder } from './settings'
+import { clampThreshold, fitToDevice, overlayChannels, saveSerialDefaults, type Saved, type SavedDecoder } from './settings'
 import {
   DECODER_COLORS,
+  DURATIONS,
   get,
   makeChannels,
   PALETTE,
@@ -53,6 +54,7 @@ import {
   type PulseTrigger,
   type ReferenceSummary,
   type SegmentRuleMode,
+  type SerialPortEntry,
   type SigrokDecoderConfig,
   type SigrokDecoderInfo,
   type SimulationMeta,
@@ -380,6 +382,118 @@ export async function installLinuxUsbAccess(
   }
 }
 
+export interface DurationOption {
+  value: number
+  label: string
+  capped?: boolean
+}
+
+/**
+ * Computes the capture sample limit sent to the engine. For buffered single-shot devices
+ * (`maxSamples`), clamps to hardware memory so full-buffer and short captures match device limits.
+ */
+export function effectiveSampleLimit(duration: number, samplerate: number, maxSamples?: number): number {
+  if (maxSamples != null && maxSamples > 0) {
+    if (duration <= 0) return maxSamples
+    const requested = Math.round(duration * samplerate)
+    if (requested >= maxSamples) return maxSamples
+    return Math.max(4, requested)
+  }
+  return duration === 0 ? 0 : Math.round(duration * samplerate)
+}
+
+/** Returns the active `<select>` value corresponding to `bufferedDurationOptions`. */
+export function effectiveDurationValue(duration: number, samplerate: number, maxSamples?: number): number {
+  if (maxSamples == null || maxSamples <= 0) return duration
+  if (duration <= 0) return 0
+  const requested = Math.round(duration * samplerate)
+  if (requested < 4 || requested >= maxSamples) return 0
+  return DURATIONS.includes(duration) ? duration : 0
+}
+
+/**
+ * Builds Duration dropdown options. Streaming devices show all `DURATIONS` presets plus
+ * "Until stopped"; buffered single-shot devices (`maxSamples`) show only sub-buffer presets
+ * plus an explicit full-buffer option annotated with the device's sample cap.
+ */
+export function bufferedDurationOptions(samplerate: number, maxSamples?: number): DurationOption[] {
+  const safeRate = Math.max(samplerate, 1)
+  if (maxSamples == null || maxSamples <= 0) {
+    return DURATIONS.map((d) => ({
+      value: d,
+      label: d === 0 ? 'Until stopped' : `${fmtTime(d)} · ${fmtCount(d * safeRate)}`
+    }))
+  }
+  const opts: DurationOption[] = []
+  for (const d of DURATIONS) {
+    if (d <= 0) continue
+    const samples = Math.round(d * safeRate)
+    if (samples >= 4 && samples < maxSamples) {
+      opts.push({ value: d, label: `${fmtTime(d)} · ${fmtCount(samples)}` })
+    }
+  }
+  opts.push({
+    value: 0,
+    label: `${fmtTime(maxSamples / safeRate)} · ${maxSamples.toLocaleString('en-US')} max`,
+    capped: true
+  })
+  return opts
+}
+
+/** Lists available OS serial ports without probing them. */
+export async function listSerialPorts(): Promise<SerialPortEntry[]> {
+  return engine.listSerialPorts()
+}
+
+/**
+ * Explicitly probes a serial port for an OLS/SUMP logic analyzer, remembers the port & baud
+ * as popover convenience defaults (never auto-probed on startup), refreshes the device list,
+ * auto-selects the newly connected device, and shows a confirmation toast.
+ */
+export async function connectSerialDevice(portName: string, baudRate: number): Promise<DeviceInfo> {
+  const dev = await engine.connectSerialDevice(portName, baudRate)
+  saveSerialDefaults({ portName, baudRate })
+  let list: DeviceInfo[]
+  try {
+    list = await engine.listDevices()
+  } catch {
+    list = get().devices
+  }
+  const exists = list.some((d) => d.id === dev.id)
+  list = exists ? list.map((d) => (d.id === dev.id ? dev : d)) : [...list, dev]
+  set({ devices: list, deviceConnected: true })
+  selectDevice(dev.id)
+  const capDetail =
+    dev.maxSamples != null && dev.maxSamples > 0
+      ? `${dev.channels} ch · ${dev.maxSamples.toLocaleString('en-US')} samples`
+      : `${dev.channels} ch`
+  toast(`Connected to ${dev.name} (${capDetail})`)
+  return dev
+}
+
+/** Disconnects a user-connected OLS/SUMP serial device and removes it cleanly from the device list. */
+export async function disconnectSerialDevice(deviceId: string): Promise<boolean> {
+  const prev = get().devices.find((d) => d.id === deviceId)
+  const removed = await engine.disconnectSerialDevice(deviceId)
+  let list: DeviceInfo[]
+  try {
+    list = await engine.listDevices()
+  } catch {
+    list = get().devices.filter((d) => d.id !== deviceId)
+  }
+  list = list.filter((d) => d.id !== deviceId)
+  if (get().deviceId === deviceId) {
+    set({ devices: list, deviceId: null, deviceConnected: true })
+    if (list.length > 0) selectDevice(list[0].id)
+  } else {
+    set({ devices: list })
+  }
+  if (removed) {
+    toast(`Disconnected ${prev?.name ?? deviceId}`)
+  }
+  return removed
+}
+
 export async function startCapture() {
   const {
     deviceId,
@@ -416,7 +530,7 @@ export async function startCapture() {
   }
   const samplerate = get().samplerate
   const trigger = channels.filter((c) => c.trigger).map((c) => ({ channel: c.index, condition: c.trigger! }))
-  const sampleLimit = duration === 0 ? 0 : Math.round(duration * samplerate)
+  const sampleLimit = effectiveSampleLimit(duration, samplerate, dev?.maxSamples)
   try {
     set({
       follow: true,
