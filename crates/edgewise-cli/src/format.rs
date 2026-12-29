@@ -697,6 +697,10 @@ mod tests {
             max_samples: Some(1024),
             port_name: Some("/dev/cu.usbserial-JT01".into()),
             baud_rate: Some(115_200),
+            vid: Some(0x0403),
+            pid: Some(0x6001),
+            serial_number: Some("DN004B5A".into()),
+            paired: Some(true),
         };
         let text = format_devices_text(&[dev]);
         assert!(text.contains("sump:/dev/cu.usbserial-JT01\tsump\t24\t1 MHz\tJTAGulator\tOLS / SUMP on /dev/cu.usbserial-JT01 (115200 baud · 1,024 samples)"));

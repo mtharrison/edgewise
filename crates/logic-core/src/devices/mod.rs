@@ -56,6 +56,18 @@ pub struct DeviceInfo {
     /// Configured serial baud rate for user-connected serial analyzers (e.g. 115200).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub baud_rate: Option<u32>,
+    /// USB Vendor ID for USB-backed serial analyzers (e.g. `0x0403` FTDI, `0x04d8` OLS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vid: Option<u16>,
+    /// USB Product ID for USB-backed serial analyzers (e.g. `0x6001` FT232R, `0xfc92` OLS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u16>,
+    /// USB serial number for USB-backed serial analyzers (used for pair-once auto-reconnect).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial_number: Option<String>,
+    /// True when this serial analyzer matches a user-paired USB serial entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paired: Option<bool>,
 }
 
 pub trait Driver: Send {
@@ -183,14 +195,14 @@ pub(crate) fn missing_winusb_message(name: &str) -> String {
     )
 }
 
-/// Native USB/serial boards (FX2, Saleae, Sipeed SLogic, Pico, user-connected SUMP), then devices from the last sigrok scan, then Demo.
+/// Native USB/serial boards (FX2, Saleae, Sipeed SLogic, Pico, dedicated OLS & paired/connected SUMP), then devices from the last sigrok scan, then Demo.
 #[cfg(feature = "hardware")]
 pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceInfo> {
     let mut v = fx2lafw::scan(fw_dirs);
     v.extend(saleae::scan(fw_dirs));
     v.extend(slogic::scan());
     v.extend(pico::scan());
-    v.extend(sump::list_connected());
+    v.extend(sump::scan());
     v.extend(sigrok.iter().map(|d| d.info.clone()));
     v.push(demo::info());
     v

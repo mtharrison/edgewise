@@ -319,6 +319,20 @@ impl Engine {
         self.inner.disconnect_serial_device(&device_id)
     }
 
+    /// Sync the user's paired USB serial analyzers to the native SUMP registry.
+    #[napi]
+    pub fn set_paired_serial_devices(&self, entries: Value) -> Result<()> {
+        let parsed: Vec<logic_core::devices::sump::PairedSerialDevice> = from_json(entries)?;
+        self.inner.set_paired_serial_devices(parsed);
+        Ok(())
+    }
+
+    /// List actionable issues for plugged-in paired USB serial analyzers.
+    #[napi]
+    pub fn list_paired_serial_issues(&self) -> Result<Value> {
+        to_json(self.inner.list_paired_serial_issues())
+    }
+
     #[napi]
     pub fn start(&self, opts: Value) -> Result<()> {
         self.inner.start(from_json(opts)?).map_err(err)

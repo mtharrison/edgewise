@@ -3,10 +3,12 @@
 //! and generic SUMP FPGA/MCU implementations).
 //!
 //! Safety invariants:
-//! - NEVER blind-probes arbitrary serial ports (FTDI, CP210x, CH340, etc.) during
-//!   background `devices::list()` refreshes. Ports are only opened and probed when
-//!   explicitly requested via [`connect_serial_device`] (or an explicit
-//!   `sump:<port>[@<baud>]` CLI target).
+//! - NEVER blind-probes arbitrary unpaired serial ports (FTDI, CP210x, CH340,
+//!   etc.) during background `devices::list()` refreshes. Automatic probing in
+//!   [`scan`] is strictly limited to:
+//!   1. Dedicated OpenBench Logic Sniffer USB hardware (`04d8:fc92`), and
+//!   2. USB serial ports whose `(vid, pid, serial_number)` matches a device the
+//!      user explicitly paired via [`set_paired_serial_devices`].
 //! - NEVER toggles/pulses DTR or RTS when opening a serial port (uses
 //!   `preserve_dtr_on_open()` and skips explicit DTR/RTS writes), because FTDI +
 //!   Parallax Propeller boards such as JTAGulator wire DTR to hardware reset and
@@ -18,9 +20,10 @@ use super::pico::{is_disconnect_error, is_timeout_error, skip_platform_duplicate
 use super::{DeviceInfo, Driver};
 use crate::capture::{all_channels_mask, unitsize_for_channels};
 use parking_lot::Mutex;
-use serde::Serialize;
-use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPortInfo, SerialPortType, StopBits};
+use serde::{Deserialize, Serialize};
+use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPortInfo, SerialPortType, StopBits, UsbPortInfo};
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -28,6 +31,13 @@ use std::time::{Duration, Instant};
 pub const DRIVER_NAME: &str = "sump";
 pub const ID_PREFIX: &str = "sump:";
 pub const DEFAULT_BAUD_RATE: u32 = 115_200;
+
+/// Dedicated OpenBench Logic Sniffer USB VID:PID (Microchip / Dangerous Prototypes).
+pub const VID_OLS: u16 = 0x04d8;
+pub const PID_OLS: u16 = 0xfc92;
+
+/// Baud rate order probed when `baud_rate == 0` (Auto).
+pub const AUTO_BAUD_RATES: &[u32] = &[115_200, 921_600];
 
 /// Standard OLS nominal divider base clock (100 MHz).
 ///
@@ -106,8 +116,8 @@ impl Default for SumpTimeouts {
         Self {
             read_slice: Duration::from_millis(50),
             reset_settle: Duration::from_millis(20),
-            id_timeout: Duration::from_millis(1_000),
-            metadata_timeout: Duration::from_millis(500),
+            id_timeout: Duration::from_millis(500),
+            metadata_timeout: Duration::from_millis(400),
             capture_grace: Duration::from_secs(5),
             data_stall: Duration::from_secs(5),
         }
@@ -120,6 +130,7 @@ impl Default for SumpTimeouts {
 pub struct SerialPortEntry {
     pub port_name: String,
     pub label: String,
+    pub is_usb: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vid: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -130,6 +141,96 @@ pub struct SerialPortEntry {
     pub product: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serial_number: Option<String>,
+}
+
+/// User-paired USB serial analyzer persisted by the UI and matched across port
+/// renames by `(vid, pid, serial_number)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedSerialDevice {
+    pub vid: u16,
+    pub pid: u16,
+    pub serial_number: String,
+    /// `0` = Auto (`115200` -> `921600`), or explicit baud rate (e.g. `115200`).
+    #[serde(default)]
+    pub baud_rate: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Reason a physically present paired USB serial device did not auto-connect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairedSerialIssueReason {
+    Busy,
+    NoSumpResponse,
+    OpenFailed,
+}
+
+/// Actionable diagnostic surfaced when a paired USB serial port is plugged in
+/// but cannot currently be opened or does not respond to SUMP.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedSerialIssue {
+    pub vid: u16,
+    pub pid: u16,
+    pub serial_number: String,
+    pub port_name: String,
+    pub baud_rate: u32,
+    pub name: String,
+    pub reason: PairedSerialIssueReason,
+    pub message: String,
+}
+
+/// Optional USB identity metadata attached to a connected SUMP serial port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UsbMeta {
+    pub vid: u16,
+    pub pid: u16,
+    pub serial_number: Option<String>,
+}
+
+impl UsbMeta {
+    fn from_usb(usb: &UsbPortInfo) -> Self {
+        Self {
+            vid: usb.vid,
+            pid: usb.pid,
+            serial_number: clean_opt_str(usb.serial_number.clone()),
+        }
+    }
+
+    fn identity_key(&self) -> Option<UsbIdentityKey> {
+        self.serial_number
+            .as_deref()
+            .and_then(|sn| UsbIdentityKey::new(self.vid, self.pid, sn))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct UsbIdentityKey {
+    vid: u16,
+    pid: u16,
+    /// Uppercased trimmed USB serial number for cross-platform matching.
+    serial_norm: String,
+}
+
+impl UsbIdentityKey {
+    fn new(vid: u16, pid: u16, serial_number: &str) -> Option<Self> {
+        let trimmed = serial_number.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(Self {
+            vid,
+            pid,
+            serial_norm: trimmed.to_ascii_uppercase(),
+        })
+    }
+}
+
+/// True for dedicated OpenBench Logic Sniffer USB hardware (`04d8:fc92`).
+pub fn is_dedicated_ols_usb(vid: u16, pid: u16) -> bool {
+    vid == VID_OLS && pid == PID_OLS
 }
 
 /// Probed identity and capabilities of an OLS / SUMP device.
@@ -179,6 +280,16 @@ impl SumpIdentity {
     }
 
     pub fn to_device_info(&self, port_name: &str, baud_rate: u32) -> DeviceInfo {
+        self.to_device_info_with_meta(port_name, baud_rate, None, false)
+    }
+
+    pub(crate) fn to_device_info_with_meta(
+        &self,
+        port_name: &str,
+        baud_rate: u32,
+        usb: Option<&UsbMeta>,
+        paired: bool,
+    ) -> DeviceInfo {
         let (samplerates, default_samplerate) = self.supported_samplerates();
         DeviceInfo {
             id: format!("{ID_PREFIX}{port_name}"),
@@ -197,6 +308,10 @@ impl SumpIdentity {
             max_samples: Some(self.max_samples),
             port_name: Some(port_name.to_string()),
             baud_rate: Some(baud_rate),
+            vid: usb.map(|u| u.vid),
+            pid: usb.map(|u| u.pid),
+            serial_number: usb.and_then(|u| u.serial_number.clone()),
+            paired: paired.then_some(true),
         }
     }
 }
@@ -291,7 +406,8 @@ pub fn supported_samplerates(max_rate: u64) -> (Vec<u64>, u64) {
     (rates, default_rate)
 }
 
-/// Parse a `sump:<port>[@<baud>]` device specifier into `(port_name, Option<baud_rate>)`.
+/// Parse a `sump:<port>[@<baud|auto>]` device specifier into `(port_name, Option<baud_rate>)`.
+/// `@auto` parses to `Some(0)` (auto-baud `115200 -> 921600`).
 pub fn parse_device_spec(spec: &str) -> Result<(String, Option<u32>), String> {
     let rest = spec
         .trim()
@@ -311,6 +427,9 @@ pub fn parse_device_spec(spec: &str) -> Result<(String, Option<u32>), String> {
                 "Malformed SUMP device specifier '{spec}': missing serial port before '@'"
             ));
         }
+        if baud_str.eq_ignore_ascii_case("auto") {
+            return Ok((port.to_string(), Some(0)));
+        }
         let baud: u32 = baud_str.parse().map_err(|_| {
             format!("Invalid baud rate '{baud_str}' in SUMP device specifier '{spec}'")
         })?;
@@ -324,30 +443,82 @@ pub fn parse_device_spec(spec: &str) -> Result<(String, Option<u32>), String> {
 }
 
 /// Enumerate host serial ports for manual OLS/SUMP connection.
-/// Never opens or probes any port; filters macOS `/dev/tty.*` duplicates.
+/// Never opens or probes any port; filters Bluetooth, macOS `/dev/tty.*` and
+/// debug/Bluetooth system ports, and bare unknown legacy `/dev/ttyS*` on Linux.
 pub fn list_serial_ports() -> Vec<SerialPortEntry> {
     let ports = match serialport::available_ports() {
         Ok(p) => p,
         Err(_) => return Vec::new(),
     };
-    format_serial_ports(ports, cfg!(target_os = "macos"))
+    format_serial_ports(ports, cfg!(target_os = "macos"), cfg!(target_os = "linux"))
 }
 
 fn clean_opt_str(s: Option<String>) -> Option<String> {
     s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
+fn is_legacy_linux_ttys(port_name: &str) -> bool {
+    port_name
+        .strip_prefix("/dev/ttyS")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_macos_system_port(port_name: &str) -> bool {
+    if port_name.starts_with("/dev/tty.") {
+        return true;
+    }
+    let lower = port_name.to_ascii_lowercase();
+    lower.starts_with("/dev/cu.bluetooth-")
+        || lower == "/dev/cu.bluetooth-incoming-port"
+        || lower == "/dev/cu.debug-console"
+        || lower == "/dev/cu.wlan-debug"
+}
+
+fn should_skip_listed_port(p: &SerialPortInfo, filter_macos: bool, filter_linux_ttys: bool) -> bool {
+    if matches!(p.port_type, SerialPortType::BluetoothPort) {
+        return true;
+    }
+    if filter_macos && is_macos_system_port(&p.port_name) {
+        return true;
+    }
+    if !filter_macos && skip_platform_duplicate_port(&p.port_name) {
+        return true;
+    }
+    if filter_linux_ttys && matches!(p.port_type, SerialPortType::Unknown) && is_legacy_linux_ttys(&p.port_name) {
+        return true;
+    }
+    false
+}
+
+fn usb_display_desc(usb: &UsbPortInfo) -> String {
+    let manufacturer = clean_opt_str(usb.manufacturer.clone());
+    let product = clean_opt_str(usb.product.clone());
+    match (&manufacturer, &product) {
+        (Some(m), Some(prod)) => {
+            if prod.to_ascii_lowercase().starts_with(&m.to_ascii_lowercase()) {
+                prod.clone()
+            } else {
+                format!("{m} {prod}")
+            }
+        }
+        (None, Some(prod)) => prod.clone(),
+        (Some(m), None) => m.clone(),
+        (None, None) => String::new(),
+    }
+}
+
 /// Pure formatting & filtering helper for serial port enumeration (unit-testable
-/// on all platforms, including macOS `/dev/tty.*` deduplication).
-pub(crate) fn format_serial_ports(ports: Vec<SerialPortInfo>, filter_macos_tty: bool) -> Vec<SerialPortEntry> {
+/// on all platforms, including macOS system/Bluetooth and Linux `/dev/ttyS*` rules).
+pub(crate) fn format_serial_ports(
+    ports: Vec<SerialPortInfo>,
+    filter_macos: bool,
+    filter_linux_ttys: bool,
+) -> Vec<SerialPortEntry> {
     let mut entries: Vec<(u8, SerialPortEntry)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     for p in ports {
-        if filter_macos_tty && p.port_name.starts_with("/dev/tty.") {
-            continue;
-        }
-        if !filter_macos_tty && skip_platform_duplicate_port(&p.port_name) {
+        if should_skip_listed_port(&p, filter_macos, filter_linux_ttys) {
             continue;
         }
         if !seen.insert(p.port_name.clone()) {
@@ -356,22 +527,10 @@ pub(crate) fn format_serial_ports(ports: Vec<SerialPortInfo>, filter_macos_tty: 
 
         let (sort_bucket, entry) = match p.port_type {
             SerialPortType::UsbPort(usb) => {
+                let desc = usb_display_desc(&usb);
                 let manufacturer = clean_opt_str(usb.manufacturer);
                 let product = clean_opt_str(usb.product);
                 let serial_number = clean_opt_str(usb.serial_number);
-
-                let desc = match (&manufacturer, &product) {
-                    (Some(m), Some(prod)) => {
-                        if prod.to_ascii_lowercase().starts_with(&m.to_ascii_lowercase()) {
-                            prod.clone()
-                        } else {
-                            format!("{m} {prod}")
-                        }
-                    }
-                    (None, Some(prod)) => prod.clone(),
-                    (Some(m), None) => m.clone(),
-                    (None, None) => String::new(),
-                };
 
                 let label = if desc.is_empty() {
                     format!("{} ({:04x}:{:04x})", p.port_name, usb.vid, usb.pid)
@@ -384,6 +543,7 @@ pub(crate) fn format_serial_ports(ports: Vec<SerialPortInfo>, filter_macos_tty: 
                     SerialPortEntry {
                         port_name: p.port_name,
                         label,
+                        is_usb: true,
                         vid: Some(usb.vid),
                         pid: Some(usb.pid),
                         manufacturer,
@@ -397,6 +557,7 @@ pub(crate) fn format_serial_ports(ports: Vec<SerialPortInfo>, filter_macos_tty: 
                 SerialPortEntry {
                     label: format!("{} — PCI Serial", p.port_name),
                     port_name: p.port_name,
+                    is_usb: false,
                     vid: None,
                     pid: None,
                     manufacturer: None,
@@ -409,6 +570,7 @@ pub(crate) fn format_serial_ports(ports: Vec<SerialPortInfo>, filter_macos_tty: 
                 SerialPortEntry {
                     label: p.port_name.clone(),
                     port_name: p.port_name,
+                    is_usb: false,
                     vid: None,
                     pid: None,
                     manufacturer: None,
@@ -416,18 +578,7 @@ pub(crate) fn format_serial_ports(ports: Vec<SerialPortInfo>, filter_macos_tty: 
                     serial_number: None,
                 },
             ),
-            SerialPortType::BluetoothPort => (
-                3u8,
-                SerialPortEntry {
-                    label: format!("{} — Bluetooth", p.port_name),
-                    port_name: p.port_name,
-                    vid: None,
-                    pid: None,
-                    manufacturer: None,
-                    product: None,
-                    serial_number: None,
-                },
-            ),
+            SerialPortType::BluetoothPort => unreachable!("filtered above"),
         };
         entries.push((sort_bucket, entry));
     }
@@ -436,19 +587,53 @@ pub(crate) fn format_serial_ports(ports: Vec<SerialPortInfo>, filter_macos_tty: 
     entries.into_iter().map(|(_, e)| e).collect()
 }
 
-// ---- Registry & ActivePortGuard ----
+// ---- Registry, Auto-Detection, Pairing & ActivePortGuard ----
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PortFingerprint {
+    port_name: String,
+    vid: u16,
+    pid: u16,
+    serial_number: Option<String>,
+    requested_baud: u32,
+}
 
 #[derive(Clone, Debug)]
 struct RegisteredSump {
     port_name: String,
     baud_rate: u32,
     identity: SumpIdentity,
+    usb: Option<UsbMeta>,
+    manual: bool,
+}
+
+#[derive(Clone, Debug)]
+enum CachedProbeOutcome {
+    Connected {
+        baud_rate: u32,
+        identity: SumpIdentity,
+    },
+    Failed {
+        reason: PairedSerialIssueReason,
+        detail: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct CachedAutoPort {
+    fingerprint: PortFingerprint,
+    outcome: CachedProbeOutcome,
 }
 
 #[derive(Default)]
 struct SumpRegistry {
     active_ports: HashSet<String>,
+    paired: HashMap<UsbIdentityKey, PairedSerialDevice>,
     connected: HashMap<String, RegisteredSump>,
+    auto_cache: HashMap<String, CachedAutoPort>,
+    suppressed_ports: HashSet<String>,
+    suppressed_usb: HashSet<UsbIdentityKey>,
+    issues: HashMap<UsbIdentityKey, PairedSerialIssue>,
 }
 
 fn registry() -> &'static Mutex<SumpRegistry> {
@@ -482,21 +667,525 @@ impl Drop for ActivePortGuard {
     }
 }
 
-/// Return all user-connected OLS/SUMP devices currently registered in memory.
-/// NEVER opens or probes any serial port.
+/// Return currently registered SUMP devices without touching OS ports.
 pub fn list_connected() -> Vec<DeviceInfo> {
     let reg = registry().lock();
     let mut out: Vec<DeviceInfo> = reg
         .connected
         .values()
-        .map(|entry| entry.identity.to_device_info(&entry.port_name, entry.baud_rate))
+        .map(|entry| {
+            let is_paired = entry
+                .usb
+                .as_ref()
+                .and_then(UsbMeta::identity_key)
+                .is_some_and(|k| reg.paired.contains_key(&k));
+            entry
+                .identity
+                .to_device_info_with_meta(&entry.port_name, entry.baud_rate, entry.usb.as_ref(), is_paired)
+        })
         .collect();
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
 
+/// Update the remembered paired serial device list.
+///
+/// Removing (forgetting) a previously paired entry immediately clears it from
+/// the paired list, probe cache, active connected list, disconnect suppression,
+/// and issues. Adding or changing a paired entry clears stale negative cache
+/// entries so the next `list_devices()` probes it promptly.
+pub fn set_paired_serial_devices(entries: Vec<PairedSerialDevice>) {
+    set_paired_with_registry(registry(), entries);
+}
+
+fn set_paired_with_registry(reg_lock: &Mutex<SumpRegistry>, entries: Vec<PairedSerialDevice>) {
+    let mut next_paired: HashMap<UsbIdentityKey, PairedSerialDevice> = HashMap::new();
+    for mut entry in entries {
+        let trimmed_sn = entry.serial_number.trim().to_string();
+        let Some(key) = UsbIdentityKey::new(entry.vid, entry.pid, &trimmed_sn) else {
+            continue;
+        };
+        entry.serial_number = trimmed_sn;
+        entry.name = clean_opt_str(entry.name);
+        next_paired.insert(key, entry);
+    }
+
+    let mut reg = reg_lock.lock();
+    let old_keys: HashSet<UsbIdentityKey> = reg.paired.keys().cloned().collect();
+    let new_keys: HashSet<UsbIdentityKey> = next_paired.keys().cloned().collect();
+
+    // Forgotten keys: purge from connected, auto_cache, suppression, and issues.
+    for forgotten in old_keys.difference(&new_keys) {
+        reg.issues.remove(forgotten);
+        reg.suppressed_usb.remove(forgotten);
+
+        let matching_ids: Vec<(String, String)> = reg
+            .connected
+            .iter()
+            .filter_map(|(id, item)| {
+                let key = item.usb.as_ref().and_then(UsbMeta::identity_key)?;
+                (key == *forgotten).then(|| (id.clone(), item.port_name.clone()))
+            })
+            .collect();
+        for (id, port) in matching_ids {
+            reg.connected.remove(&id);
+            reg.auto_cache.remove(&port);
+            reg.suppressed_ports.remove(&port);
+        }
+
+        reg.auto_cache.retain(|_, cached| {
+            cached
+                .fingerprint
+                .serial_number
+                .as_deref()
+                .and_then(|sn| UsbIdentityKey::new(cached.fingerprint.vid, cached.fingerprint.pid, sn))
+                .as_ref()
+                != Some(forgotten)
+        });
+    }
+
+    // Newly paired or baud-changed keys: allow immediate retry on next scan.
+    for (key, next_entry) in &next_paired {
+        let changed = match reg.paired.get(key) {
+            None => true,
+            Some(prev) => prev.baud_rate != next_entry.baud_rate,
+        };
+        if changed {
+            reg.suppressed_usb.remove(key);
+            reg.issues.remove(key);
+            let mut ports_to_clear = Vec::new();
+            for (port, cached) in &reg.auto_cache {
+                let cached_key = cached
+                    .fingerprint
+                    .serial_number
+                    .as_deref()
+                    .and_then(|sn| UsbIdentityKey::new(cached.fingerprint.vid, cached.fingerprint.pid, sn));
+                if cached_key.as_ref() == Some(key)
+                    && matches!(cached.outcome, CachedProbeOutcome::Failed { .. })
+                {
+                    ports_to_clear.push(port.clone());
+                }
+            }
+            for port in ports_to_clear {
+                reg.auto_cache.remove(&port);
+                reg.suppressed_ports.remove(&port);
+            }
+        }
+    }
+
+    reg.paired = next_paired;
+}
+
+/// Return actionable issues for paired USB serial devices that are currently
+/// plugged in but failed to open or did not respond to SUMP.
+pub fn list_paired_serial_issues() -> Vec<PairedSerialIssue> {
+    list_paired_issues_with_registry(registry())
+}
+
+fn list_paired_issues_with_registry(reg_lock: &Mutex<SumpRegistry>) -> Vec<PairedSerialIssue> {
+    let reg = reg_lock.lock();
+    let mut out: Vec<PairedSerialIssue> = reg.issues.values().cloned().collect();
+    out.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.port_name.cmp(&b.port_name))
+    });
+    out
+}
+
+/// Clear negative probe caches, issues, and disconnect suppressions so the next
+/// [`scan`] (invoked by `rescan_devices()`) immediately retries paired & OLS ports.
+/// Never touches ports currently guarded by [`ActivePortGuard`].
+pub fn clear_retry_cache() {
+    clear_retry_cache_with_registry(registry());
+}
+
+fn clear_retry_cache_with_registry(reg_lock: &Mutex<SumpRegistry>) {
+    let mut reg = reg_lock.lock();
+    let SumpRegistry {
+        active_ports,
+        auto_cache,
+        suppressed_ports,
+        suppressed_usb,
+        issues,
+        ..
+    } = &mut *reg;
+    auto_cache.retain(|port, cached| {
+        active_ports.contains(port) || matches!(cached.outcome, CachedProbeOutcome::Connected { .. })
+    });
+    suppressed_ports.clear();
+    suppressed_usb.clear();
+    issues.clear();
+}
+
+/// Scan connected serial ports for:
+/// 1. Dedicated OpenBench Logic Sniffer (`04d8:fc92`), and
+/// 2. User-paired USB serial devices matched by `(vid, pid, serial_number)`,
+/// combined with any manually connected SUMP devices.
+///
+/// Results are cached per `(port_name, vid, pid, serial_number, baud)` so regular
+/// 3-second UI refreshes never re-probe idle ports or touch active captures.
+/// Unpaired generic USB-serial adapters (FTDI, CP210x, CH340, etc.) are NEVER probed.
+pub fn scan() -> Vec<DeviceInfo> {
+    let ports = match serialport::available_ports() {
+        Ok(p) => p,
+        Err(_) => return list_connected(),
+    };
+    scan_with_registry(registry(), ports, probe_real_port_auto)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ProbeFailure {
+    Busy(String),
+    OpenFailed(String),
+    NoSumpResponse(String),
+}
+
+impl ProbeFailure {
+    fn reason(&self) -> PairedSerialIssueReason {
+        match self {
+            ProbeFailure::Busy(_) => PairedSerialIssueReason::Busy,
+            ProbeFailure::OpenFailed(_) => PairedSerialIssueReason::OpenFailed,
+            ProbeFailure::NoSumpResponse(_) => PairedSerialIssueReason::NoSumpResponse,
+        }
+    }
+
+    fn detail(&self) -> &str {
+        match self {
+            ProbeFailure::Busy(m) | ProbeFailure::OpenFailed(m) | ProbeFailure::NoSumpResponse(m) => m,
+        }
+    }
+}
+
+fn build_paired_issue(
+    paired: &PairedSerialDevice,
+    usb: &UsbPortInfo,
+    port_name: &str,
+    reason: PairedSerialIssueReason,
+    detail: &str,
+) -> PairedSerialIssue {
+    let display_name = paired
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            let desc = usb_display_desc(usb);
+            if desc.is_empty() {
+                format!("Serial device ({:04x}:{:04x})", usb.vid, usb.pid)
+            } else {
+                desc
+            }
+        });
+
+    let message = match reason {
+        PairedSerialIssueReason::Busy => format!(
+            "{display_name} detected on {port_name}, but the port is busy — close other serial terminals (e.g. screen, minicom, PuTTY) and click Rescan."
+        ),
+        PairedSerialIssueReason::NoSumpResponse => format!(
+            "{display_name} detected on {port_name} didn't respond to SUMP — switch to Logic Analyzer / SUMP mode or check the baud rate, then click Rescan."
+        ),
+        PairedSerialIssueReason::OpenFailed => format!(
+            "{display_name} detected on {port_name}, but Edgewise couldn't open it ({detail}). Check permissions/connection and click Rescan."
+        ),
+    };
+
+    PairedSerialIssue {
+        vid: paired.vid,
+        pid: paired.pid,
+        serial_number: paired.serial_number.clone(),
+        port_name: port_name.to_string(),
+        baud_rate: paired.baud_rate,
+        name: display_name,
+        reason,
+        message,
+    }
+}
+
+struct AutoProbeTarget {
+    port_name: String,
+    usb_info: UsbPortInfo,
+    usb_meta: UsbMeta,
+    fingerprint: PortFingerprint,
+    paired_match: Option<(UsbIdentityKey, PairedSerialDevice)>,
+}
+
+fn scan_with_registry<F>(
+    reg_lock: &Mutex<SumpRegistry>,
+    ports: Vec<SerialPortInfo>,
+    mut probe_fn: F,
+) -> Vec<DeviceInfo>
+where
+    F: FnMut(&str, u32) -> Result<(u32, SumpIdentity), ProbeFailure>,
+{
+    let mut present_ports: HashSet<String> = HashSet::new();
+    let mut present_usb_keys: HashSet<UsbIdentityKey> = HashSet::new();
+    let mut usb_ports: Vec<(String, UsbPortInfo, UsbMeta)> = Vec::new();
+
+    for p in ports {
+        if skip_platform_duplicate_port(&p.port_name) {
+            continue;
+        }
+        present_ports.insert(p.port_name.clone());
+        if let SerialPortType::UsbPort(usb) = p.port_type {
+            let meta = UsbMeta::from_usb(&usb);
+            if let Some(k) = meta.identity_key() {
+                present_usb_keys.insert(k);
+            }
+            usb_ports.push((p.port_name, usb, meta));
+        }
+    }
+
+    let mut to_probe: Vec<AutoProbeTarget> = Vec::new();
+
+    {
+        let mut reg = reg_lock.lock();
+        let SumpRegistry {
+            active_ports,
+            paired,
+            connected,
+            auto_cache,
+            suppressed_ports,
+            suppressed_usb,
+            issues,
+        } = &mut *reg;
+
+        // Evict unplugged ports from cache, suppression, issues, and USB/auto connected entries.
+        auto_cache.retain(|port, _| present_ports.contains(port) || active_ports.contains(port));
+        suppressed_ports.retain(|port| present_ports.contains(port));
+        suppressed_usb.retain(|key| present_usb_keys.contains(key));
+        issues.retain(|key, _| present_usb_keys.contains(key) && paired.contains_key(key));
+
+        connected.retain(|_, entry| {
+            if active_ports.contains(&entry.port_name) {
+                return true;
+            }
+            if present_ports.contains(&entry.port_name) {
+                return true;
+            }
+            // Keep manual non-USB entries (e.g. custom symlinks/tests not in available_ports)
+            // until explicitly disconnected; evict unplugged USB or auto-detected ports.
+            entry.manual && entry.usb.is_none()
+        });
+
+        for (port_name, usb_info, usb_meta) in usb_ports {
+            let usb_key = usb_meta.identity_key();
+            let paired_match = usb_key
+                .as_ref()
+                .and_then(|k| paired.get(k).map(|p| (k.clone(), p.clone())));
+            let is_ols = is_dedicated_ols_usb(usb_info.vid, usb_info.pid);
+
+            // NEVER blind-probe unpaired generic USB-serial ports.
+            if !is_ols && paired_match.is_none() {
+                continue;
+            }
+
+            // Respect user-requested Disconnect until replug, connect, or rescan.
+            if suppressed_ports.contains(&port_name)
+                || usb_key.as_ref().is_some_and(|k| suppressed_usb.contains(k))
+            {
+                if let Some((k, _)) = &paired_match {
+                    issues.remove(k);
+                }
+                continue;
+            }
+
+            // Never probe a port currently capturing.
+            if active_ports.contains(&port_name) {
+                continue;
+            }
+
+            let requested_baud = paired_match.as_ref().map(|(_, p)| p.baud_rate).unwrap_or(0);
+            let fp = PortFingerprint {
+                port_name: port_name.clone(),
+                vid: usb_info.vid,
+                pid: usb_info.pid,
+                serial_number: usb_meta.serial_number.clone(),
+                requested_baud,
+            };
+
+            // Already connected on this port (e.g. just connected manually then paired): no re-probe needed.
+            let id = format!("{ID_PREFIX}{port_name}");
+            if let Some(existing) = connected.get(&id) {
+                if requested_baud == 0 || existing.baud_rate == requested_baud {
+                    if let Some((k, _)) = &paired_match {
+                        issues.remove(k);
+                    }
+                    continue;
+                }
+            }
+
+            // Reuse cached probe result when port identity + requested baud are unchanged.
+            if let Some(cached) = auto_cache.get(&port_name) {
+                if cached.fingerprint == fp {
+                    match &cached.outcome {
+                        CachedProbeOutcome::Connected { baud_rate, identity } => {
+                            connected.insert(
+                                id,
+                                RegisteredSump {
+                                    port_name: port_name.clone(),
+                                    baud_rate: *baud_rate,
+                                    identity: identity.clone(),
+                                    usb: Some(usb_meta.clone()),
+                                    manual: false,
+                                },
+                            );
+                            if let Some((k, _)) = &paired_match {
+                                issues.remove(k);
+                            }
+                        }
+                        CachedProbeOutcome::Failed { reason, detail } => {
+                            if let Some((k, p)) = &paired_match {
+                                issues.insert(
+                                    k.clone(),
+                                    build_paired_issue(p, &usb_info, &port_name, *reason, detail),
+                                );
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            to_probe.push(AutoProbeTarget {
+                port_name,
+                usb_info,
+                usb_meta,
+                fingerprint: fp,
+                paired_match,
+            });
+        }
+    }
+
+    // Probe uncached OLS / paired ports outside the registry lock.
+    for target in to_probe {
+        let probe_res = probe_fn(&target.port_name, target.fingerprint.requested_baud);
+        let mut reg = reg_lock.lock();
+
+        // Guard against race if port was disconnected, forgotten, or started capturing mid-probe.
+        if reg.active_ports.contains(&target.port_name)
+            || reg.suppressed_ports.contains(&target.port_name)
+        {
+            continue;
+        }
+        if let Some((k, _)) = &target.paired_match {
+            if !reg.paired.contains_key(k) && !is_dedicated_ols_usb(target.usb_info.vid, target.usb_info.pid) {
+                continue;
+            }
+            if reg.suppressed_usb.contains(k) {
+                continue;
+            }
+        }
+
+        match probe_res {
+            Ok((matched_baud, identity)) => {
+                let id = format!("{ID_PREFIX}{}", target.port_name);
+                reg.auto_cache.insert(
+                    target.port_name.clone(),
+                    CachedAutoPort {
+                        fingerprint: target.fingerprint,
+                        outcome: CachedProbeOutcome::Connected {
+                            baud_rate: matched_baud,
+                            identity: identity.clone(),
+                        },
+                    },
+                );
+                reg.connected.insert(
+                    id,
+                    RegisteredSump {
+                        port_name: target.port_name,
+                        baud_rate: matched_baud,
+                        identity,
+                        usb: Some(target.usb_meta),
+                        manual: false,
+                    },
+                );
+                if let Some((k, _)) = target.paired_match {
+                    reg.issues.remove(&k);
+                }
+            }
+            Err(fail) => {
+                let reason = fail.reason();
+                let detail = fail.detail().to_string();
+                reg.auto_cache.insert(
+                    target.port_name.clone(),
+                    CachedAutoPort {
+                        fingerprint: target.fingerprint,
+                        outcome: CachedProbeOutcome::Failed {
+                            reason,
+                            detail: detail.clone(),
+                        },
+                    },
+                );
+                if let Some((k, p)) = target.paired_match {
+                    if reg.paired.contains_key(&k) {
+                        reg.issues.insert(
+                            k,
+                            build_paired_issue(&p, &target.usb_info, &target.port_name, reason, &detail),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let reg = reg_lock.lock();
+    let mut results: Vec<DeviceInfo> = reg
+        .connected
+        .values()
+        .map(|entry| {
+            let is_paired = entry
+                .usb
+                .as_ref()
+                .and_then(UsbMeta::identity_key)
+                .is_some_and(|k| reg.paired.contains_key(&k));
+            entry.identity.to_device_info_with_meta(
+                &entry.port_name,
+                entry.baud_rate,
+                entry.usb.as_ref(),
+                is_paired,
+            )
+        })
+        .collect();
+    results.sort_by(|a, b| a.id.cmp(&b.id));
+    results
+}
+
+/// Classify a serial open failure into `Busy` vs `OpenFailed`.
+pub(crate) fn classify_serial_open_error(
+    io_kind: Option<io::ErrorKind>,
+    message: &str,
+    is_windows: bool,
+) -> PairedSerialIssueReason {
+    let low = message.to_ascii_lowercase();
+    if matches!(io_kind, Some(io::ErrorKind::WouldBlock))
+        || low.contains("resource busy")
+        || low.contains("device or resource busy")
+        || low.contains("busy")
+        || low.contains("in use")
+        || low.contains("already open")
+        || low.contains("sharing violation")
+        || low.contains("resource temporarily unavailable")
+    {
+        return PairedSerialIssueReason::Busy;
+    }
+    // On Windows, opening a COM port already held by another terminal returns
+    // ERROR_ACCESS_DENIED (PermissionDenied / "Access is denied").
+    if is_windows
+        && (matches!(io_kind, Some(io::ErrorKind::PermissionDenied)) || low.contains("access is denied"))
+    {
+        return PairedSerialIssueReason::Busy;
+    }
+    PairedSerialIssueReason::OpenFailed
+}
+
 /// Open a SUMP serial port cleanly without toggling/pulsing DTR or RTS.
-fn open_sump_serial(port_name: &str, baud_rate: u32, timeout: Duration) -> Result<RealSerialPort, String> {
+fn open_sump_serial_classified(
+    port_name: &str,
+    baud_rate: u32,
+    timeout: Duration,
+) -> Result<RealSerialPort, ProbeFailure> {
     let port = serialport::new(port_name, baud_rate)
         .data_bits(DataBits::Eight)
         .parity(Parity::None)
@@ -505,7 +1194,20 @@ fn open_sump_serial(port_name: &str, baud_rate: u32, timeout: Duration) -> Resul
         .preserve_dtr_on_open()
         .timeout(timeout)
         .open()
-        .map_err(|e| format!("Failed to open serial port {port_name} at {baud_rate} baud: {e}"))?;
+        .map_err(|e| {
+            let io_kind = match e.kind() {
+                serialport::ErrorKind::Io(k) => Some(k),
+                _ => None,
+            };
+            let detail = e.to_string();
+            let full = format!("Failed to open serial port {port_name} at {baud_rate} baud: {detail}");
+            match classify_serial_open_error(io_kind, &detail, cfg!(target_os = "windows")) {
+                PairedSerialIssueReason::Busy => ProbeFailure::Busy(full),
+                PairedSerialIssueReason::OpenFailed | PairedSerialIssueReason::NoSumpResponse => {
+                    ProbeFailure::OpenFailed(full)
+                }
+            }
+        })?;
 
     // Explicitly do NOT write DTR/RTS here: FTDI + Propeller boards (such as
     // JTAGulator) wire DTR to hardware reset and pulsing it exits SUMP mode.
@@ -514,15 +1216,75 @@ fn open_sump_serial(port_name: &str, baud_rate: u32, timeout: Duration) -> Resul
     Ok(RealSerialPort::new(port))
 }
 
-/// Explicitly probe `port_name` at `baud_rate` for an OLS/SUMP device, register
-/// it on success, and return its [`DeviceInfo`].
+fn open_sump_serial(port_name: &str, baud_rate: u32, timeout: Duration) -> Result<RealSerialPort, String> {
+    open_sump_serial_classified(port_name, baud_rate, timeout).map_err(|e| e.detail().to_string())
+}
+
+/// Probe `port_name` using `requested_baud` (`0` = Auto: `115200` -> `921600`).
+/// Fails immediately if opening the serial port fails (e.g. busy/permission/missing).
+pub(crate) fn probe_with_baud_strategy<O, P>(
+    port_name: &str,
+    requested_baud: u32,
+    timeouts: SumpTimeouts,
+    mut open_fn: O,
+) -> Result<(u32, SumpIdentity), ProbeFailure>
+where
+    O: FnMut(&str, u32, Duration) -> Result<P, ProbeFailure>,
+    P: SerialIo,
+{
+    let bauds: &[u32] = if requested_baud == 0 {
+        AUTO_BAUD_RATES
+    } else {
+        std::slice::from_ref(&requested_baud)
+    };
+
+    let mut last_err = String::new();
+    for &baud in bauds {
+        let mut port = open_fn(port_name, baud, timeouts.read_slice)?;
+        match probe_serial_with_timeouts(&mut port, port_name, baud, timeouts) {
+            Ok(ident) => return Ok((baud, ident)),
+            Err(msg) => {
+                last_err = msg;
+            }
+        }
+    }
+
+    if requested_baud == 0 {
+        Err(ProbeFailure::NoSumpResponse(format!(
+            "No OLS/SUMP response on {port_name} at 115200 or 921600 baud. Make sure the device is in Logic Analyzer / SUMP mode."
+        )))
+    } else {
+        Err(ProbeFailure::NoSumpResponse(last_err))
+    }
+}
+
+fn probe_real_port_auto(port_name: &str, requested_baud: u32) -> Result<(u32, SumpIdentity), ProbeFailure> {
+    probe_with_baud_strategy(
+        port_name,
+        requested_baud,
+        SumpTimeouts::default(),
+        open_sump_serial_classified,
+    )
+}
+
+fn lookup_usb_meta(port_name: &str) -> Option<UsbMeta> {
+    let ports = serialport::available_ports().ok()?;
+    ports.into_iter().find_map(|p| {
+        if p.port_name == port_name {
+            if let SerialPortType::UsbPort(usb) = p.port_type {
+                return Some(UsbMeta::from_usb(&usb));
+            }
+        }
+        None
+    })
+}
+
+/// Explicitly probe `port_name` at `baud_rate` (`0` = Auto: `115200` -> `921600`)
+/// for an OLS/SUMP device, register it on success, and return its [`DeviceInfo`].
 pub fn connect_serial_device(port_name: &str, baud_rate: u32) -> Result<DeviceInfo, String> {
     let port_name = port_name.trim();
     if port_name.is_empty() {
         return Err("Serial port name cannot be empty.".into());
-    }
-    if baud_rate == 0 {
-        return Err("Baud rate must be greater than 0.".into());
     }
     if is_port_active(port_name) {
         return Err(format!(
@@ -530,41 +1292,93 @@ pub fn connect_serial_device(port_name: &str, baud_rate: u32) -> Result<DeviceIn
         ));
     }
 
-    let timeouts = SumpTimeouts::default();
-    let mut port = open_sump_serial(port_name, baud_rate, timeouts.read_slice)?;
-    let identity = probe_serial_with_timeouts(&mut port, port_name, baud_rate, timeouts)?;
-    drop(port);
+    let (matched_baud, identity) =
+        probe_real_port_auto(port_name, baud_rate).map_err(|e| e.detail().to_string())?;
+    let usb = lookup_usb_meta(port_name);
 
-    let info = identity.to_device_info(port_name, baud_rate);
     let mut reg = registry().lock();
+    let usb_key = usb.as_ref().and_then(UsbMeta::identity_key);
+    let is_paired = usb_key.as_ref().is_some_and(|k| reg.paired.contains_key(k));
+
+    reg.suppressed_ports.remove(port_name);
+    if let Some(k) = &usb_key {
+        reg.suppressed_usb.remove(k);
+        reg.issues.remove(k);
+    }
+
+    let info = identity.to_device_info_with_meta(port_name, matched_baud, usb.as_ref(), is_paired);
+    if let Some(u) = &usb {
+        let requested_baud = usb_key
+            .as_ref()
+            .and_then(|k| reg.paired.get(k))
+            .map(|p| p.baud_rate)
+            .unwrap_or(baud_rate);
+        reg.auto_cache.insert(
+            port_name.to_string(),
+            CachedAutoPort {
+                fingerprint: PortFingerprint {
+                    port_name: port_name.to_string(),
+                    vid: u.vid,
+                    pid: u.pid,
+                    serial_number: u.serial_number.clone(),
+                    requested_baud,
+                },
+                outcome: CachedProbeOutcome::Connected {
+                    baud_rate: matched_baud,
+                    identity: identity.clone(),
+                },
+            },
+        );
+    }
+
     reg.connected.insert(
         info.id.clone(),
         RegisteredSump {
             port_name: port_name.to_string(),
-            baud_rate,
+            baud_rate: matched_baud,
             identity,
+            usb,
+            manual: true,
         },
     );
     Ok(info)
 }
 
-/// Remove a user-connected SUMP device from the registry. Returns `true` if removed.
+/// Remove a connected SUMP device from the registry and suppress automatic
+/// re-connection for that port/device until replug, explicit connect, or rescan.
+/// Returns `true` if a connected device was removed.
 pub fn disconnect_serial_device(device_id: &str) -> bool {
+    disconnect_with_registry(registry(), device_id)
+}
+
+fn disconnect_with_registry(reg_lock: &Mutex<SumpRegistry>, device_id: &str) -> bool {
     let id = device_id.trim();
     if id.is_empty() {
         return false;
     }
-    let mut reg = registry().lock();
-    if reg.connected.remove(id).is_some() {
-        return true;
+    let mut reg = reg_lock.lock();
+    let removed = reg.connected.remove(id).or_else(|| {
+        if !id.starts_with(ID_PREFIX) {
+            reg.connected.remove(&format!("{ID_PREFIX}{id}"))
+        } else {
+            None
+        }
+    });
+
+    if let Some(entry) = removed {
+        reg.auto_cache.remove(&entry.port_name);
+        reg.suppressed_ports.insert(entry.port_name);
+        if let Some(k) = entry.usb.as_ref().and_then(UsbMeta::identity_key) {
+            reg.suppressed_usb.insert(k.clone());
+            reg.issues.remove(&k);
+        }
+        true
+    } else {
+        false
     }
-    if !id.starts_with(ID_PREFIX) {
-        return reg.connected.remove(&format!("{ID_PREFIX}{id}")).is_some();
-    }
-    false
 }
 
-/// Open a native SUMP driver for `id` (`sump:<port>` or `sump:<port>[@<baud>]`).
+/// Open a native SUMP driver for `id` (`sump:<port>` or `sump:<port>[@<baud|auto>]`).
 pub fn open(id: &str) -> Result<Box<dyn Driver>, String> {
     let (port_name, explicit_baud) = parse_device_spec(id)?;
     let canonical_id = format!("{ID_PREFIX}{port_name}");
@@ -575,7 +1389,10 @@ pub fn open(id: &str) -> Result<Box<dyn Driver>, String> {
     };
 
     if let Some(entry) = cached {
-        if explicit_baud.is_none() || explicit_baud == Some(entry.baud_rate) {
+        if explicit_baud.is_none()
+            || explicit_baud == Some(0)
+            || explicit_baud == Some(entry.baud_rate)
+        {
             return Ok(Box::new(SumpDriver::new(
                 entry.port_name,
                 entry.baud_rate,
@@ -792,7 +1609,6 @@ fn read_metadata_tlv(port: &mut dyn SerialIo, id_code: [u8; 4], timeout: Duratio
                     }
                 }
                 if !terminated {
-                    // Stop parsing on truncated string
                     if !raw.is_empty() && key == 0x01 {
                         let s = String::from_utf8_lossy(&raw).trim().to_string();
                         if !s.is_empty() {
@@ -1097,8 +1913,6 @@ mod tests {
     use super::*;
     use crate::capture::read_sample;
     use crate::devices::pico::mock_io::{MockAction, MockSerial};
-    use serialport::UsbPortInfo;
-    use std::io;
 
     fn fast_timeouts() -> SumpTimeouts {
         SumpTimeouts {
@@ -1134,6 +1948,49 @@ mod tests {
         v
     }
 
+    fn usb_port(port_name: &str, vid: u16, pid: u16, serial: Option<&str>, mfg: Option<&str>, prod: Option<&str>) -> SerialPortInfo {
+        SerialPortInfo {
+            port_name: port_name.to_string(),
+            port_type: SerialPortType::UsbPort(UsbPortInfo {
+                vid,
+                pid,
+                serial_number: serial.map(str::to_string),
+                manufacturer: mfg.map(str::to_string),
+                product: prod.map(str::to_string),
+            }),
+        }
+    }
+
+    fn jtagulator_identity() -> SumpIdentity {
+        SumpIdentity {
+            id_code: *b"1ALS",
+            name: "JTAGulator".into(),
+            fpga_version: None,
+            ancillary_version: None,
+            channels: 24,
+            sample_memory_bytes: Some(3072),
+            dynamic_memory_bytes: None,
+            max_samples: 1024,
+            max_samplerate: 1_200_000,
+            protocol_version: Some(2),
+        }
+    }
+
+    fn ols_identity() -> SumpIdentity {
+        SumpIdentity {
+            id_code: *b"1SLO",
+            name: "OpenBench Logic Sniffer".into(),
+            fpga_version: Some("FPGA v3.07".into()),
+            ancillary_version: Some("PIC v3.0".into()),
+            channels: 32,
+            sample_memory_bytes: Some(24_576),
+            dynamic_memory_bytes: None,
+            max_samples: 6144,
+            max_samplerate: 200_000_000,
+            protocol_version: Some(2),
+        }
+    }
+
     #[test]
     fn probes_jtagulator_propsump_exact_fixture() {
         let mut mock = MockSerial::new(vec![
@@ -1159,7 +2016,12 @@ mod tests {
         assert_eq!(ident.max_samplerate, 1_200_000);
         assert_eq!(ident.protocol_version, Some(2));
 
-        let info = ident.to_device_info("/dev/cu.usbserial-JT01", 115_200);
+        let usb = UsbMeta {
+            vid: 0x0403,
+            pid: 0x6001,
+            serial_number: Some("DN004B5A".into()),
+        };
+        let info = ident.to_device_info_with_meta("/dev/cu.usbserial-JT01", 115_200, Some(&usb), true);
         assert_eq!(info.id, "sump:/dev/cu.usbserial-JT01");
         assert_eq!(info.driver, "sump");
         assert_eq!(info.name, "JTAGulator");
@@ -1167,6 +2029,10 @@ mod tests {
         assert_eq!(info.max_samples, Some(1024));
         assert_eq!(info.port_name.as_deref(), Some("/dev/cu.usbserial-JT01"));
         assert_eq!(info.baud_rate, Some(115_200));
+        assert_eq!(info.vid, Some(0x0403));
+        assert_eq!(info.pid, Some(0x6001));
+        assert_eq!(info.serial_number.as_deref(), Some("DN004B5A"));
+        assert_eq!(info.paired, Some(true));
         assert_eq!(
             info.note.as_deref(),
             Some("OLS / SUMP on /dev/cu.usbserial-JT01 (115200 baud · 1,024 samples)")
@@ -1182,6 +2048,10 @@ mod tests {
         assert_eq!(json["maxSamples"], 1024);
         assert_eq!(json["portName"], "/dev/cu.usbserial-JT01");
         assert_eq!(json["baudRate"], 115_200);
+        assert_eq!(json["vid"], 0x0403);
+        assert_eq!(json["pid"], 0x6001);
+        assert_eq!(json["serialNumber"], "DN004B5A");
+        assert_eq!(json["paired"], true);
     }
 
     #[test]
@@ -1205,7 +2075,6 @@ mod tests {
         meta.extend_from_slice(&2u32.to_be_bytes());
         meta.push(0x00);
 
-        // Deliver ID and metadata in fragmented chunks.
         let mut actions = vec![
             MockAction::Data(b"1S".to_vec()),
             MockAction::Data(b"LO".to_vec()),
@@ -1222,7 +2091,7 @@ mod tests {
         assert_eq!(ident.fpga_version.as_deref(), Some("FPGA v3.07"));
         assert_eq!(ident.ancillary_version.as_deref(), Some("PIC v3.0"));
         assert_eq!(ident.channels, 32);
-        assert_eq!(ident.max_samples, 6144); // 24576 / 4
+        assert_eq!(ident.max_samples, 6144);
         assert_eq!(ident.dynamic_memory_bytes, Some(12_288));
         assert_eq!(ident.max_samplerate, 200_000_000);
         assert_eq!(ident.effective_max_samplerate(), 100_000_000);
@@ -1273,22 +2142,275 @@ mod tests {
     }
 
     #[test]
+    fn auto_baud_tries_115200_then_921600_and_fails_fast_on_open_error() {
+        let mut attempted = Vec::new();
+        let (matched_baud, ident) = probe_with_baud_strategy(
+            "/dev/cu.usbmodemOLS1",
+            0,
+            fast_timeouts(),
+            |_port, baud, _timeout| {
+                attempted.push(baud);
+                if baud == 115_200 {
+                    // Silent at 115200 -> should fall back to 921600
+                    Ok(MockSerial::new(vec![
+                        MockAction::Timeout,
+                        MockAction::Timeout,
+                        MockAction::Timeout,
+                        MockAction::Timeout,
+                    ]))
+                } else {
+                    Ok(MockSerial::new(vec![
+                        MockAction::Data(b"1ALS".to_vec()),
+                        MockAction::Data(jtagulator_metadata_bytes()),
+                    ]))
+                }
+            },
+        )
+        .expect("auto baud should fall back from 115200 to 921600");
+
+        assert_eq!(attempted, vec![115_200, 921_600]);
+        assert_eq!(matched_baud, 921_600);
+        assert_eq!(ident.name, "JTAGulator");
+
+        // Open error (e.g. Busy) fails immediately without trying 921600
+        let mut busy_attempts = Vec::new();
+        let err = probe_with_baud_strategy::<_, MockSerial>(
+            "/dev/cu.usbmodemOLS1",
+            0,
+            fast_timeouts(),
+            |_port, baud, _timeout| {
+                busy_attempts.push(baud);
+                Err(ProbeFailure::Busy("port busy".into()))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(busy_attempts, vec![115_200]);
+        assert_eq!(err.reason(), PairedSerialIssueReason::Busy);
+    }
+
+    #[test]
+    fn scan_auto_detects_dedicated_ols_and_never_blind_probes_unpaired_ftdi() {
+        let local_reg = Mutex::new(SumpRegistry::default());
+        let ports = vec![
+            usb_port("/dev/cu.usbmodemOLS1", VID_OLS, PID_OLS, Some("OLS001"), Some("DP"), Some("OLS")),
+            usb_port("/dev/cu.usbserial-FT1", 0x0403, 0x6001, Some("FT1234"), Some("FTDI"), Some("FT232R")),
+            usb_port("/dev/cu.usbserial-CP1", 0x10c4, 0xea60, Some("CP5678"), Some("SiLabs"), Some("CP2102")),
+        ];
+
+        let mut probed: Vec<(String, u32)> = Vec::new();
+        let list1 = scan_with_registry(&local_reg, ports.clone(), |port, baud| {
+            probed.push((port.to_string(), baud));
+            Ok((115_200, ols_identity()))
+        });
+
+        // ONLY dedicated OLS 04d8:fc92 is probed (with Auto baud = 0); FTDI & CP2102 NEVER touched!
+        assert_eq!(probed, vec![("/dev/cu.usbmodemOLS1".to_string(), 0)]);
+        assert_eq!(list1.len(), 1);
+        assert_eq!(list1[0].id, "sump:/dev/cu.usbmodemOLS1");
+        assert_eq!(list1[0].name, "OpenBench Logic Sniffer");
+        assert_eq!(list1[0].vid, Some(VID_OLS));
+        assert_eq!(list1[0].pid, Some(PID_OLS));
+        assert_eq!(list1[0].serial_number.as_deref(), Some("OLS001"));
+        assert_eq!(list1[0].paired, None);
+
+        // Second refresh uses cache: zero probes!
+        let list2 = scan_with_registry(&local_reg, ports.clone(), |port, baud| {
+            probed.push((port.to_string(), baud));
+            Ok((115_200, ols_identity()))
+        });
+        assert_eq!(probed.len(), 1);
+        assert_eq!(list2.len(), 1);
+
+        // Disconnecting keeps it disconnected across refreshes until replug or rescan.
+        assert!(disconnect_with_registry(&local_reg, "sump:/dev/cu.usbmodemOLS1"));
+        let list3 = scan_with_registry(&local_reg, ports.clone(), |port, baud| {
+            probed.push((port.to_string(), baud));
+            Ok((115_200, ols_identity()))
+        });
+        assert!(list3.is_empty());
+        assert_eq!(probed.len(), 1);
+
+        // Rescan clears suppression and re-detects OLS.
+        clear_retry_cache_with_registry(&local_reg);
+        let list4 = scan_with_registry(&local_reg, ports, |port, baud| {
+            probed.push((port.to_string(), baud));
+            Ok((115_200, ols_identity()))
+        });
+        assert_eq!(probed.len(), 2);
+        assert_eq!(list4.len(), 1);
+    }
+
+    #[test]
+    fn paired_device_auto_reconnects_across_port_rename_and_respects_active_guard() {
+        let local_reg = Mutex::new(SumpRegistry::default());
+        set_paired_with_registry(
+            &local_reg,
+            vec![PairedSerialDevice {
+                vid: 0x0403,
+                pid: 0x6001,
+                serial_number: "DN004B5A".into(),
+                baud_rate: 115_200,
+                name: Some("JTAGulator".into()),
+            }],
+        );
+
+        let ports_first = vec![
+            usb_port("COM5", 0x0403, 0x6001, Some("DN004B5A"), Some("FTDI"), Some("FT232R")),
+            usb_port("COM6", 0x0403, 0x6001, Some("OTHER999"), Some("FTDI"), Some("FT232R")),
+        ];
+
+        let mut probed = Vec::new();
+        let list1 = scan_with_registry(&local_reg, ports_first.clone(), |port, baud| {
+            probed.push((port.to_string(), baud));
+            Ok((115_200, jtagulator_identity()))
+        });
+        // Only the paired serial number COM5 is probed, never OTHER999!
+        assert_eq!(probed, vec![("COM5".to_string(), 115_200)]);
+        assert_eq!(list1.len(), 1);
+        assert_eq!(list1[0].id, "sump:COM5");
+        assert_eq!(list1[0].paired, Some(true));
+        assert!(list_paired_issues_with_registry(&local_reg).is_empty());
+
+        // Active capture guard prevents probing COM5 even if cache cleared.
+        local_reg.lock().active_ports.insert("COM5".into());
+        clear_retry_cache_with_registry(&local_reg);
+        let list_active = scan_with_registry(&local_reg, ports_first, |port, _| {
+            panic!("active port {port} must never be probed");
+        });
+        assert_eq!(list_active.len(), 1);
+        local_reg.lock().active_ports.remove("COM5");
+
+        // Replug onto a different port name (COM7): automatically reconnects by (vid, pid, serialNumber)!
+        let ports_renamed = vec![usb_port(
+            "COM7",
+            0x0403,
+            0x6001,
+            Some("dn004b5a"), // also tests case-insensitive serial matching
+            Some("FTDI"),
+            Some("FT232R"),
+        )];
+        let list2 = scan_with_registry(&local_reg, ports_renamed, |port, baud| {
+            probed.push((port.to_string(), baud));
+            Ok((115_200, jtagulator_identity()))
+        });
+        assert_eq!(probed.len(), 2);
+        assert_eq!(probed[1], ("COM7".to_string(), 115_200));
+        assert_eq!(list2.len(), 1);
+        assert_eq!(list2[0].id, "sump:COM7");
+        assert_eq!(list2[0].paired, Some(true));
+    }
+
+    #[test]
+    fn paired_device_records_actionable_issues_and_clears_on_rescan_or_forget() {
+        let local_reg = Mutex::new(SumpRegistry::default());
+        let paired = PairedSerialDevice {
+            vid: 0x0403,
+            pid: 0x6001,
+            serial_number: "DN004B5A".into(),
+            baud_rate: 115_200,
+            name: Some("JTAGulator".into()),
+        };
+        set_paired_with_registry(&local_reg, vec![paired.clone()]);
+
+        let ports = vec![usb_port(
+            "/dev/cu.usbserial-DN004B5A",
+            0x0403,
+            0x6001,
+            Some("DN004B5A"),
+            Some("FTDI"),
+            Some("FT232R"),
+        )];
+
+        // 1. No SUMP response -> records actionable no_sump_response issue & caches failure.
+        let mut probes = 0usize;
+        let list1 = scan_with_registry(&local_reg, ports.clone(), |_, _| {
+            probes += 1;
+            Err(ProbeFailure::NoSumpResponse("timeout".into()))
+        });
+        assert!(list1.is_empty());
+        assert_eq!(probes, 1);
+        let issues1 = list_paired_issues_with_registry(&local_reg);
+        assert_eq!(issues1.len(), 1);
+        assert_eq!(issues1[0].reason, PairedSerialIssueReason::NoSumpResponse);
+        assert_eq!(issues1[0].name, "JTAGulator");
+        assert_eq!(issues1[0].port_name, "/dev/cu.usbserial-DN004B5A");
+        assert!(issues1[0].message.contains("Logic Analyzer / SUMP mode"));
+        let issue_json = serde_json::to_value(&issues1[0]).unwrap();
+        assert_eq!(issue_json["reason"], "no_sump_response");
+
+        // Regular refresh does NOT re-probe cached failure.
+        let _ = scan_with_registry(&local_reg, ports.clone(), |_, _| {
+            probes += 1;
+            Err(ProbeFailure::NoSumpResponse("timeout".into()))
+        });
+        assert_eq!(probes, 1);
+
+        // 2. Rescan clears negative cache -> retries -> hits Busy issue!
+        clear_retry_cache_with_registry(&local_reg);
+        let _ = scan_with_registry(&local_reg, ports.clone(), |_, _| {
+            probes += 1;
+            Err(ProbeFailure::Busy("Resource busy".into()))
+        });
+        assert_eq!(probes, 2);
+        let issues2 = list_paired_issues_with_registry(&local_reg);
+        assert_eq!(issues2.len(), 1);
+        assert_eq!(issues2[0].reason, PairedSerialIssueReason::Busy);
+        assert!(issues2[0].message.contains("busy"));
+        assert_eq!(serde_json::to_value(&issues2[0]).unwrap()["reason"], "busy");
+
+        // 3. Rescan again once terminal closed -> connects & clears issue!
+        clear_retry_cache_with_registry(&local_reg);
+        let list3 = scan_with_registry(&local_reg, ports.clone(), |_, _| {
+            probes += 1;
+            Ok((115_200, jtagulator_identity()))
+        });
+        assert_eq!(probes, 3);
+        assert_eq!(list3.len(), 1);
+        assert!(list_paired_issues_with_registry(&local_reg).is_empty());
+
+        // 4. Forgetting via set_paired_serial_devices([]) purges connected device, cache, and issues.
+        set_paired_with_registry(&local_reg, vec![]);
+        let list4 = scan_with_registry(&local_reg, ports, |_, _| {
+            panic!("forgotten generic FTDI must never be probed again");
+        });
+        assert!(list4.is_empty());
+        assert!(list_paired_issues_with_registry(&local_reg).is_empty());
+    }
+
+    #[test]
+    fn open_error_classifier_distinguishes_busy_vs_open_failed() {
+        assert_eq!(
+            classify_serial_open_error(None, "Resource busy", false),
+            PairedSerialIssueReason::Busy
+        );
+        assert_eq!(
+            classify_serial_open_error(Some(io::ErrorKind::PermissionDenied), "Permission denied", false),
+            PairedSerialIssueReason::OpenFailed
+        );
+        assert_eq!(
+            classify_serial_open_error(Some(io::ErrorKind::PermissionDenied), "Access is denied.", true),
+            PairedSerialIssueReason::Busy
+        );
+        assert_eq!(
+            classify_serial_open_error(Some(io::ErrorKind::NotFound), "No such file or directory", false),
+            PairedSerialIssueReason::OpenFailed
+        );
+    }
+
+    #[test]
     fn flags_divider_and_target_samples_math() {
-        // Channel group disable flags
         assert_eq!(channel_group_disable_flags(5), 0x38);
         assert_eq!(channel_group_disable_flags(8), 0x38);
         assert_eq!(channel_group_disable_flags(16), 0x30);
         assert_eq!(channel_group_disable_flags(24), 0x20);
         assert_eq!(channel_group_disable_flags(32), 0x00);
 
-        // OLS 100 MHz base clock divider
         assert_eq!(compute_divider(100_000_000), 0);
         assert_eq!(compute_divider(50_000_000), 1);
         assert_eq!(compute_divider(1_000_000), 99);
         assert_eq!(compute_divider(1_200_000), 82);
         assert_eq!(compute_divider(1), MAX_DIVIDER);
 
-        // Target sample clamping & multiple-of-4 rounding
         assert_eq!(compute_target_samples(0, 1024), 1024);
         assert_eq!(compute_target_samples(5000, 1024), 1024);
         assert_eq!(compute_target_samples(512, 1024), 512);
@@ -1298,26 +2420,13 @@ mod tests {
 
     #[test]
     fn capture_24ch_sends_exact_sump_sequence_reverses_and_packs_3_to_4_bytes() {
-        let ident = SumpIdentity {
-            id_code: *b"1ALS",
-            name: "JTAGulator".into(),
-            fpga_version: None,
-            ancillary_version: None,
-            channels: 24,
-            sample_memory_bytes: Some(3072),
-            dynamic_memory_bytes: None,
-            max_samples: 1024,
-            max_samplerate: 1_200_000,
-            protocol_version: Some(2),
-        };
+        let ident = jtagulator_identity();
 
-        // Hardware transmits 8 samples newest-first (sample 7 down to sample 0),
-        // 3 bytes per sample (group 0, group 1, group 2).
         let mut wire_samples = Vec::new();
         for idx in (0u8..8).rev() {
-            wire_samples.push(idx);           // D0..D7
-            wire_samples.push(0x10 + idx);    // D8..D15
-            wire_samples.push(0xA0 + idx);    // D16..D23
+            wire_samples.push(idx);
+            wire_samples.push(0x10 + idx);
+            wire_samples.push(0xA0 + idx);
         }
 
         let mut mock = MockSerial::new(vec![MockAction::Data(wire_samples)]);
@@ -1342,13 +2451,6 @@ mod tests {
             )
             .expect("capture should succeed");
 
-        // Verify exact wire command bytes:
-        // 5x 0x00 reset
-        // 0x80 divider = 99 (0x63, 0x00, 0x00, 0x00)
-        // 0x82 flags0 = 0x20 (disable group 3 for 24ch)
-        // 0x81 rc = 8/4 - 1 = 1, dc = 1 -> [0x01, 0x00, 0x01, 0x00]
-        // 0xC0 mask=0, 0xC1 val=0, 0xC2 config=[0,0,0,0x08]
-        // 0x01 run
         let expected_tx: Vec<u8> = vec![
             0x00, 0x00, 0x00, 0x00, 0x00,
             0x80, 99, 0x00, 0x00, 0x00,
@@ -1361,7 +2463,6 @@ mod tests {
         ];
         assert_eq!(mock.written(), expected_tx.as_slice());
 
-        // 8 samples packed at unitsize = 4 (32 bytes), reversed so oldest (idx 0) is first!
         assert_eq!(captured.len(), 8 * 4);
         for idx in 0usize..8 {
             let v = read_sample(&captured, 4, idx);
@@ -1383,7 +2484,6 @@ mod tests {
         let stop = AtomicBool::new(false);
         let mut sink = |_chunk: &[u8]| true;
 
-        // Flip stop flag right before read loop via progress callback!
         let res = driver.acquire_with_io(
             &mut mock,
             1_000_000,
@@ -1428,49 +2528,92 @@ mod tests {
     }
 
     #[test]
-    fn format_serial_ports_filters_macos_tty_duplicates_and_sorts_usb_first() {
-        let ports = vec![
+    fn format_serial_ports_filters_bluetooth_macos_debug_and_linux_ttys_and_sets_is_usb() {
+        let mac_ports = vec![
             SerialPortInfo {
                 port_name: "/dev/cu.Bluetooth-Incoming-Port".into(),
                 port_type: SerialPortType::BluetoothPort,
             },
             SerialPortInfo {
-                port_name: "/dev/tty.usbserial-DN004B5A".into(),
-                port_type: SerialPortType::UsbPort(UsbPortInfo {
-                    vid: 0x0403,
-                    pid: 0x6001,
-                    serial_number: Some("DN004B5A".into()),
-                    manufacturer: Some("FTDI".into()),
-                    product: Some("FT232R USB UART".into()),
-                }),
+                port_name: "/dev/cu.Bluetooth-Modem".into(),
+                port_type: SerialPortType::Unknown,
             },
             SerialPortInfo {
-                port_name: "/dev/cu.usbserial-DN004B5A".into(),
-                port_type: SerialPortType::UsbPort(UsbPortInfo {
-                    vid: 0x0403,
-                    pid: 0x6001,
-                    serial_number: Some("DN004B5A".into()),
-                    manufacturer: Some("FTDI".into()),
-                    product: Some("FT232R USB UART".into()),
-                }),
+                port_name: "/dev/cu.debug-console".into(),
+                port_type: SerialPortType::Unknown,
             },
+            SerialPortInfo {
+                port_name: "/dev/cu.wlan-debug".into(),
+                port_type: SerialPortType::Unknown,
+            },
+            SerialPortInfo {
+                port_name: "/dev/cu.custom-uart".into(),
+                port_type: SerialPortType::Unknown,
+            },
+            usb_port(
+                "/dev/tty.usbserial-DN004B5A",
+                0x0403,
+                0x6001,
+                Some("DN004B5A"),
+                Some("FTDI"),
+                Some("FT232R USB UART"),
+            ),
+            usb_port(
+                "/dev/cu.usbserial-DN004B5A",
+                0x0403,
+                0x6001,
+                Some("DN004B5A"),
+                Some("FTDI"),
+                Some("FT232R USB UART"),
+            ),
         ];
 
-        let entries = format_serial_ports(ports, true);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].port_name, "/dev/cu.usbserial-DN004B5A");
-        assert_eq!(entries[0].vid, Some(0x0403));
-        assert_eq!(entries[0].pid, Some(0x6001));
-        assert_eq!(entries[0].manufacturer.as_deref(), Some("FTDI"));
-        assert_eq!(entries[0].product.as_deref(), Some("FT232R USB UART"));
-        assert_eq!(entries[0].serial_number.as_deref(), Some("DN004B5A"));
-        assert!(entries[0].label.contains("FTDI FT232R USB UART"));
-        assert!(entries[0].label.contains("0403:6001"));
-        assert_eq!(entries[1].port_name, "/dev/cu.Bluetooth-Incoming-Port");
+        let mac_entries = format_serial_ports(mac_ports, true, false);
+        assert_eq!(mac_entries.len(), 2);
+        assert_eq!(mac_entries[0].port_name, "/dev/cu.usbserial-DN004B5A");
+        assert!(mac_entries[0].is_usb);
+        assert_eq!(mac_entries[0].vid, Some(0x0403));
+        assert_eq!(mac_entries[0].pid, Some(0x6001));
+        assert_eq!(mac_entries[0].manufacturer.as_deref(), Some("FTDI"));
+        assert_eq!(mac_entries[0].product.as_deref(), Some("FT232R USB UART"));
+        assert_eq!(mac_entries[0].serial_number.as_deref(), Some("DN004B5A"));
+        assert!(mac_entries[0].label.contains("FTDI FT232R USB UART"));
+        assert!(mac_entries[0].label.contains("0403:6001"));
+        assert_eq!(mac_entries[1].port_name, "/dev/cu.custom-uart");
+        assert!(!mac_entries[1].is_usb);
+
+        // Verify JSON includes `isUsb`
+        let json0 = serde_json::to_value(&mac_entries[0]).unwrap();
+        assert_eq!(json0["isUsb"], true);
+        let json1 = serde_json::to_value(&mac_entries[1]).unwrap();
+        assert_eq!(json1["isUsb"], false);
+
+        // Linux bare unknown /dev/ttyS* filtered, while USB /dev/ttyUSB0 and PCI /dev/ttyS4 kept
+        let linux_ports = vec![
+            SerialPortInfo {
+                port_name: "/dev/ttyS0".into(),
+                port_type: SerialPortType::Unknown,
+            },
+            SerialPortInfo {
+                port_name: "/dev/ttyS31".into(),
+                port_type: SerialPortType::Unknown,
+            },
+            SerialPortInfo {
+                port_name: "/dev/ttyS4".into(),
+                port_type: SerialPortType::PciPort,
+            },
+            usb_port("/dev/ttyUSB0", 0x0403, 0x6001, Some("DN004B5A"), Some("FTDI"), Some("FT232R")),
+        ];
+        let linux_entries = format_serial_ports(linux_ports, false, true);
+        assert_eq!(linux_entries.len(), 2);
+        assert_eq!(linux_entries[0].port_name, "/dev/ttyUSB0");
+        assert!(linux_entries[0].is_usb);
+        assert_eq!(linux_entries[1].port_name, "/dev/ttyS4");
+        assert!(!linux_entries[1].is_usb);
     }
 
     #[test]
-    fn parse_device_spec_handles_unix_windows_and_baud_variants() {
+    fn parse_device_spec_handles_unix_windows_baud_and_auto_variants() {
         assert_eq!(
             parse_device_spec("sump:/dev/cu.usbserial-JT01").unwrap(),
             ("/dev/cu.usbserial-JT01".into(), None)
@@ -1478,6 +2621,10 @@ mod tests {
         assert_eq!(
             parse_device_spec("sump:/dev/cu.usbserial-JT01@115200").unwrap(),
             ("/dev/cu.usbserial-JT01".into(), Some(115_200))
+        );
+        assert_eq!(
+            parse_device_spec("sump:/dev/cu.usbserial-JT01@auto").unwrap(),
+            ("/dev/cu.usbserial-JT01".into(), Some(0))
         );
         assert_eq!(
             parse_device_spec("sump:COM5@230400").unwrap(),
@@ -1496,18 +2643,18 @@ mod tests {
         let id = format!("{ID_PREFIX}{port}");
         let ident = SumpIdentity::generic_fallback(*b"1ALS");
 
-        // Insert directly into registry to test list_connected and disconnect without hardware.
         registry().lock().connected.insert(
             id.clone(),
             RegisteredSump {
                 port_name: port.to_string(),
                 baud_rate: 115_200,
                 identity: ident,
+                usb: None,
+                manual: true,
             },
         );
         assert!(list_connected().iter().any(|d| d.id == id));
 
-        // Guard prevents concurrent connect_serial_device on the active port.
         {
             let _guard = ActivePortGuard::enter(port);
             assert!(is_port_active(port));
@@ -1519,19 +2666,18 @@ mod tests {
         assert!(disconnect_serial_device(&id));
         assert!(!disconnect_serial_device(&id));
         assert!(!list_connected().iter().any(|d| d.id == id));
+        // Clean up suppression set on global registry for test hygiene.
+        registry().lock().suppressed_ports.remove(port);
     }
 
     #[test]
     fn reverse_and_pack_handles_5ch_8ch_16ch_24ch_and_32ch() {
-        // 5ch Bus Pirate: 1 byte/sample, upper 3 bits masked off
         let p5 = reverse_and_pack_samples(&[0xFF, 0xA5, 0x01, 0x10], 5);
         assert_eq!(p5, vec![0x10, 0x01, 0x05, 0x1F]);
 
-        // 16ch: 2 bytes/sample -> unitsize 2
         let p16 = reverse_and_pack_samples(&[0x22, 0x33, 0x00, 0x11], 16);
         assert_eq!(p16, vec![0x00, 0x11, 0x22, 0x33]);
 
-        // 32ch: 4 bytes/sample -> unitsize 4
         let p32 = reverse_and_pack_samples(&[0x04, 0x05, 0x06, 0x07, 0x00, 0x01, 0x02, 0x03], 32);
         assert_eq!(p32, vec![0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07]);
     }
@@ -1553,7 +2699,7 @@ mod tests {
         let stop = AtomicBool::new(false);
 
         let mut mock_err = MockSerial::new(vec![]);
-        let mut driver = SumpDriver::new("/dev/cu.usbserial-mini".into(), 115_200, ident.clone());
+        let mut driver = SumpDriver::new("/dev/cu.usbserial-mini".into(), 115_200, ident);
         assert!(driver
             .acquire_with_io(&mut mock_err, 0, &mut |_| true, &stop, &|_| {}, fast_timeouts())
             .is_err());
@@ -1562,7 +2708,6 @@ mod tests {
             .is_err());
         assert!(mock_err.written().is_empty(), "invalid samplerate must not transmit commands");
 
-        // sample_limit = 0 captures full max_samples (8 samples = 8 bytes on 8ch)
         let mut mock_ok = MockSerial::new(vec![MockAction::Data(vec![7, 6, 5, 4, 3, 2, 1, 0])]);
         let mut captured = Vec::new();
         driver
@@ -1588,5 +2733,9 @@ mod tests {
         assert!(!obj.contains_key("maxSamples"));
         assert!(!obj.contains_key("portName"));
         assert!(!obj.contains_key("baudRate"));
+        assert!(!obj.contains_key("vid"));
+        assert!(!obj.contains_key("pid"));
+        assert!(!obj.contains_key("serialNumber"));
+        assert!(!obj.contains_key("paired"));
     }
 }

@@ -23,6 +23,10 @@ pub fn info() -> DeviceInfo {
         max_samples: None,
         port_name: None,
         baud_rate: None,
+        vid: None,
+        pid: None,
+        serial_number: None,
+        paired: None,
     }
 }
 
