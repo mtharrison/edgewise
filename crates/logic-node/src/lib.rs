@@ -192,6 +192,27 @@ impl<'task> ScopedTask<'task> for Rescan {
     }
 }
 
+pub struct ConnectSerialTask {
+    engine: Arc<engine::Engine>,
+    port_name: String,
+    baud_rate: u32,
+}
+
+impl<'task> ScopedTask<'task> for ConnectSerialTask {
+    type Output = logic_core::devices::DeviceInfo;
+    type JsValue = napi::Unknown<'task>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.engine
+            .connect_serial_device(&self.port_name, self.baud_rate)
+            .map_err(err)
+    }
+
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
+        env.to_js_value(&output)
+    }
+}
+
 pub struct AutoDetectTask {
     engine: Arc<engine::Engine>,
     names: Vec<String>,
@@ -274,6 +295,28 @@ impl Engine {
     #[napi]
     pub fn sigrok_status(&self) -> Result<Value> {
         to_json(self.inner.sigrok_status())
+    }
+
+    /// Enumerate host serial ports for manual OLS/SUMP connection (never probes ports).
+    #[napi]
+    pub fn list_serial_ports(&self) -> Result<Value> {
+        to_json(self.inner.list_serial_ports())
+    }
+
+    /// Probe a serial port for an OLS/SUMP analyzer off the main thread and register it on success.
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn connect_serial_device(&self, port_name: String, baud_rate: u32) -> AsyncTask<ConnectSerialTask> {
+        AsyncTask::new(ConnectSerialTask {
+            engine: self.inner.clone(),
+            port_name,
+            baud_rate,
+        })
+    }
+
+    /// Disconnect a previously connected OLS/SUMP serial device from the registry.
+    #[napi]
+    pub fn disconnect_serial_device(&self, device_id: String) -> bool {
+        self.inner.disconnect_serial_device(&device_id)
     }
 
     #[napi]

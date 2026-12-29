@@ -69,6 +69,12 @@ pub(crate) struct RealSerialPort {
     inner: Box<dyn SerialPort>,
 }
 
+impl RealSerialPort {
+    pub(crate) fn new(inner: Box<dyn SerialPort>) -> Self {
+        Self { inner }
+    }
+}
+
 impl SerialIo for RealSerialPort {
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
         Write::write_all(&mut *self.inner, buf)
@@ -306,6 +312,9 @@ where
 
     for p in ports {
         if skip_platform_duplicate_port(&p.port_name) {
+            continue;
+        }
+        if super::sump::is_port_active(&p.port_name) {
             continue;
         }
         let SerialPortType::UsbPort(usb) = p.port_type else {

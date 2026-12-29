@@ -680,4 +680,25 @@ mod tests {
         let raw = "A & B < C > \"D\" 'E'\x00\x07\n";
         assert_eq!(xml_escape(raw), "A &amp; B &lt; C &gt; &quot;D&quot; &apos;E&apos;\n");
     }
+
+    #[test]
+    fn format_devices_text_renders_connected_sump_device() {
+        let dev = DeviceInfo {
+            id: "sump:/dev/cu.usbserial-JT01".into(),
+            name: "JTAGulator".into(),
+            driver: "sump".into(),
+            channels: 24,
+            samplerates: vec![1_000_000, 1_200_000],
+            default_samplerate: 1_000_000,
+            note: Some("OLS / SUMP on /dev/cu.usbserial-JT01 (115200 baud · 1,024 samples)".into()),
+            missing_firmware: None,
+            needs_winusb_driver: false,
+            voltage_threshold: None,
+            max_samples: Some(1024),
+            port_name: Some("/dev/cu.usbserial-JT01".into()),
+            baud_rate: Some(115_200),
+        };
+        let text = format_devices_text(&[dev]);
+        assert!(text.contains("sump:/dev/cu.usbserial-JT01\tsump\t24\t1 MHz\tJTAGulator\tOLS / SUMP on /dev/cu.usbserial-JT01 (115200 baud · 1,024 samples)"));
+    }
 }

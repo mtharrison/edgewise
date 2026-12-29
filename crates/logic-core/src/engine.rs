@@ -292,6 +292,24 @@ impl Engine {
         sigrok::Status::of(self.sigrok_cli.lock().as_ref())
     }
 
+    /// Enumerate host serial ports for manual OLS/SUMP connection (never opens or probes ports).
+    #[cfg(feature = "hardware")]
+    pub fn list_serial_ports(&self) -> Vec<devices::sump::SerialPortEntry> {
+        devices::sump::list_serial_ports()
+    }
+
+    /// Explicitly probe a serial port for an OLS/SUMP analyzer and register it on success.
+    #[cfg(feature = "hardware")]
+    pub fn connect_serial_device(&self, port_name: &str, baud_rate: u32) -> Result<devices::DeviceInfo, String> {
+        devices::sump::connect_serial_device(port_name, baud_rate)
+    }
+
+    /// Disconnect and unregister a previously connected OLS/SUMP serial device.
+    #[cfg(feature = "hardware")]
+    pub fn disconnect_serial_device(&self, device_id: &str) -> bool {
+        devices::sump::disconnect_serial_device(device_id)
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         self.capture.lock().snapshot()
     }
@@ -355,6 +373,7 @@ impl Engine {
         if let Some(v) = opts.voltage_threshold {
             driver.set_voltage_threshold(v);
         }
+        driver.set_sample_limit(opts.sample_limit);
         let channels = driver.channels();
         let analog_names = driver.analog_channels();
         let cap = Arc::new(Capture::new(opts.samplerate, channels));

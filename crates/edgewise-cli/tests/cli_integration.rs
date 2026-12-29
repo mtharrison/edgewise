@@ -860,3 +860,33 @@ fn decode_resolves_probe_names_rejects_oob_channels_and_overrides_samplerate() {
     assert_eq!(bad_rate.status.code(), Some(2));
 }
 
+#[test]
+fn capture_sump_device_spec_validation_and_error_reporting() {
+    let dir = TempDir::new("sump-cli");
+    let out = dir.join("out.sr");
+
+    // Malformed SUMP device spec fails fast with exit code 2.
+    let bad = run_cli(&[
+        "capture",
+        "--device",
+        "sump:/dev/cu.usbserial-fake@notabaud",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(stderr_str(&bad).contains("Invalid baud rate"), "stderr: {}", stderr_str(&bad));
+
+    // Nonexistent port defaults to 115200 baud and reports a clear serial open error.
+    let missing = run_cli(&[
+        "capture",
+        "--device",
+        "sump:/dev/nonexistent_edgewise_sump_cli_test",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(missing.status.code(), Some(2));
+    let err = stderr_str(&missing);
+    assert!(err.contains("115200 baud"), "stderr: {err}");
+    assert!(err.contains("/dev/nonexistent_edgewise_sump_cli_test"), "stderr: {err}");
+}
+

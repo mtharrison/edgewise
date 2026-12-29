@@ -434,6 +434,12 @@ fn resolve_device(
         return Ok(devices::demo::info());
     }
 
+    if req.starts_with(devices::sump::ID_PREFIX) {
+        let (port, baud_opt) = devices::sump::parse_device_spec(req).map_err(CliError)?;
+        let baud = baud_opt.unwrap_or(devices::sump::DEFAULT_BAUD_RATE);
+        return engine.connect_serial_device(&port, baud).map_err(CliError);
+    }
+
     let mut list = if rescan || req.starts_with("sigrok:") {
         engine.rescan_devices()
     } else {
@@ -542,7 +548,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
         None => dev.default_samplerate,
     };
 
-    let sample_limit = match (args.samples, &args.duration) {
+    let mut sample_limit = match (args.samples, &args.duration) {
         (Some(n), _) => {
             if n == 0 {
                 return Err(CliError("--samples must be > 0".into()));
@@ -554,10 +560,37 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
             ((secs * samplerate as f64).round() as u64).max(1)
         }
         (None, None) => {
-            // Default to 100 ms capture if neither --duration nor --samples is specified.
-            ((0.1 * samplerate as f64).round() as u64).max(1)
+            if let Some(max) = dev.max_samples {
+                max.max(1)
+            } else {
+                // Default to 100 ms capture if neither --duration nor --samples is specified.
+                ((0.1 * samplerate as f64).round() as u64).max(1)
+            }
         }
     };
+
+    if let Some(max) = dev.max_samples {
+        let adjusted = if dev.driver == devices::sump::DRIVER_NAME {
+            devices::sump::compute_target_samples(sample_limit, max) as u64
+        } else {
+            sample_limit.min(max).max(1)
+        };
+        if adjusted != sample_limit {
+            eprintln!(
+                "note: device '{}' supports {} samples (max {}); adjusting capture from {} to {} samples",
+                dev.name,
+                if dev.driver == devices::sump::DRIVER_NAME {
+                    "multiples of 4"
+                } else {
+                    "bounded"
+                },
+                max,
+                sample_limit,
+                adjusted
+            );
+            sample_limit = adjusted;
+        }
+    }
 
     let trigger = parse_trigger_terms(&args.triggers)?;
     let pulse_trigger = match &args.pulse_trigger {
@@ -1399,5 +1432,34 @@ mod tests {
         assert_eq!(results[0].0[0][0].text, "EDID:0x42");
         assert_eq!(results[1].0[0][0].text, "FILTER:1");
         assert_eq!(results[2].0[0][0].text, "I2C:0x42");
+    }
+
+    #[test]
+    fn resolve_device_rejects_malformed_sump_spec_without_probing() {
+        let engine = Engine::new();
+        let err = resolve_device(&engine, "sump:", false, true).unwrap_err();
+        assert!(err.0.contains("Malformed SUMP"));
+
+        let err2 = resolve_device(&engine, "sump:/dev/cu.usbserial-JT01@notabaud", false, true).unwrap_err();
+        assert!(err2.0.contains("Invalid baud rate"));
+
+        let err3 = resolve_device(&engine, "sump:/dev/cu.usbserial-JT01@0", false, true).unwrap_err();
+        assert!(err3.0.contains("Baud rate must be > 0"));
+    }
+
+    #[test]
+    fn resolve_device_sump_defaults_to_115200_baud_and_reports_open_error() {
+        let engine = Engine::new();
+        let err = resolve_device(&engine, "sump:/dev/nonexistent_edgewise_sump_port", false, true).unwrap_err();
+        assert!(err.0.contains("115200 baud"), "expected default 115200 baud in error: {}", err.0);
+        assert!(err.0.contains("/dev/nonexistent_edgewise_sump_port"));
+
+        let err_custom =
+            resolve_device(&engine, "sump:/dev/nonexistent_edgewise_sump_port@230400", false, true).unwrap_err();
+        assert!(
+            err_custom.0.contains("230400 baud"),
+            "expected explicit 230400 baud in error: {}",
+            err_custom.0
+        );
     }
 }

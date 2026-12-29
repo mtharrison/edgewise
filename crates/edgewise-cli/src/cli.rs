@@ -22,13 +22,13 @@ pub enum Command {
     Diff(DiffArgs),
     /// Print a structured diagnostic report for a capture file
     Report(ReportArgs),
-    /// List available capture devices (native USB, sigrok-cli, and demo)
+    /// List available capture devices (native USB/serial, sigrok-cli, and demo)
     Devices(DevicesArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct CaptureArgs {
-    /// Device ID (e.g. demo, fx2:..., saleae:..., sigrok:...) or "auto"
+    /// Device ID (e.g. demo, fx2:..., saleae:..., sump:<port>[@<baud>], sigrok:...) or "auto"
     #[arg(long, default_value = "auto")]
     pub device: String,
 

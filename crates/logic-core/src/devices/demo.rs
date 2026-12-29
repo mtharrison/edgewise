@@ -20,6 +20,9 @@ pub fn info() -> DeviceInfo {
         missing_firmware: None,
         needs_winusb_driver: false,
         voltage_threshold: None,
+        max_samples: None,
+        port_name: None,
+        baud_rate: None,
     }
 }
 
