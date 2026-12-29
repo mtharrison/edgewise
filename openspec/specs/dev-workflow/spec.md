@@ -17,7 +17,7 @@ A Linear team synced two-way with the repo's GitHub issues SHALL be the single b
 - **THEN** the item moves to In Progress in Linear
 
 ### Requirement: Public intake
-Issues opened on GitHub SHALL be created through issue forms (bug report, feature request) that apply the `needs-triage` label. Blank issues SHALL be disabled, and the issue chooser SHALL link to Discussions for questions and ideas.
+Issues opened on GitHub SHALL be created through issue forms (bug report, feature request) that apply the `needs-triage` label. Blank issues SHALL be disabled.
 
 #### Scenario: Outsider reports a bug
 - **WHEN** someone outside the project opens a bug report
