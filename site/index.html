@@ -197,7 +197,7 @@
             <h3>Live hardware support</h3>
             <p>Browsers can't run native USB drivers, so live capture happens in the free MIT-licensed desktop app:</p>
             <ul class="compat-formats">
-              <li><strong>Native (plug-and-play):</strong> $5 FX2 / Saleae clones (bundled <code>fx2lafw</code> + auto WinUSB on Windows, no Zadig), genuine Saleae Logic&nbsp;8, Raspberry Pi Pico (<code>sigrok-pico</code> / <code>gusmanb</code>), Sipeed SLogic (up to 800&nbsp;MS/s), and OLS / SUMP serial devices (OpenBench Logic Sniffer, JTAGulator, Bus Pirate &amp; clones via <strong>Connect Serial Device</strong>)</li>
+              <li><strong>Native (plug-and-play):</strong> $5 FX2 / Saleae clones (bundled <code>fx2lafw</code> + auto WinUSB on Windows, no Zadig), genuine Saleae Logic&nbsp;8, Raspberry Pi Pico (<code>sigrok-pico</code> / <code>gusmanb</code>), Sipeed SLogic (up to 800&nbsp;MS/s), and OLS / SUMP serial devices (zero-click auto-detect for dedicated OpenBench Logic Sniffer <code>04d8:fc92</code>, plus pair-once auto-reconnect for JTAGulator, Bus Pirate &amp; clones via <strong>Connect serial / SUMP device…</strong> in the Device menu)</li>
               <li><strong>Via <code>sigrok-cli</code>:</strong> DreamSourceLab DSLogic, Kingst LA series &amp; other <code>libsigrok</code> boards</li>
             </ul>
             <div class="compat-actions">
@@ -757,7 +757,7 @@
           </article>
           <article class="step-card">
             <h3>Plug in existing hardware with zero Zadig</h3>
-            <p>Bare $5 FX2 boards work with bundled <code>fx2lafw</code> firmware and an automated, allow-listed Windows WinUSB installer (<code>libwdi</code>), or a <a href="./pulseview-alternative.html#linux-usb-access">one-time USB rule on Linux</a>; Pico, SLogic, Saleae Logic&nbsp;8, OLS / SUMP serial boards (JTAGulator, OpenBench Logic Sniffer, Bus Pirate via <strong>Connect Serial Device</strong>), and <code>sigrok-cli</code> analyzers are ready too.</p>
+            <p>Bare $5 FX2 boards work with bundled <code>fx2lafw</code> firmware and an automated, allow-listed Windows WinUSB installer (<code>libwdi</code>), or a <a href="./pulseview-alternative.html#linux-usb-access">one-time USB rule on Linux</a>; Pico, SLogic, Saleae Logic&nbsp;8, OLS / SUMP serial boards (auto-detected for dedicated OLS <code>04d8:fc92</code>, or paired once via <strong>Connect serial / SUMP device…</strong> in the Device dropdown), and <code>sigrok-cli</code> analyzers are ready too.</p>
           </article>
           <article class="step-card">
             <h3>Save backward-compatible <code>.sr</code> sessions</h3>

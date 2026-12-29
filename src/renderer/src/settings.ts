@@ -1,6 +1,6 @@
 import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
 import { DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
-import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type TriggerCondition } from './types'
+import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type TriggerCondition } from './types'
 
 /** The capture settings kept across launches (spec: app-shell, Remembered capture settings). */
 export interface SavedChannel {
@@ -40,12 +40,25 @@ export interface Saved {
 
 const KEY = 'edgewise.settings'
 const SERIAL_DEFAULTS_KEY = 'edgewise.serialDefaults'
-export const SERIAL_BAUD_RATES = [57600, 115200, 230400, 460800, 921600, 1000000] as const
-export const DEFAULT_SERIAL_BAUD = 115200
+const PAIRED_SERIAL_KEY = 'edgewise.pairedSerialDevices'
+export const SERIAL_BAUD_RATES = [115200, 921600, 57600, 230400, 460800, 1000000] as const
+/** 0 = Auto (probes 115200 first, then 921600). */
+export const DEFAULT_SERIAL_BAUD = 0
 
 export interface SerialConnectDefaults {
   portName: string
   baudRate: number
+}
+
+export function pairedSerialKey(entry: Pick<PairedSerialDevice, 'vid' | 'pid' | 'serialNumber'>): string {
+  return `${entry.vid.toString(16).padStart(4, '0')}:${entry.pid.toString(16).padStart(4, '0')}:${entry.serialNumber}`
+}
+
+export function samePairedSerial(
+  a: Pick<PairedSerialDevice, 'vid' | 'pid' | 'serialNumber'>,
+  b: Pick<PairedSerialDevice, 'vid' | 'pid' | 'serialNumber'>
+): boolean {
+  return a.vid === b.vid && a.pid === b.pid && a.serialNumber === b.serialNumber
 }
 const DEFAULT_DURATION = 0.1
 const DEFAULT_PRETRIGGER = 0.1
@@ -267,7 +280,9 @@ export function parseSerialDefaults(text: string | null): SerialConnectDefaults 
   if (!isObj(v)) return null
   const portName = typeof v.portName === 'string' ? v.portName.trim() : ''
   const baudRate =
-    typeof v.baudRate === 'number' && Number.isInteger(v.baudRate) && v.baudRate > 0 ? v.baudRate : DEFAULT_SERIAL_BAUD
+    typeof v.baudRate === 'number' && Number.isInteger(v.baudRate) && v.baudRate >= 0
+      ? v.baudRate
+      : DEFAULT_SERIAL_BAUD
   if (!portName && baudRate === DEFAULT_SERIAL_BAUD) return null
   return { portName, baudRate }
 }
@@ -283,6 +298,67 @@ export function loadSerialDefaults(): SerialConnectDefaults | null {
 export function saveSerialDefaults(defaults: SerialConnectDefaults) {
   try {
     localStorage.setItem(SERIAL_DEFAULTS_KEY, JSON.stringify(defaults))
+  } catch {}
+}
+
+/** Parses persisted paired USB serial devices (matched by vid, pid, and USB serial number). */
+export function parsePairedSerialDevices(text: string | null): PairedSerialDevice[] {
+  if (!text) return []
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(raw)) return []
+  const out: PairedSerialDevice[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!isObj(item)) continue
+    const { vid, pid, serialNumber, baudRate, name } = item
+    if (
+      typeof vid !== 'number' ||
+      !Number.isInteger(vid) ||
+      vid < 0 ||
+      vid > 0xffff ||
+      typeof pid !== 'number' ||
+      !Number.isInteger(pid) ||
+      pid < 0 ||
+      pid > 0xffff ||
+      typeof serialNumber !== 'string'
+    ) {
+      continue
+    }
+    const trimmedSerial = serialNumber.trim()
+    if (!trimmedSerial) continue
+    const validBaud =
+      typeof baudRate === 'number' && Number.isInteger(baudRate) && baudRate >= 0 ? baudRate : DEFAULT_SERIAL_BAUD
+    const entry: PairedSerialDevice = {
+      vid,
+      pid,
+      serialNumber: trimmedSerial,
+      baudRate: validBaud,
+      ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {})
+    }
+    const key = pairedSerialKey(entry)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(entry)
+  }
+  return out
+}
+
+export function loadPairedSerialDevices(): PairedSerialDevice[] {
+  try {
+    return parsePairedSerialDevices(localStorage.getItem(PAIRED_SERIAL_KEY))
+  } catch {
+    return []
+  }
+}
+
+export function savePairedSerialDevices(entries: PairedSerialDevice[]) {
+  try {
+    localStorage.setItem(PAIRED_SERIAL_KEY, JSON.stringify(entries))
   } catch {}
 }
 

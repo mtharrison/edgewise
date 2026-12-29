@@ -12,7 +12,18 @@ import {
   restoreSessionChannels,
   restoreSessionUnifiedMarkers
 } from './session'
-import { clampThreshold, fitToDevice, overlayChannels, saveSerialDefaults, type Saved, type SavedDecoder } from './settings'
+import {
+  clampThreshold,
+  fitToDevice,
+  loadPairedSerialDevices,
+  overlayChannels,
+  pairedSerialKey,
+  samePairedSerial,
+  savePairedSerialDevices,
+  saveSerialDefaults,
+  type Saved,
+  type SavedDecoder
+} from './settings'
 import {
   DECODER_COLORS,
   DURATIONS,
@@ -48,6 +59,8 @@ import {
   type NativeDecoderConfig,
   type NativeDecoderKind,
   type NativeDecoderMeta,
+  type PairedSerialDevice,
+  type PairedSerialIssue,
   type PipelineSpec,
   type PipelineStage,
   type PipelineTraceReport,
@@ -118,7 +131,7 @@ export function restoreSettings(saved: Saved | null) {
 export async function refreshDevices({ rescan = false } = {}) {
   let list: DeviceInfo[]
   if (rescan) {
-    set({ scanning: true })
+    set({ scanning: true, dismissedSerialIssueKeys: [] })
     try {
       list = await engine.rescanDevices()
     } finally {
@@ -128,6 +141,7 @@ export async function refreshDevices({ rescan = false } = {}) {
     if (get().scanning) return
     list = await engine.listDevices()
   }
+  await syncPairedSerialIssues()
   const fitted = pendingRestore && fitToDevice(pendingRestore, list)
   pendingRestore = null
   if (fitted) {
@@ -155,13 +169,23 @@ export async function refreshDevices({ rescan = false } = {}) {
     set({ devices: list, deviceConnected: true })
     return
   }
-  const reappeared = list.find((d) => sameFx2Model(d.id, deviceId))
+  const remembered = prevDevices.find((d) => d.id === deviceId)
+  const reappeared =
+    list.find((d) => sameFx2Model(d.id, deviceId)) ??
+    (remembered?.vid != null && remembered.pid != null && remembered.serialNumber
+      ? list.find(
+          (d) =>
+            d.driver === remembered.driver &&
+            d.vid === remembered.vid &&
+            d.pid === remembered.pid &&
+            d.serialNumber === remembered.serialNumber
+        )
+      : undefined)
   if (reappeared) {
     set({ devices: list })
     selectDevice(reappeared.id)
     return
   }
-  const remembered = prevDevices.find((d) => d.id === deviceId)
   set({ devices: remembered ? [...list, remembered] : list, deviceConnected: false })
 }
 
@@ -445,30 +469,87 @@ export async function listSerialPorts(): Promise<SerialPortEntry[]> {
   return engine.listSerialPorts()
 }
 
+/** Loads persisted paired USB serial devices and syncs them to the native SUMP scanner on startup. */
+export async function initPairedSerialDevices(): Promise<PairedSerialDevice[]> {
+  const paired = loadPairedSerialDevices()
+  set({ pairedSerialDevices: paired })
+  if (!bridge.readOnly && typeof engine.setPairedSerialDevices === 'function') {
+    try {
+      await engine.setPairedSerialDevices(paired)
+    } catch {}
+  }
+  return paired
+}
+
+/** Pulls current actionable auto-reconnect issues for plugged-in paired serial devices. */
+export async function syncPairedSerialIssues(): Promise<PairedSerialIssue[]> {
+  if (bridge.readOnly || typeof engine.listPairedSerialIssues !== 'function') return []
+  try {
+    const issues = await engine.listPairedSerialIssues()
+    if (!Array.isArray(issues)) return []
+    const activeKeys = new Set(issues.map((i) => pairedSerialKey(i)))
+    const prunedDismissed = get().dismissedSerialIssueKeys.filter((k) => activeKeys.has(k))
+    set({ pairedSerialIssues: issues, dismissedSerialIssueKeys: prunedDismissed })
+    return issues
+  } catch {
+    return get().pairedSerialIssues
+  }
+}
+
+export function dismissPairedSerialIssue(issue: Pick<PairedSerialIssue, 'vid' | 'pid' | 'serialNumber'>) {
+  const key = pairedSerialKey(issue)
+  const prev = get().dismissedSerialIssueKeys
+  if (!prev.includes(key)) set({ dismissedSerialIssueKeys: [...prev, key] })
+}
+
 /**
- * Explicitly probes a serial port for an OLS/SUMP logic analyzer, remembers the port & baud
- * as popover convenience defaults (never auto-probed on startup), refreshes the device list,
+ * Explicitly probes a serial port for an OLS/SUMP logic analyzer (baudRate 0 = Auto 115200 -> 921600),
+ * remembers USB serial-numbered boards as paired for future auto-reconnect, refreshes the device list,
  * auto-selects the newly connected device, and shows a confirmation toast.
  */
 export async function connectSerialDevice(portName: string, baudRate: number): Promise<DeviceInfo> {
   const dev = await engine.connectSerialDevice(portName, baudRate)
   saveSerialDefaults({ portName, baudRate })
+
+  const serialNumber = dev.serialNumber?.trim()
+  const canPair = dev.vid != null && dev.pid != null && Boolean(serialNumber)
+  let nextDev = dev
+  if (canPair && serialNumber) {
+    const entry: PairedSerialDevice = {
+      vid: dev.vid!,
+      pid: dev.pid!,
+      serialNumber,
+      baudRate: dev.baudRate ?? baudRate,
+      name: dev.name
+    }
+    const nextPaired = [...get().pairedSerialDevices.filter((p) => !samePairedSerial(p, entry)), entry]
+    savePairedSerialDevices(nextPaired)
+    set({ pairedSerialDevices: nextPaired })
+    if (!bridge.readOnly && typeof engine.setPairedSerialDevices === 'function') {
+      try {
+        await engine.setPairedSerialDevices(nextPaired)
+      } catch {}
+    }
+    nextDev = { ...dev, paired: true }
+  }
+
   let list: DeviceInfo[]
   try {
     list = await engine.listDevices()
   } catch {
     list = get().devices
   }
-  const exists = list.some((d) => d.id === dev.id)
-  list = exists ? list.map((d) => (d.id === dev.id ? dev : d)) : [...list, dev]
+  const exists = list.some((d) => d.id === nextDev.id)
+  list = exists ? list.map((d) => (d.id === nextDev.id ? { ...d, ...nextDev } : d)) : [...list, nextDev]
   set({ devices: list, deviceConnected: true })
-  selectDevice(dev.id)
+  selectDevice(nextDev.id)
+  await syncPairedSerialIssues()
   const capDetail =
-    dev.maxSamples != null && dev.maxSamples > 0
-      ? `${dev.channels} ch · ${dev.maxSamples.toLocaleString('en-US')} samples`
-      : `${dev.channels} ch`
-  toast(`Connected to ${dev.name} (${capDetail})`)
-  return dev
+    nextDev.maxSamples != null && nextDev.maxSamples > 0
+      ? `${nextDev.channels} ch · ${nextDev.maxSamples.toLocaleString('en-US')} samples`
+      : `${nextDev.channels} ch`
+  toast(`Connected to ${nextDev.name} (${capDetail})`)
+  return nextDev
 }
 
 /** Disconnects a user-connected OLS/SUMP serial device and removes it cleanly from the device list. */
@@ -488,10 +569,55 @@ export async function disconnectSerialDevice(deviceId: string): Promise<boolean>
   } else {
     set({ devices: list })
   }
+  await syncPairedSerialIssues()
   if (removed) {
     toast(`Disconnected ${prev?.name ?? deviceId}`)
   }
   return removed
+}
+
+/**
+ * Forgets a remembered paired USB serial device: removes it from localStorage, syncs the updated
+ * paired list to Rust (which clears cache, active SUMP connection, and issues), and updates UI state.
+ */
+export async function forgetPairedSerialDevice(target: {
+  vid: number
+  pid: number
+  serialNumber: string
+  deviceId?: string
+  name?: string
+}): Promise<void> {
+  const nextPaired = get().pairedSerialDevices.filter((p) => !samePairedSerial(p, target))
+  savePairedSerialDevices(nextPaired)
+  const targetKey = pairedSerialKey(target)
+  set({
+    pairedSerialDevices: nextPaired,
+    pairedSerialIssues: get().pairedSerialIssues.filter((i) => !samePairedSerial(i, target)),
+    dismissedSerialIssueKeys: get().dismissedSerialIssueKeys.filter((k) => k !== targetKey)
+  })
+  if (!bridge.readOnly && typeof engine.setPairedSerialDevices === 'function') {
+    await engine.setPairedSerialDevices(nextPaired)
+  }
+  const matchesTarget = (d: DeviceInfo) =>
+    (target.deviceId !== undefined && d.id === target.deviceId) ||
+    (d.driver === 'sump' && d.vid === target.vid && d.pid === target.pid && d.serialNumber === target.serialNumber)
+
+  const prevSelected = get().devices.find((d) => d.id === get().deviceId)
+  let list: DeviceInfo[]
+  try {
+    list = await engine.listDevices()
+  } catch {
+    list = get().devices.filter((d) => !matchesTarget(d))
+  }
+  list = list.filter((d) => !matchesTarget(d))
+  if (prevSelected && matchesTarget(prevSelected)) {
+    set({ devices: list, deviceId: null, deviceConnected: true })
+    if (list.length > 0) selectDevice(list[0].id)
+  } else {
+    set({ devices: list })
+  }
+  await syncPairedSerialIssues()
+  toast(`Forgot ${target.name ?? target.serialNumber}`)
 }
 
 export async function startCapture() {

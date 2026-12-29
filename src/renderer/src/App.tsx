@@ -7,6 +7,7 @@ import {
   copyDiagnosticReport,
   exportDecoded,
   fit,
+  initPairedSerialDevices,
   initSigrokHost,
   isBusy,
   jumpToTrigger,
@@ -32,7 +33,7 @@ import { Overview } from './components/Overview'
 import { RightPanel } from './components/RightPanel'
 import { SignalPickerModal } from './components/SignalPickerModal'
 import { StatusBar } from './components/StatusBar'
-import { LinuxUdevBanner, OverrunRetryBanner, TopBar, WinUsbDriverBanner } from './components/TopBar'
+import { LinuxUdevBanner, OverrunRetryBanner, PairedSerialIssueBanner, TopBar, WinUsbDriverBanner } from './components/TopBar'
 import { Waveform } from './components/Waveform'
 import { load, save, toSaved } from './settings'
 import { get, set, syncSystemTheme, useStore } from './store'
@@ -179,7 +180,10 @@ export function App() {
       void refreshDevices().then(() => loadWebDemo()).then(startSaving, startSaving)
     } else {
       void initSigrokHost()
-      refreshDevices({ rescan: true }).then(startSaving, startSaving)
+      initPairedSerialDevices()
+        .catch(() => {})
+        .then(() => refreshDevices({ rescan: true }))
+        .then(startSaving, startSaving)
       let lastScan = performance.now()
       const tick = async () => {
         try {
@@ -293,6 +297,7 @@ export function App() {
         <WinUsbDriverBanner />
         <LinuxUdevBanner />
         <OverrunRetryBanner />
+        <PairedSerialIssueBanner />
       </div>
       <Overview />
       <main className="main">

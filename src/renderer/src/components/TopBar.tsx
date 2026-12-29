@@ -28,6 +28,7 @@ import {
   copyDiagnosticReport,
   dismissLinuxUdevPrompt,
   dismissOverrunRetry,
+  dismissPairedSerialIssue,
   effectiveDurationValue,
   effectiveSampleLimit,
   installLinuxUsbAccess,
@@ -46,10 +47,13 @@ import {
   toggleCapture
 } from '../actions'
 import { fmtFreq, fmtRate, fmtTime } from '../format'
+import { pairedSerialKey } from '../settings'
 import { set, setTheme, useStore } from '../store'
 import type { ThemeMode } from '../theme'
 import type { PulseTrigger } from '../types'
 import { SerialConnectPopover } from './SerialConnectPopover'
+
+export const CONNECT_SERIAL_OPTION_VALUE = '__edgewise_connect_serial__'
 
 const COND_LABEL = { rising: '↑ Rising', falling: '↓ Falling', edge: '↕ Any edge', high: '▔ High', low: '▁ Low' }
 const MOD = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
@@ -76,6 +80,7 @@ export function TopBar() {
   const devices = useStore((s) => s.devices)
   const deviceId = useStore((s) => s.deviceId)
   const deviceConnected = useStore((s) => s.deviceConnected)
+  const pairedSerialDevices = useStore((s) => s.pairedSerialDevices)
   const scanning = useStore((s) => s.scanning)
   const samplerate = useStore((s) => s.samplerate)
   const duration = useStore((s) => s.duration)
@@ -83,6 +88,7 @@ export function TopBar() {
   const missingSamplerate = useStore((s) => s.missingSamplerate)
   const status = useStore((s) => s.status)
   const dev = devices.find((d) => d.id === deviceId)
+  const hasSerialOrPaired = pairedSerialDevices.length > 0 || devices.some((d) => d.driver === 'sump')
   const busy = isBusy(status)
   const readOnly = Boolean(bridge.readOnly)
 
@@ -175,7 +181,17 @@ export function TopBar() {
           <label className="field">
             <span className="field-label">Device</span>
             <div className="field-row">
-              <select value={deviceId ?? ''} onChange={(e) => selectDevice(e.target.value)} disabled={busy}>
+              <select
+                value={deviceId ?? ''}
+                onChange={(e) => {
+                  if (e.target.value === CONNECT_SERIAL_OPTION_VALUE) {
+                    set({ serialConnectOpen: true })
+                    return
+                  }
+                  selectDevice(e.target.value)
+                }}
+                disabled={busy}
+              >
                 {devices.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}
@@ -183,6 +199,11 @@ export function TopBar() {
                     {d.id === deviceId && !deviceConnected ? ' (disconnected)' : ''}
                   </option>
                 ))}
+                <optgroup label="Serial / SUMP">
+                  <option value={CONNECT_SERIAL_OPTION_VALUE}>
+                    {hasSerialOrPaired ? 'Manage / connect serial devices…' : 'Connect serial / SUMP device…'}
+                  </option>
+                </optgroup>
               </select>
               <button
                 className="icon-btn"
@@ -428,6 +449,94 @@ export function OverrunRetryBanner() {
         <X size={14} />
       </button>
     </div>
+  )
+}
+
+export interface PairedSerialIssueBannerViewProps {
+  issue: {
+    vid: number
+    pid: number
+    serialNumber: string
+    message: string
+  }
+  extraCount: number
+  scanning: boolean
+  busy: boolean
+  onRescan: () => void
+  onManage: () => void
+  onDismiss: () => void
+}
+
+export function PairedSerialIssueBannerView({
+  issue,
+  extraCount,
+  scanning,
+  busy,
+  onRescan,
+  onManage,
+  onDismiss
+}: PairedSerialIssueBannerViewProps) {
+  return (
+    <div className="winusb-banner" role="alert" data-testid="paired-serial-issue-banner">
+      <AlertTriangle size={15} className="winusb-banner-icon" />
+      <div className="winusb-banner-text">
+        {issue.message}
+        {extraCount > 0 ? ` (+${extraCount} more)` : ''}
+      </div>
+      <button
+        type="button"
+        className="winusb-install-btn"
+        data-testid="serial-issue-rescan-btn"
+        onClick={onRescan}
+        disabled={scanning || busy}
+      >
+        <RefreshCw size={13} className={scanning ? 'spin' : undefined} />
+        {scanning ? 'Rescanning…' : 'Rescan'}
+      </button>
+      <button
+        type="button"
+        className="winusb-install-btn"
+        data-testid="serial-issue-manage-btn"
+        onClick={onManage}
+        disabled={busy}
+      >
+        Manage
+      </button>
+      <button
+        type="button"
+        className="icon-btn ghost overrun-banner-dismiss"
+        data-testid="serial-issue-dismiss-btn"
+        title="Dismiss"
+        aria-label="Dismiss notification"
+        onClick={onDismiss}
+      >
+        <X size={14} />
+      </button>
+    </div>
+  )
+}
+
+export function PairedSerialIssueBanner() {
+  const issues = useStore((s) => s.pairedSerialIssues)
+  const dismissed = useStore((s) => s.dismissedSerialIssueKeys)
+  const scanning = useStore((s) => s.scanning)
+  const busy = isBusy(useStore((s) => s.status))
+
+  if (bridge.readOnly) return null
+  const visible = issues.filter((issue) => !dismissed.includes(pairedSerialKey(issue)))
+  if (visible.length === 0) return null
+  const primary = visible[0]
+
+  return (
+    <PairedSerialIssueBannerView
+      issue={primary}
+      extraCount={visible.length - 1}
+      scanning={scanning}
+      busy={busy}
+      onRescan={() => void refreshDevices({ rescan: true })}
+      onManage={() => set({ serialConnectOpen: true })}
+      onDismiss={() => dismissPairedSerialIssue(primary)}
+    />
   )
 }
 

@@ -189,7 +189,7 @@
             <h3>即時硬體擷取支援</h3>
             <p>瀏覽器無法直接載入原生 USB 驅動程式，因此即時擷取請使用免費、MIT 授權的桌面版應用程式：</p>
             <ul class="compat-formats">
-              <li><strong>原生支援（隨插即用）：</strong>約 US$5 的 FX2 / Saleae 相容板（內建 <code>fx2lafw</code> 韌體 + Windows 自動安裝 WinUSB，免用 Zadig）、原廠 Saleae Logic&nbsp;8、Raspberry Pi Pico（<code>sigrok-pico</code> / <code>gusmanb</code>）、Sipeed SLogic（最高 800&nbsp;MS/s），以及 OLS / SUMP 序列埠分析儀（OpenBench Logic Sniffer、JTAGulator、Bus Pirate 與相容板，透過 <strong>Connect Serial Device</strong> 連線）</li>
+              <li><strong>原生支援（隨插即用）：</strong>約 US$5 的 FX2 / Saleae 相容板（內建 <code>fx2lafw</code> 韌體 + Windows 自動安裝 WinUSB，免用 Zadig）、原廠 Saleae Logic&nbsp;8、Raspberry Pi Pico（<code>sigrok-pico</code> / <code>gusmanb</code>）、Sipeed SLogic（最高 800&nbsp;MS/s），以及 OLS / SUMP 序列埠分析儀（專用 OpenBench Logic Sniffer <code>04d8:fc92</code> 零點擊自動偵測，JTAGulator、Bus Pirate 與相容板於裝置下拉選單選擇 <strong>Connect serial / SUMP device…</strong> 配對一次即可自動重連）</li>
               <li><strong>透過 <code>sigrok-cli</code>：</strong>DreamSourceLab DSLogic、Kingst LA 系列及其他 <code>libsigrok</code> 支援的板卡</li>
             </ul>
             <div class="compat-actions">
@@ -749,7 +749,7 @@
           </article>
           <article class="step-card">
             <h3>插上現有硬體即可使用，免用 Zadig</h3>
-            <p>約 US$5 的 FX2 裸板搭配內建 <code>fx2lafw</code> 韌體與白名單制 Windows WinUSB 自動安裝程式（<code>libwdi</code>）即可開箱使用，Linux 只需設定<a href="./pulseview-alternative.html#linux-usb-access">一次性 USB 權限規則</a>；Pico、SLogic、Saleae Logic&nbsp;8、OLS / SUMP 序列埠裝置（JTAGulator、OpenBench Logic Sniffer、Bus Pirate，透過 <strong>Connect Serial Device</strong> 連線）與 <code>sigrok-cli</code> 分析儀也都就緒。</p>
+            <p>約 US$5 的 FX2 裸板搭配內建 <code>fx2lafw</code> 韌體與白名單制 Windows WinUSB 自動安裝程式（<code>libwdi</code>）即可開箱使用，Linux 只需設定<a href="./pulseview-alternative.html#linux-usb-access">一次性 USB 權限規則</a>；Pico、SLogic、Saleae Logic&nbsp;8、OLS / SUMP 序列埠裝置（專用 OLS <code>04d8:fc92</code> 自動偵測，或於裝置選單選擇 <strong>Connect serial / SUMP device…</strong> 配對一次即可自動重連）與 <code>sigrok-cli</code> 分析儀也都就緒。</p>
           </article>
           <article class="step-card">
             <h3>儲存向下相容的 <code>.sr</code> 檔案</h3>
