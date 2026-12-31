@@ -50,10 +50,21 @@ import { fmtFreq, fmtRate, fmtTime } from '../format'
 import { pairedSerialKey } from '../settings'
 import { set, setTheme, useStore } from '../store'
 import type { ThemeMode } from '../theme'
-import type { PulseTrigger } from '../types'
+import type { AcqState, PulseTrigger } from '../types'
 import { SerialConnectPopover } from './SerialConnectPopover'
 
 export const CONNECT_SERIAL_OPTION_VALUE = '__edgewise_connect_serial__'
+
+export function canCopyDiagnosticReport(opts: {
+  readOnly: boolean
+  samples: number
+  deviceId: string | null
+  statusState: AcqState
+  pairedSerialIssuesCount: number
+}): boolean {
+  if (opts.readOnly) return opts.samples > 0
+  return Boolean(opts.deviceId || opts.statusState === 'error' || opts.samples > 0 || opts.pairedSerialIssuesCount > 0)
+}
 
 const COND_LABEL = { rising: '↑ Rising', falling: '↓ Falling', edge: '↕ Any edge', high: '▔ High', low: '▁ Low' }
 const MOD = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
@@ -81,6 +92,7 @@ export function TopBar() {
   const deviceId = useStore((s) => s.deviceId)
   const deviceConnected = useStore((s) => s.deviceConnected)
   const pairedSerialDevices = useStore((s) => s.pairedSerialDevices)
+  const pairedSerialIssues = useStore((s) => s.pairedSerialIssues)
   const scanning = useStore((s) => s.scanning)
   const samplerate = useStore((s) => s.samplerate)
   const duration = useStore((s) => s.duration)
@@ -297,7 +309,15 @@ export function TopBar() {
         className="icon-btn ghost"
         title={`Copy diagnostic report (${MOD}⇧C)`}
         onClick={copyDiagnosticReport}
-        disabled={status.samples === 0}
+        disabled={
+          !canCopyDiagnosticReport({
+            readOnly: false,
+            samples: status.samples,
+            deviceId,
+            statusState: status.state,
+            pairedSerialIssuesCount: pairedSerialIssues.length
+          })
+        }
       >
         <ClipboardCheck size={15} />
       </button>

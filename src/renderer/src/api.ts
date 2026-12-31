@@ -11,6 +11,7 @@ import type {
   DiffAnchor,
   EdgewiseSession,
   FilteredPage,
+  HardwareTraceEvent,
   LinuxUdevInstallResult,
   LoadedCapture,
   Measurement,
@@ -45,6 +46,8 @@ interface Bridge {
   call: (method: string, ...args: unknown[]) => Promise<any>
   openDialog: () => Promise<string | null>
   saveDialog: (kind: 'sr' | 'vcd' | 'csv' | 'json') => Promise<string | null>
+  saveDebugLog?: (defaultFilename: string, content: string) => Promise<string | null>
+  openExternalUrl?: (url: string) => Promise<void>
   copyText: (text: string) => Promise<void>
   openFirmwareFolder: () => Promise<void>
   chooseFirmware: (file: string) => Promise<boolean>
@@ -102,6 +105,9 @@ interface Bridge {
   confirmClear: () => Promise<boolean>
   onMenu: (cb: (cmd: string) => void) => () => void
   platform: string
+  appVersion?: string
+  osInfo?: string
+  electronVersion?: string
 }
 
 declare global {
@@ -129,6 +135,8 @@ export const engine = {
   setPairedSerialDevices: (entries: PairedSerialDevice[]): Promise<void> => call('setPairedSerialDevices', entries),
   /** Lists actionable issues for plugged-in paired serial devices that failed auto-reconnect. */
   listPairedSerialIssues: (): Promise<PairedSerialIssue[]> => call('listPairedSerialIssues'),
+  /** Returns bounded in-memory hardware/serial debug trace events (oldest-first). */
+  hardwareTrace: (): Promise<HardwareTraceEvent[]> => call('hardwareTrace'),
   sigrokStatus: (): Promise<SigrokStatus> => call('sigrokStatus'),
   start: (opts: {
     deviceId: string

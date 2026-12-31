@@ -22,6 +22,7 @@ vi.mock('./api', () => ({
     setGlitchFilter: vi.fn(),
     listDevices: vi.fn(),
     rescanDevices: vi.fn(),
+    hardwareTrace: vi.fn(),
     start: vi.fn(),
     addDecoder: vi.fn(),
     decoderRows: vi.fn(),
@@ -625,9 +626,12 @@ describe('v0.4.0 signal intelligence, bookmarks, glitch filter and exports', () 
 
   it('copies diagnostic report and exports decoded CSV', async () => {
     useStore.setState({ status: status({ state: 'done', samples: 5000 }) })
+    vi.mocked(engine.hardwareTrace).mockResolvedValueOnce([])
     vi.mocked(engine.diagnosticReport).mockResolvedValueOnce('# Edgewise Report')
     await copyDiagnosticReport()
-    expect(bridge.copyText).toHaveBeenCalledWith('# Edgewise Report')
+    const copied = vi.mocked(bridge.copyText).mock.calls.at(-1)?.[0] ?? ''
+    expect(copied).toContain('# Edgewise Diagnostic Report')
+    expect(copied).toContain('# Edgewise Report')
 
     await addDecoder('uart')
     vi.mocked(bridge.saveDialog).mockResolvedValueOnce('/tmp/decoded.csv')

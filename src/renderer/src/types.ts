@@ -38,6 +38,17 @@ export interface PairedSerialIssue {
   message: string
 }
 
+export interface HardwareTraceEvent {
+  /** Monotonic milliseconds since process/trace initialization (no wall-clock/timezone). */
+  tsMs: number
+  /** Trace subsystem (e.g. 'sump', 'engine'). */
+  subsystem: string
+  /** Event kind ('OPEN' | 'CLOSE' | 'TX' | 'RX' | 'TIMEOUT' | 'ERR' | 'ACQ_START' | 'ACQ_END'). */
+  event: string
+  /** Concise structured key=value summary with bounded hex preview (<=32B TX, <=16B RX). */
+  detail: string
+}
+
 export interface DeviceInfo {
   id: string
   name: string

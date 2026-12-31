@@ -1,4 +1,5 @@
 import initWasm, { WasmEngine } from '@edgewise-wasm'
+import { validateAllowedExternalUrl } from '../main/external-url'
 import type { WebCustomDecoderHost, WebEnginePluginBridge } from './custom-decoder-host'
 
 function isMac(): boolean {
@@ -142,6 +143,8 @@ export async function installWebBridge(): Promise<void> {
       case 'setPairedSerialDevices':
         return
       case 'listPairedSerialIssues':
+        return []
+      case 'hardwareTrace':
         return []
       case 'sigrokStatus':
         return { available: false, path: null, version: null }
@@ -374,6 +377,26 @@ export async function installWebBridge(): Promise<void> {
     call,
     openDialog,
     saveDialog: async () => null,
+    saveDebugLog: async (defaultFilename: string, content: string) => {
+      const filename = defaultFilename?.trim() || 'edgewise-debug-log.txt'
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      try {
+        const a = document.createElement('a')
+        a.href = url
+        a.download = filename
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+      return filename
+    },
+    openExternalUrl: async (url: string) => {
+      const safeUrl = validateAllowedExternalUrl(url)
+      window.open(safeUrl, '_blank', 'noopener,noreferrer')
+    },
     copyText: async (text: string) => {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text)
@@ -430,6 +453,9 @@ export async function installWebBridge(): Promise<void> {
         onMenuListeners.delete(cb)
       }
     },
-    platform: isMac() ? 'darwin' : 'linux'
+    platform: isMac() ? 'darwin' : 'linux',
+    appVersion: 'web',
+    osInfo: isMac() ? 'web (macOS)' : 'web',
+    electronVersion: ''
   }
 }

@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
+const appEnv = ipcRenderer.sendSync('app:env') as
+  | { appVersion?: string; osInfo?: string; electronVersion?: string }
+  | undefined
+
 const bridge = {
   // Electron prefixes errors with "Error invoking remote method 'engine': Error: ". These messages are
   // shown to the user, so take it off.
@@ -16,6 +20,9 @@ const bridge = {
     return filePath
   },
   saveDialog: (kind: 'sr' | 'vcd' | 'csv' | 'json'): Promise<string | null> => ipcRenderer.invoke('dialog:save', kind),
+  saveDebugLog: (defaultFilename: string, content: string): Promise<string | null> =>
+    ipcRenderer.invoke('diagnostics:saveDebugLog', defaultFilename, content),
+  openExternalUrl: (url: string): Promise<void> => ipcRenderer.invoke('external:openUrl', url),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),
   openFirmwareFolder: () => ipcRenderer.invoke('firmware:open'),
   chooseFirmware: (file: string): Promise<boolean> => ipcRenderer.invoke('firmware:missing', file),
@@ -45,7 +52,10 @@ const bridge = {
     ipcRenderer.on('menu', h)
     return () => ipcRenderer.removeListener('menu', h)
   },
-  platform: process.env.EDGEWISE_PLATFORM || process.platform
+  platform: process.env.EDGEWISE_PLATFORM || process.platform,
+  appVersion: appEnv?.appVersion ?? '',
+  osInfo: appEnv?.osInfo ?? `${process.platform} (${process.arch})`,
+  electronVersion: appEnv?.electronVersion ?? process.versions.electron ?? ''
 }
 
 export type Bridge = typeof bridge
