@@ -653,6 +653,9 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
 
     let snap = engine.snapshot();
     if snap.len == 0 {
+        if !final_status.message.is_empty() {
+            return Err(CliError(final_status.message));
+        }
         return Err(CliError("Capture finished with 0 samples".into()));
     }
     if snap.len < sample_limit {

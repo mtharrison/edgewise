@@ -1,4 +1,5 @@
 import { bridge, engine } from './api'
+import { buildLocalDiagnosticReport, type DiagnosticContext } from './diagnostics'
 import { fmtCount, fmtRate, fmtTime } from './format'
 import { layoutRows, rowTrackKey } from './layout'
 import { colorForBadge, getPrimaryMarkerSample, nextMarkerBadge, resolveMarkerRange } from './markers'
@@ -672,6 +673,7 @@ export async function startCapture() {
       contracts: resetContractEvaluationState(get().contracts),
       pipeline: resetPipelineReportState(get().pipeline)
     })
+    lastState = ''
     await engine.start({
       deviceId: activeId,
       samplerate,
@@ -684,6 +686,7 @@ export async function startCapture() {
     })
     await pollStatus()
   } catch (e) {
+    lastState = get().status.state
     const msg = String((e as Error).message ?? e)
     if (bridge.platform === 'linux' && dev && !dev.id.startsWith('demo') && isLinuxUsbPermissionError(msg)) {
       set({ linuxUdevPromptDeviceId: dev.id })
@@ -791,7 +794,7 @@ export async function pollStatus() {
   }
 
   const newCapture = s.captureId !== lastCaptureId
-  const finished = lastState !== s.state && (s.state === 'done' || s.state === 'error')
+  const finished = (lastState !== s.state || newCapture) && (s.state === 'done' || s.state === 'error')
   const live = s.state === 'running' && performance.now() - lastDecodeAt > 1000
   if (newCapture || finished || live) {
     lastCaptureId = s.captureId
@@ -2353,10 +2356,69 @@ export async function exportDecoded(format: 'csv' | 'json', decoderId: number | 
   }
 }
 
+export function openIssueReportModal(contextError?: string | null) {
+  set({
+    issueReportOpen: true,
+    issueReportContextError: contextError ?? null,
+    serialConnectOpen: false,
+    paletteOpen: false
+  })
+}
+
+export function closeIssueReportModal() {
+  set({ issueReportOpen: false, issueReportContextError: null })
+}
+
+export async function collectDiagnosticContext(
+  opts: { includeEngineReport?: boolean; contextError?: string | null } = {}
+): Promise<DiagnosticContext> {
+  const s = get()
+  const device = s.devices.find((d) => d.id === s.deviceId) ?? null
+  const limit = effectiveSampleLimit(s.duration, s.samplerate, device?.maxSamples)
+  let hardwareTrace: DiagnosticContext['hardwareTrace'] = []
+  if (typeof engine.hardwareTrace === 'function') {
+    try {
+      const trace = await engine.hardwareTrace()
+      if (Array.isArray(trace)) hardwareTrace = trace
+    } catch {}
+  }
+  let engineDiagnosticReport: string | null = null
+  if (opts.includeEngineReport && s.status.samples > 0 && typeof engine.diagnosticReport === 'function') {
+    engineDiagnosticReport = await engine.diagnosticReport(hardwareChannelNames())
+  }
+  return {
+    env: {
+      appVersion: bridge.appVersion,
+      osInfo: bridge.osInfo,
+      electronVersion: bridge.electronVersion,
+      platform: bridge.platform,
+      readOnly: Boolean(bridge.readOnly)
+    },
+    device,
+    deviceId: s.deviceId,
+    deviceConnected: s.deviceConnected,
+    pairedSerialDevices: s.pairedSerialDevices,
+    pairedSerialIssues: s.pairedSerialIssues,
+    samplerate: s.samplerate,
+    duration: s.duration,
+    effectiveSampleLimit: limit,
+    channels: s.channels,
+    pulseTrigger: s.pulseTrigger,
+    pretrigger: s.pretrigger,
+    pretriggerTime: s.pretriggerTime,
+    voltageThreshold: s.voltageThreshold,
+    status: s.status,
+    hardwareTrace,
+    engineDiagnosticReport,
+    contextError: opts.contextError ?? s.issueReportContextError
+  }
+}
+
 export async function copyDiagnosticReport() {
-  if (get().status.samples === 0) return toast('Nothing captured yet')
+  if (bridge.readOnly && get().status.samples === 0) return toast('Nothing captured yet')
   try {
-    const report = await engine.diagnosticReport(hardwareChannelNames())
+    const ctx = await collectDiagnosticContext({ includeEngineReport: true })
+    const report = buildLocalDiagnosticReport(ctx)
     await bridge.copyText(report)
     toast('Copied diagnostic report to clipboard')
   } catch (e) {

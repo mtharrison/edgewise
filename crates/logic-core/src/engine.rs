@@ -324,6 +324,12 @@ impl Engine {
         devices::sump::list_paired_serial_issues()
     }
 
+    /// Snapshot the bounded in-memory hardware/serial debug trace ring buffer
+    /// (empty on `wasm32`).
+    pub fn hardware_trace(&self) -> Vec<devices::trace::HardwareTraceEvent> {
+        devices::trace::snapshot()
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         self.capture.lock().snapshot()
     }
@@ -378,16 +384,30 @@ impl Engine {
     pub fn start(&self, opts: StartOptions) -> Result<(), String> {
         self.stop();
         #[cfg(feature = "hardware")]
-        let mut driver = {
+        let driver = {
             let fw = self.fw_dirs.lock().clone();
             devices::open(&opts.device_id, &fw, &self.sigrok_devices.lock())?
         };
         #[cfg(not(feature = "hardware"))]
-        let mut driver = devices::open_demo_only(&opts.device_id)?;
+        let driver = devices::open_demo_only(&opts.device_id)?;
+        self.start_with_driver(driver, opts)
+    }
+
+    fn start_with_driver(&self, mut driver: Box<dyn devices::Driver>, opts: StartOptions) -> Result<(), String> {
         if let Some(v) = opts.voltage_threshold {
             driver.set_voltage_threshold(v);
         }
+        let triggers_armed = !opts.trigger.is_empty() || opts.pulse_trigger.is_some();
         driver.set_sample_limit(opts.sample_limit);
+        driver.set_trigger_armed(triggers_armed);
+        devices::trace::record(
+            "engine",
+            "ACQ_START",
+            format!(
+                "driver={} samplerate={} sample_limit={} triggers_armed={}",
+                opts.device_id, opts.samplerate, opts.sample_limit, triggers_armed
+            ),
+        );
         let channels = driver.channels();
         let analog_names = driver.analog_channels();
         let cap = Arc::new(Capture::new(opts.samplerate, channels));
@@ -404,10 +424,12 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let status = self.status.clone();
         let stop2 = stop.clone();
+        let device_id_log = opts.device_id.clone();
         let run_acq = move || {
             let unit = unitsize_for_channels(channels);
             let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit);
             let capped = capped && opts.sample_limit == 0;
+            let cap_ref = cap.clone();
             let feeder = std::cell::RefCell::new(Feeder::with_pulse(
                 cap,
                 unit,
@@ -418,10 +440,12 @@ impl Engine {
                 pre_samples,
             ));
             let mut announced = false;
+            let mut driver_samples: u64 = 0;
             let mut analog_sink = |ch: usize, samples: &[f32]| {
                 feeder.borrow_mut().stage_analog(ch, samples);
             };
             let mut sink = |d: &[u8]| {
+                driver_samples += (d.len() / unit) as u64;
                 let mut f = feeder.borrow_mut();
                 if !announced {
                     status.lock().state = if f.armed() { AcqState::Waiting } else { AcqState::Running };
@@ -441,13 +465,38 @@ impl Engine {
             };
             let progress = |m: &str| status.lock().message = m.to_string();
             let res = driver.acquire_mixed(opts.samplerate, &mut sink, &mut analog_sink, &stop2, &progress);
+            let still_armed = feeder.borrow().armed();
+            let kept = cap_ref.len();
+            let stopped = stop2.load(Ordering::Relaxed);
             let mut st = status.lock();
             match res {
                 Ok(()) => {
                     st.state = AcqState::Done;
-                    st.message.clear();
+                    if still_armed && kept == 0 && !stopped {
+                        st.message = "Trigger did not fire before capture ended".into();
+                    } else {
+                        st.message.clear();
+                    }
+                    let detail = if st.message.is_empty() {
+                        format!(
+                            "driver={device_id_log} state=done driver_samples={driver_samples} capture_samples_kept={kept} triggers_armed={triggers_armed}"
+                        )
+                    } else {
+                        format!(
+                            "driver={device_id_log} state=done driver_samples={driver_samples} capture_samples_kept={kept} triggers_armed={triggers_armed} msg={}",
+                            st.message
+                        )
+                    };
+                    devices::trace::record("engine", "ACQ_END", detail);
                 }
                 Err(e) => {
+                    devices::trace::record(
+                        "engine",
+                        "ACQ_END",
+                        format!(
+                            "driver={device_id_log} state=error driver_samples={driver_samples} capture_samples_kept={kept} triggers_armed={triggers_armed} err={e}"
+                        ),
+                    );
                     st.state = AcqState::Error;
                     st.message = e;
                 }
@@ -2033,5 +2082,127 @@ $enddefinitions $end\n\
             .unwrap();
         assert_eq!(loaded_override.has_samplerate, Some(false));
         assert_eq!(e.status().samplerate, 4_000_000);
+    }
+
+    #[test]
+    fn unmet_trigger_surfaces_message_and_records_hardware_trace() {
+        use crate::trigger::{Condition, TriggerTerm};
+
+        struct OneShotDriver {
+            payload: Vec<u8>,
+            saw_trigger_armed: Arc<AtomicBool>,
+        }
+
+        impl devices::Driver for OneShotDriver {
+            fn channels(&self) -> usize {
+                8
+            }
+
+            fn set_trigger_armed(&mut self, armed: bool) {
+                self.saw_trigger_armed.store(armed, Ordering::Relaxed);
+            }
+
+            fn acquire(
+                &mut self,
+                _samplerate: u64,
+                sink: &mut dyn FnMut(&[u8]) -> bool,
+                _stop: &AtomicBool,
+                _progress: &dyn Fn(&str),
+            ) -> Result<(), String> {
+                let _ = sink(&self.payload);
+                Ok(())
+            }
+        }
+
+        let e = Engine::new();
+        let saw_armed = Arc::new(AtomicBool::new(false));
+        let drv = Box::new(OneShotDriver {
+            payload: vec![0u8; 32], // idle low: rising trigger on D0 will not fire
+            saw_trigger_armed: saw_armed.clone(),
+        });
+        let opts = StartOptions {
+            device_id: "test:oneshot-unmet".into(),
+            samplerate: 1_000_000,
+            sample_limit: 32,
+            trigger: vec![TriggerTerm {
+                channel: 0,
+                condition: Condition::Rising,
+            }],
+            pulse_trigger: None,
+            pretrigger: 0.1,
+            pretrigger_time: 0.1,
+            voltage_threshold: None,
+        };
+        e.start_with_driver(drv, opts).unwrap();
+        let st = wait_done(&e, Duration::from_secs(5));
+        assert!(saw_armed.load(Ordering::Relaxed), "driver should be notified that trigger is armed");
+        assert_eq!(st.state, AcqState::Done);
+        assert_eq!(st.samples, 0);
+        assert_eq!(st.message, "Trigger did not fire before capture ended");
+
+        let trace = e.hardware_trace();
+        assert!(
+            trace.iter().any(|ev| {
+                ev.subsystem == "engine"
+                    && ev.event == "ACQ_START"
+                    && ev.detail.contains("driver=test:oneshot-unmet")
+                    && ev.detail.contains("triggers_armed=true")
+            }),
+            "expected ACQ_START event in hardware trace: {trace:?}"
+        );
+        assert!(
+            trace.iter().any(|ev| {
+                ev.subsystem == "engine"
+                    && ev.event == "ACQ_END"
+                    && ev.detail.contains("driver=test:oneshot-unmet")
+                    && ev.detail.contains("driver_samples=32")
+                    && ev.detail.contains("capture_samples_kept=0")
+                    && ev.detail.contains("Trigger did not fire before capture ended")
+            }),
+            "expected ACQ_END event in hardware trace: {trace:?}"
+        );
+
+        // Manually stopping while a trigger is armed must NOT set the unmet-trigger message.
+        struct WaitUntilStopDriver;
+        impl devices::Driver for WaitUntilStopDriver {
+            fn channels(&self) -> usize {
+                8
+            }
+
+            fn acquire(
+                &mut self,
+                _samplerate: u64,
+                sink: &mut dyn FnMut(&[u8]) -> bool,
+                stop: &AtomicBool,
+                _progress: &dyn Fn(&str),
+            ) -> Result<(), String> {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = sink(&[0u8; 8]);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(())
+            }
+        }
+
+        let opts_stop = StartOptions {
+            device_id: "test:manual-stop-armed".into(),
+            samplerate: 1_000_000,
+            sample_limit: 32,
+            trigger: vec![TriggerTerm {
+                channel: 0,
+                condition: Condition::Rising,
+            }],
+            pulse_trigger: None,
+            pretrigger: 0.1,
+            pretrigger_time: 0.1,
+            voltage_threshold: None,
+        };
+        e.start_with_driver(Box::new(WaitUntilStopDriver), opts_stop).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        e.stop();
+        let st_stopped = e.status();
+        assert_eq!(st_stopped.state, AcqState::Done);
+        assert_eq!(st_stopped.samples, 0);
+        assert_eq!(st_stopped.message, "", "manual stop should leave message empty");
     }
 }

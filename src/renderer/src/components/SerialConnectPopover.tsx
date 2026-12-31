@@ -5,6 +5,7 @@ import {
   disconnectSerialDevice,
   forgetPairedSerialDevice,
   listSerialPorts,
+  openIssueReportModal,
   selectDevice
 } from '../actions'
 import {
@@ -91,6 +92,7 @@ export interface SerialConnectDialogProps {
   onForget: (target: { vid: number; pid: number; serialNumber: string; deviceId?: string; name?: string }) => void
   onRetryPaired: (paired: PairedSerialDevice, issue: PairedSerialIssue) => void
   onSelectConnected: (deviceId: string) => void
+  onReportIssue?: (contextError?: string | null) => void
   onClose: () => void
 }
 
@@ -117,6 +119,7 @@ export function SerialConnectDialog({
   onForget,
   onRetryPaired,
   onSelectConnected,
+  onReportIssue,
   onClose
 }: SerialConnectDialogProps) {
   const isBusyAction = connecting || retryingKey !== null
@@ -254,7 +257,17 @@ export function SerialConnectDialog({
         {error && (
           <div className="serial-error" role="alert" data-testid="serial-connect-error">
             <AlertTriangle size={14} className="serial-error-icon" />
-            <span>{error}</span>
+            <div className="serial-error-body">
+              <span>{error}</span>
+              <button
+                type="button"
+                className="serial-report-link"
+                data-testid="serial-error-report-issue-btn"
+                onClick={() => (onReportIssue ? onReportIssue(error) : openIssueReportModal(error))}
+              >
+                Report issue…
+              </button>
+            </div>
           </div>
         )}
 
@@ -439,7 +452,19 @@ export function SerialConnectDialog({
                   <div className="serial-connected-meta mono" title={meta}>
                     {meta}
                   </div>
-                  {issue && <div className="serial-remembered-issue">{issue.message}</div>}
+                  {issue && (
+                    <div className="serial-remembered-issue">
+                      <span>{issue.message}</span>
+                      <button
+                        type="button"
+                        className="serial-report-link"
+                        data-testid={`serial-issue-report-${key}`}
+                        onClick={() => (onReportIssue ? onReportIssue(issue.message) : openIssueReportModal(issue.message))}
+                      >
+                        Report issue…
+                      </button>
+                    </div>
+                  )}
                 </div>
               )
             })}
@@ -663,6 +688,7 @@ export function SerialConnectPopover({ busy }: { busy: boolean }) {
         onSelectConnected={(id) => {
           if (!busy) selectDevice(id)
         }}
+        onReportIssue={(ctxErr) => openIssueReportModal(ctxErr)}
         onClose={() => set({ serialConnectOpen: false })}
       />
     </div>

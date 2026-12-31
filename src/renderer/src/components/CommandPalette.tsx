@@ -13,6 +13,7 @@ import {
   jumpToTrigger,
   loadReferenceFile,
   openFile,
+  openIssueReportModal,
   pageBy,
   pinReference,
   reopenSimPicker,
@@ -54,6 +55,12 @@ export function CommandPalette() {
     () => [
       { id: 'auto-detect', category: 'Signal Intelligence', title: 'Auto-Detect Signals & Protocols', hint: '⌘⇧A', run: () => runAutoDetect() },
       { id: 'copy-report', category: 'Signal Intelligence', title: 'Copy Diagnostic Report (Markdown)', hint: '⌘⇧C', run: () => copyDiagnosticReport() },
+      {
+        id: 'report-issue',
+        category: 'Help & Diagnostics',
+        title: 'Report Issue on GitHub (with debug log)…',
+        run: () => openIssueReportModal()
+      },
       { id: 'tab-stats', category: 'Inspector', title: 'Open Per-Channel Range Statistics', run: () => set({ inspectorTab: 'stats' }) },
       { id: 'tab-anomalies', category: 'Inspector', title: 'Open Issues & Anomaly Hunter', run: () => set({ inspectorTab: 'anomalies' }) },
       { id: 'tab-diff', category: 'Inspector', title: 'Open Capture Diff (Golden vs. Suspect)', run: () => set({ inspectorTab: 'diff' }) },
