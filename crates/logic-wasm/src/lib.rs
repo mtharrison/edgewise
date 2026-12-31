@@ -271,6 +271,11 @@ impl WasmEngine {
         Ok(self.inner.diagnostic_report(&names))
     }
 
+    #[wasm_bindgen(js_name = hardwareTrace)]
+    pub fn hardware_trace(&self) -> Result<String, JsValue> {
+        to_json_str(self.inner.hardware_trace())
+    }
+
     // ---- native Rust protocol decoders ----
 
     #[wasm_bindgen(js_name = addDecoder)]

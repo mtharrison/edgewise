@@ -9,14 +9,17 @@
 //!   1. Dedicated OpenBench Logic Sniffer USB hardware (`04d8:fc92`), and
 //!   2. USB serial ports whose `(vid, pid, serial_number)` matches a device the
 //!      user explicitly paired via [`set_paired_serial_devices`].
-//! - NEVER toggles/pulses DTR or RTS when opening a serial port (uses
-//!   `preserve_dtr_on_open()` and skips explicit DTR/RTS writes), because FTDI +
-//!   Parallax Propeller boards such as JTAGulator wire DTR to hardware reset and
-//!   pulsing DTR resets the device out of SUMP mode.
+//! - NEVER toggles/pulses DTR or RTS when opening or closing a serial port:
+//!   uses `preserve_dtr_on_open()`, skips explicit DTR/RTS writes, and on Unix
+//!   explicitly clears `HUPCL` via `tcgetattr`/`tcsetattr` (`c_cflag &= !HUPCL`)
+//!   matching `libserialport`, because FTDI + Parallax Propeller boards such as
+//!   JTAGulator wire `DTR#` through a coupling capacitor into `#RES` and drop-on-close
+//!   (`HUPCL`) otherwise hard-resets the board for ~2.6 s on every `close()`.
 //! - NEVER sends `0x18` (Ctrl-X) on cancellation (which exits JTAGulator's SUMP
 //!   mode back to its interactive menu); always cancels with 5× `0x00` reset.
 
 use super::pico::{is_disconnect_error, is_timeout_error, skip_platform_duplicate_port, RealSerialPort, SerialIo};
+use super::trace;
 use super::{DeviceInfo, Driver};
 use crate::capture::{all_channels_mask, unitsize_for_channels};
 use parking_lot::Mutex;
@@ -109,6 +112,16 @@ pub(crate) struct SumpTimeouts {
     pub metadata_timeout: Duration,
     pub capture_grace: Duration,
     pub data_stall: Duration,
+    /// Total budget to poll `CMD_ID` readiness at the start of capture.
+    pub ready_timeout: Duration,
+    /// Per-attempt `CMD_ID` read window during readiness polling.
+    pub ready_attempt_timeout: Duration,
+    /// Delay between unsuccessful readiness attempts.
+    pub ready_retry_delay: Duration,
+    /// Number of `5×0x00` + `0x02` attempts during `probe_serial_with_timeouts`.
+    pub probe_attempts: usize,
+    /// Delay between unsuccessful probe attempts.
+    pub probe_retry_delay: Duration,
 }
 
 impl Default for SumpTimeouts {
@@ -116,10 +129,15 @@ impl Default for SumpTimeouts {
         Self {
             read_slice: Duration::from_millis(50),
             reset_settle: Duration::from_millis(20),
-            id_timeout: Duration::from_millis(500),
+            id_timeout: Duration::from_millis(450),
             metadata_timeout: Duration::from_millis(400),
             capture_grace: Duration::from_secs(5),
             data_stall: Duration::from_secs(5),
+            ready_timeout: Duration::from_millis(3_500),
+            ready_attempt_timeout: Duration::from_millis(150),
+            ready_retry_delay: Duration::from_millis(50),
+            probe_attempts: 3,
+            probe_retry_delay: Duration::from_millis(50),
         }
     }
 }
@@ -1180,43 +1198,222 @@ pub(crate) fn classify_serial_open_error(
     PairedSerialIssueReason::OpenFailed
 }
 
-/// Open a SUMP serial port cleanly without toggling/pulsing DTR or RTS.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HupclClearResult {
+    pub c_cflag_before: u64,
+    pub c_cflag_after: u64,
+    pub hupcl_cleared: bool,
+}
+
+/// Clear `HUPCL` on a Unix TTY file descriptor so `close()` does NOT drop DTR.
+///
+/// Matches `libserialport/serialport.c` (`term.c_cflag &= ~HUPCL`): on FTDI +
+/// Parallax Propeller boards such as JTAGulator, dropping DTR on `close()` couples
+/// a positive pulse through `C2` into `Q1` -> `#RES` and hard-resets the board
+/// for ~2.6 seconds.
+#[cfg(unix)]
+pub(crate) fn clear_hupcl_on_fd(fd: std::os::unix::io::RawFd) -> io::Result<HupclClearResult> {
+    let mut termios = std::mem::MaybeUninit::<libc::termios>::zeroed();
+    // SAFETY: `fd` is an open file descriptor owned by the caller and `termios` is writable.
+    if unsafe { libc::tcgetattr(fd, termios.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `tcgetattr` succeeded and initialized `termios`.
+    let mut termios = unsafe { termios.assume_init() };
+    let c_cflag_before = termios.c_cflag as u64;
+    termios.c_cflag &= !libc::HUPCL;
+    // SAFETY: `fd` is valid and `termios` is initialized.
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let mut verify = std::mem::MaybeUninit::<libc::termios>::zeroed();
+    // SAFETY: `fd` is valid and `verify` is writable.
+    if unsafe { libc::tcgetattr(fd, verify.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `tcgetattr` succeeded and initialized `verify`.
+    let verify = unsafe { verify.assume_init() };
+    let c_cflag_after = verify.c_cflag as u64;
+    let hupcl_cleared = (verify.c_cflag & libc::HUPCL) == 0;
+    Ok(HupclClearResult {
+        c_cflag_before,
+        c_cflag_after,
+        hupcl_cleared,
+    })
+}
+
+/// Wrapper around an open SUMP serial port that records a `CLOSE` event
+/// (with `held_ms` and `hupcl_cleared`) when dropped.
+struct SumpSerialPort {
+    inner: Option<RealSerialPort>,
+    port_name: String,
+    opened_at: Instant,
+    hupcl_cleared: Option<bool>,
+}
+
+impl SerialIo for SumpSerialPort {
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.inner.as_mut().expect("SUMP port open").write_all(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.as_mut().expect("SUMP port open").flush()
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.as_mut().expect("SUMP port open").read(buf)
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> io::Result<()> {
+        self.inner.as_mut().expect("SUMP port open").set_timeout(timeout)
+    }
+
+    fn clear_input(&mut self) -> io::Result<()> {
+        self.inner.as_mut().expect("SUMP port open").clear_input()
+    }
+}
+
+impl Drop for SumpSerialPort {
+    fn drop(&mut self) {
+        // Close the underlying OS handle before recording CLOSE so held_ms includes close().
+        let _ = self.inner.take();
+        let held_ms = self.opened_at.elapsed().as_millis() as u64;
+        let hupcl = match self.hupcl_cleared {
+            Some(v) => v.to_string(),
+            None => "na".to_string(),
+        };
+        trace::record(
+            DRIVER_NAME,
+            "CLOSE",
+            format!("port={} held_ms={} hupcl_cleared={}", self.port_name, held_ms, hupcl),
+        );
+    }
+}
+
+fn classify_and_trace_open_error(
+    port_name: &str,
+    baud_rate: u32,
+    open_t0: Instant,
+    e: serialport::Error,
+) -> ProbeFailure {
+    let io_kind = match e.kind() {
+        serialport::ErrorKind::Io(k) => Some(k),
+        _ => None,
+    };
+    let err_kind = match e.kind() {
+        serialport::ErrorKind::NoDevice => "NoDevice".to_string(),
+        serialport::ErrorKind::InvalidInput => "InvalidInput".to_string(),
+        serialport::ErrorKind::Unknown => "Unknown".to_string(),
+        serialport::ErrorKind::Io(k) => format!("{k:?}"),
+    };
+    let detail = e.to_string();
+    let elapsed_ms = open_t0.elapsed().as_millis() as u64;
+    trace::record(
+        DRIVER_NAME,
+        "OPEN",
+        format!("port={port_name} baud={baud_rate} elapsed_ms={elapsed_ms} err_kind={err_kind} err={detail}"),
+    );
+    let full = format!("Failed to open serial port {port_name} at {baud_rate} baud: {detail}");
+    match classify_serial_open_error(io_kind, &detail, cfg!(target_os = "windows")) {
+        PairedSerialIssueReason::Busy => ProbeFailure::Busy(full),
+        PairedSerialIssueReason::OpenFailed | PairedSerialIssueReason::NoSumpResponse => {
+            ProbeFailure::OpenFailed(full)
+        }
+    }
+}
+
+/// Open a SUMP serial port cleanly without toggling/pulsing DTR or RTS,
+/// and on Unix explicitly clear `HUPCL` so `close()` will not drop DTR.
 fn open_sump_serial_classified(
     port_name: &str,
     baud_rate: u32,
     timeout: Duration,
-) -> Result<RealSerialPort, ProbeFailure> {
-    let port = serialport::new(port_name, baud_rate)
-        .data_bits(DataBits::Eight)
-        .parity(Parity::None)
-        .stop_bits(StopBits::One)
-        .flow_control(FlowControl::None)
-        .preserve_dtr_on_open()
-        .timeout(timeout)
-        .open()
-        .map_err(|e| {
-            let io_kind = match e.kind() {
-                serialport::ErrorKind::Io(k) => Some(k),
-                _ => None,
-            };
-            let detail = e.to_string();
-            let full = format!("Failed to open serial port {port_name} at {baud_rate} baud: {detail}");
-            match classify_serial_open_error(io_kind, &detail, cfg!(target_os = "windows")) {
-                PairedSerialIssueReason::Busy => ProbeFailure::Busy(full),
-                PairedSerialIssueReason::OpenFailed | PairedSerialIssueReason::NoSumpResponse => {
-                    ProbeFailure::OpenFailed(full)
-                }
+) -> Result<SumpSerialPort, ProbeFailure> {
+    let open_t0 = Instant::now();
+
+    #[cfg(unix)]
+    let (port, hupcl_cleared) = {
+        use serialport::SerialPort;
+        use std::os::unix::io::AsRawFd;
+
+        let tty = serialport::new(port_name, baud_rate)
+            .data_bits(DataBits::Eight)
+            .parity(Parity::None)
+            .stop_bits(StopBits::One)
+            .flow_control(FlowControl::None)
+            .preserve_dtr_on_open()
+            .timeout(timeout)
+            .open_native()
+            .map_err(|e| classify_and_trace_open_error(port_name, baud_rate, open_t0, e))?;
+
+        let hupcl_res = clear_hupcl_on_fd(tty.as_raw_fd());
+        let elapsed_ms = open_t0.elapsed().as_millis() as u64;
+        let cleared = match &hupcl_res {
+            Ok(r) => {
+                trace::record(
+                    DRIVER_NAME,
+                    "OPEN",
+                    format!(
+                        "port={port_name} baud={baud_rate} elapsed_ms={elapsed_ms} c_cflag=0x{:x}->0x{:x} hupcl_cleared={}",
+                        r.c_cflag_before, r.c_cflag_after, r.hupcl_cleared
+                    ),
+                );
+                r.hupcl_cleared
             }
-        })?;
+            Err(e) => {
+                trace::record(
+                    DRIVER_NAME,
+                    "OPEN",
+                    format!(
+                        "port={port_name} baud={baud_rate} elapsed_ms={elapsed_ms} hupcl_cleared=false hupcl_err={e}"
+                    ),
+                );
+                false
+            }
+        };
 
-    // Explicitly do NOT write DTR/RTS here: FTDI + Propeller boards (such as
-    // JTAGulator) wire DTR to hardware reset and pulsing it exits SUMP mode.
-    let _ = port.clear(ClearBuffer::All);
+        // Explicitly do NOT write DTR/RTS here: FTDI + Propeller boards (such as
+        // JTAGulator) wire DTR to hardware reset and pulsing it exits SUMP mode.
+        let _ = tty.clear(ClearBuffer::All);
+        (Box::new(tty) as Box<dyn SerialPort>, Some(cleared))
+    };
 
-    Ok(RealSerialPort::new(port))
+    #[cfg(not(unix))]
+    let (port, hupcl_cleared) = {
+        let port = serialport::new(port_name, baud_rate)
+            .data_bits(DataBits::Eight)
+            .parity(Parity::None)
+            .stop_bits(StopBits::One)
+            .flow_control(FlowControl::None)
+            .preserve_dtr_on_open()
+            .timeout(timeout)
+            .open()
+            .map_err(|e| classify_and_trace_open_error(port_name, baud_rate, open_t0, e))?;
+
+        let elapsed_ms = open_t0.elapsed().as_millis() as u64;
+        trace::record(
+            DRIVER_NAME,
+            "OPEN",
+            format!("port={port_name} baud={baud_rate} elapsed_ms={elapsed_ms} hupcl_cleared=na"),
+        );
+
+        // Explicitly do NOT write DTR/RTS here: FTDI + Propeller boards (such as
+        // JTAGulator) wire DTR to hardware reset and pulsing it exits SUMP mode.
+        let _ = port.clear(ClearBuffer::All);
+        (port, None)
+    };
+
+    Ok(SumpSerialPort {
+        inner: Some(RealSerialPort::new(port)),
+        port_name: port_name.to_string(),
+        opened_at: Instant::now(),
+        hupcl_cleared,
+    })
 }
 
-fn open_sump_serial(port_name: &str, baud_rate: u32, timeout: Duration) -> Result<RealSerialPort, String> {
+fn open_sump_serial(port_name: &str, baud_rate: u32, timeout: Duration) -> Result<SumpSerialPort, String> {
     open_sump_serial_classified(port_name, baud_rate, timeout).map_err(|e| e.detail().to_string())
 }
 
@@ -1402,7 +1599,8 @@ pub fn open(id: &str) -> Result<Box<dyn Driver>, String> {
     }
 
     // Not yet in the registry (or caller asked for a different baud rate): probe now.
-    let baud_rate = explicit_baud.unwrap_or(DEFAULT_BAUD_RATE);
+    // When no explicit baud was specified, probe with Auto (0 -> 115200 then 921600).
+    let baud_rate = explicit_baud.unwrap_or(0);
     let info = connect_serial_device(&port_name, baud_rate)?;
     let entry = registry()
         .lock()
@@ -1419,10 +1617,9 @@ pub fn open(id: &str) -> Result<Box<dyn Driver>, String> {
 
 // ---- Protocol helpers ----
 
-fn send_reset(port: &mut dyn SerialIo, settle: Duration) -> Result<(), String> {
-    port.write_all(&[CMD_RESET; 5])
-        .and_then(|_| port.flush())
-        .map_err(|e| format!("Failed to send SUMP reset: {e}"))?;
+fn send_reset_io(port: &mut dyn SerialIo, settle: Duration) -> io::Result<()> {
+    port.write_all(&[CMD_RESET; 5])?;
+    port.flush()?;
     if !settle.is_zero() {
         std::thread::sleep(settle);
     }
@@ -1430,40 +1627,81 @@ fn send_reset(port: &mut dyn SerialIo, settle: Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// Buffered single-byte reader over `SerialIo` with an overall deadline, so TLV
-/// metadata parsing handles arbitrarily fragmented or coalesced serial reads.
+fn sleep_stoppable(dur: Duration, stop: &AtomicBool) -> bool {
+    if dur.is_zero() {
+        return !stop.load(Ordering::Relaxed);
+    }
+    let end = Instant::now() + dur;
+    while Instant::now() < end {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let step = end
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(20));
+        if !step.is_zero() {
+            std::thread::sleep(step);
+        }
+    }
+    !stop.load(Ordering::Relaxed)
+}
+
+/// Buffered single-byte reader over `SerialIo` with an overall deadline and
+/// optional stop flag, so TLV metadata and readiness polling handle arbitrarily
+/// fragmented or coalesced serial reads and cancel promptly.
 struct DeadlineReader<'a> {
     port: &'a mut dyn SerialIo,
     buf: [u8; 64],
     pos: usize,
     len: usize,
     deadline: Instant,
+    stop: Option<&'a AtomicBool>,
 }
 
 enum ByteRead {
     Byte(u8),
     Timeout,
-    Error(String),
+    Stopped,
+    Error(io::Error),
 }
 
 impl<'a> DeadlineReader<'a> {
     fn new(port: &'a mut dyn SerialIo, timeout: Duration) -> Self {
+        Self::new_stoppable(port, timeout, None)
+    }
+
+    fn new_stoppable(
+        port: &'a mut dyn SerialIo,
+        timeout: Duration,
+        stop: Option<&'a AtomicBool>,
+    ) -> Self {
         Self {
             port,
             buf: [0u8; 64],
             pos: 0,
             len: 0,
             deadline: Instant::now() + timeout,
+            stop,
         }
     }
 
+    fn is_stopped(&self) -> bool {
+        self.stop.is_some_and(|s| s.load(Ordering::Relaxed))
+    }
+
     fn read_byte(&mut self) -> ByteRead {
+        if self.is_stopped() {
+            return ByteRead::Stopped;
+        }
         if self.pos < self.len {
             let b = self.buf[self.pos];
             self.pos += 1;
             return ByteRead::Byte(b);
         }
         loop {
+            if self.is_stopped() {
+                return ByteRead::Stopped;
+            }
             if Instant::now() >= self.deadline {
                 return ByteRead::Timeout;
             }
@@ -1484,13 +1722,13 @@ impl<'a> DeadlineReader<'a> {
                     }
                 }
                 Err(e) => {
-                    return ByteRead::Error(e.to_string());
+                    return ByteRead::Error(e);
                 }
             }
         }
     }
 
-    fn read_exact_bytes(&mut self, dst: &mut [u8]) -> Result<usize, String> {
+    fn read_exact_bytes(&mut self, dst: &mut [u8]) -> Result<usize, io::Error> {
         let mut got = 0;
         while got < dst.len() {
             match self.read_byte() {
@@ -1498,8 +1736,8 @@ impl<'a> DeadlineReader<'a> {
                     dst[got] = b;
                     got += 1;
                 }
-                ByteRead::Timeout => break,
-                ByteRead::Error(msg) => return Err(msg),
+                ByteRead::Timeout | ByteRead::Stopped => break,
+                ByteRead::Error(err) => return Err(err),
             }
         }
         Ok(got)
@@ -1518,6 +1756,10 @@ fn format_bytes_preview(bytes: &[u8]) -> String {
     s
 }
 
+fn is_valid_sump_id(id: &[u8; 4]) -> bool {
+    id == b"1ALS" || id == b"1SLO"
+}
+
 /// Probe an open `SerialIo` for OLS / SUMP (`5×0x00` reset, `0x02` ID, `0x04` TLV metadata).
 pub fn probe_serial(port: &mut dyn SerialIo, port_name: &str, baud_rate: u32) -> Result<SumpIdentity, String> {
     probe_serial_with_timeouts(port, port_name, baud_rate, SumpTimeouts::default())
@@ -1530,45 +1772,165 @@ pub(crate) fn probe_serial_with_timeouts(
     timeouts: SumpTimeouts,
 ) -> Result<SumpIdentity, String> {
     let _ = port.set_timeout(timeouts.read_slice);
-    send_reset(port, timeouts.reset_settle)?;
+    let max_attempts = timeouts.probe_attempts.max(1);
+    let mut last_unexpected: Option<String> = None;
+    let mut matched_id: Option<[u8; 4]> = None;
 
-    port.write_all(&[CMD_ID])
-        .and_then(|_| port.flush())
-        .map_err(|e| format!("Failed to send OLS/SUMP ID probe on {port_name}: {e}"))?;
+    for attempt in 1..=max_attempts {
+        let attempt_t0 = Instant::now();
+        if let Err(e) = send_reset_io(port, timeouts.reset_settle) {
+            trace::record(
+                DRIVER_NAME,
+                "ERR",
+                format!(
+                    "port={port_name} phase=probe_reset attempt={attempt} err_kind={:?} detail={e}",
+                    e.kind()
+                ),
+            );
+            return Err(format!("Failed to send SUMP reset: {e}"));
+        }
+        if attempt == 1 {
+            trace::record(
+                DRIVER_NAME,
+                "TX",
+                format!(
+                    "port={port_name} phase=probe_id attempt={attempt} len=6 hex={}",
+                    trace::format_tx_hex(&[CMD_RESET, CMD_RESET, CMD_RESET, CMD_RESET, CMD_RESET, CMD_ID])
+                ),
+            );
+        }
 
-    let mut id_buf = [0u8; 4];
-    let got = {
-        let mut reader = DeadlineReader::new(port, timeouts.id_timeout);
-        reader
-            .read_exact_bytes(&mut id_buf)
-            .map_err(|e| format!("Serial error while probing {port_name} at {baud_rate} baud: {e}"))?
+        if let Err(e) = port.write_all(&[CMD_ID]).and_then(|_| port.flush()) {
+            trace::record(
+                DRIVER_NAME,
+                "ERR",
+                format!(
+                    "port={port_name} phase=probe_id attempt={attempt} err_kind={:?} detail={e}",
+                    e.kind()
+                ),
+            );
+            return Err(format!("Failed to send OLS/SUMP ID probe on {port_name}: {e}"));
+        }
+
+        let mut id_buf = [0u8; 4];
+        let got = {
+            let mut reader = DeadlineReader::new(port, timeouts.id_timeout);
+            reader.read_exact_bytes(&mut id_buf).map_err(|e| {
+                trace::record(
+                    DRIVER_NAME,
+                    "ERR",
+                    format!(
+                        "port={port_name} phase=probe_id attempt={attempt} elapsed_ms={} err_kind={:?} detail={e}",
+                        attempt_t0.elapsed().as_millis(),
+                        e.kind()
+                    ),
+                );
+                format!("Serial error while probing {port_name} at {baud_rate} baud: {e}")
+            })?
+        };
+        let elapsed_ms = attempt_t0.elapsed().as_millis() as u64;
+
+        if got == 4 && is_valid_sump_id(&id_buf) {
+            let id_ascii = std::str::from_utf8(&id_buf).unwrap_or("????");
+            trace::record(
+                DRIVER_NAME,
+                "RX",
+                format!(
+                    "port={port_name} phase=probe_id attempt={attempt} len=4/4 elapsed_ms={elapsed_ms} id={id_ascii} hex={}",
+                    trace::format_rx_hex(&id_buf)
+                ),
+            );
+            matched_id = Some(id_buf);
+            break;
+        }
+
+        if got == 4 {
+            let preview = format_bytes_preview(&id_buf);
+            trace::record(
+                DRIVER_NAME,
+                "RX",
+                format!(
+                    "port={port_name} phase=probe_id attempt={attempt} len=4/4 elapsed_ms={elapsed_ms} unexpected=true hex={}",
+                    trace::format_rx_hex(&id_buf)
+                ),
+            );
+            last_unexpected = Some(preview);
+        } else {
+            trace::record(
+                DRIVER_NAME,
+                "TIMEOUT",
+                format!(
+                    "port={port_name} phase=probe_id attempt={attempt}/{max_attempts} rx={got}/4 elapsed_ms={elapsed_ms} hex={}",
+                    trace::format_rx_hex(&id_buf[..got])
+                ),
+            );
+        }
+
+        if attempt < max_attempts && !timeouts.probe_retry_delay.is_zero() {
+            std::thread::sleep(timeouts.probe_retry_delay);
+        }
+    }
+
+    let id_buf = match matched_id {
+        Some(id) => id,
+        None => {
+            if let Some(preview) = last_unexpected {
+                return Err(format!(
+                    "Unexpected response \"{preview}\" on {port_name} at {baud_rate} baud (expected OLS/SUMP ID \"1ALS\" or \"1SLO\"). Make sure the device is in Logic Analyzer / SUMP mode and verify the baud rate."
+                ));
+            }
+            return Err(format!(
+                "No OLS/SUMP response on {port_name} at {baud_rate} baud. Make sure the device is in Logic Analyzer / SUMP mode and verify the baud rate."
+            ));
+        }
     };
-
-    if got < 4 {
-        return Err(format!(
-            "No OLS/SUMP response on {port_name} at {baud_rate} baud. Make sure the device is in Logic Analyzer / SUMP mode and verify the baud rate."
-        ));
-    }
-
-    if &id_buf != b"1ALS" && &id_buf != b"1SLO" {
-        let preview = format_bytes_preview(&id_buf);
-        return Err(format!(
-            "Unexpected response \"{preview}\" on {port_name} at {baud_rate} baud (expected OLS/SUMP ID \"1ALS\" or \"1SLO\"). Make sure the device is in Logic Analyzer / SUMP mode and verify the baud rate."
-        ));
-    }
 
     // Request extended OLS metadata (0x04). Older SUMP devices that don't support
     // 0x04 simply stay silent and fall back cleanly to generic SUMP defaults.
+    trace::record(
+        DRIVER_NAME,
+        "TX",
+        format!(
+            "port={port_name} phase=metadata len=1 hex={}",
+            trace::format_tx_hex(&[CMD_METADATA])
+        ),
+    );
+    let meta_t0 = Instant::now();
     if port.write_all(&[CMD_METADATA]).and_then(|_| port.flush()).is_err() {
         return Ok(SumpIdentity::generic_fallback(id_buf));
     }
 
-    let identity = read_metadata_tlv(port, id_buf, timeouts.metadata_timeout);
+    let (identity, meta_len, meta_preview) = read_metadata_tlv(port, id_buf, timeouts.metadata_timeout);
+    trace::record(
+        DRIVER_NAME,
+        "RX",
+        format!(
+            "port={port_name} phase=metadata len={meta_len} elapsed_ms={} name=\"{}\" ch={} max_samples={} max_rate={} hex={}",
+            meta_t0.elapsed().as_millis(),
+            identity.name,
+            identity.channels,
+            identity.max_samples,
+            identity.max_samplerate,
+            trace::format_rx_hex(&meta_preview)
+        ),
+    );
     Ok(identity)
 }
 
-fn read_metadata_tlv(port: &mut dyn SerialIo, id_code: [u8; 4], timeout: Duration) -> SumpIdentity {
+fn read_metadata_tlv(
+    port: &mut dyn SerialIo,
+    id_code: [u8; 4],
+    timeout: Duration,
+) -> (SumpIdentity, usize, Vec<u8>) {
     let mut reader = DeadlineReader::new(port, timeout);
+    let mut raw_len: usize = 0;
+    let mut raw_preview: Vec<u8> = Vec::with_capacity(trace::MAX_RX_HEX_BYTES + 1);
+    let record_byte = |b: u8, len: &mut usize, preview: &mut Vec<u8>| {
+        *len += 1;
+        if preview.len() <= trace::MAX_RX_HEX_BYTES {
+            preview.push(b);
+        }
+    };
 
     let mut saw_any_byte = false;
     let mut name: Option<String> = None;
@@ -1584,9 +1946,10 @@ fn read_metadata_tlv(port: &mut dyn SerialIo, id_code: [u8; 4], timeout: Duratio
         let key = match reader.read_byte() {
             ByteRead::Byte(b) => {
                 saw_any_byte = true;
+                record_byte(b, &mut raw_len, &mut raw_preview);
                 b
             }
-            ByteRead::Timeout | ByteRead::Error(_) => break,
+            ByteRead::Timeout | ByteRead::Stopped | ByteRead::Error(_) => break,
         };
 
         if key == 0x00 {
@@ -1601,11 +1964,15 @@ fn read_metadata_tlv(port: &mut dyn SerialIo, id_code: [u8; 4], timeout: Duratio
                 for _ in 0..MAX_METADATA_STRING_LEN {
                     match reader.read_byte() {
                         ByteRead::Byte(0x00) => {
+                            record_byte(0x00, &mut raw_len, &mut raw_preview);
                             terminated = true;
                             break;
                         }
-                        ByteRead::Byte(b) => raw.push(b),
-                        ByteRead::Timeout | ByteRead::Error(_) => break,
+                        ByteRead::Byte(b) => {
+                            record_byte(b, &mut raw_len, &mut raw_preview);
+                            raw.push(b);
+                        }
+                        ByteRead::Timeout | ByteRead::Stopped | ByteRead::Error(_) => break,
                     }
                 }
                 if !terminated {
@@ -1632,6 +1999,9 @@ fn read_metadata_tlv(port: &mut dyn SerialIo, id_code: [u8; 4], timeout: Duratio
                 let mut buf = [0u8; 4];
                 match reader.read_exact_bytes(&mut buf) {
                     Ok(4) => {
+                        for &b in &buf {
+                            record_byte(b, &mut raw_len, &mut raw_preview);
+                        }
                         let val = u32::from_be_bytes(buf);
                         match key {
                             0x20 if val > 0 => probes = Some(val as usize),
@@ -1647,12 +2017,15 @@ fn read_metadata_tlv(port: &mut dyn SerialIo, id_code: [u8; 4], timeout: Duratio
             }
             // Single u8
             2 => match reader.read_byte() {
-                ByteRead::Byte(val) => match key {
-                    0x40 if val > 0 => probes = Some(val as usize),
-                    0x41 => protocol_version = Some(val as u32),
-                    _ => {}
-                },
-                ByteRead::Timeout | ByteRead::Error(_) => break,
+                ByteRead::Byte(val) => {
+                    record_byte(val, &mut raw_len, &mut raw_preview);
+                    match key {
+                        0x40 if val > 0 => probes = Some(val as usize),
+                        0x41 => protocol_version = Some(val as u32),
+                        _ => {}
+                    }
+                }
+                ByteRead::Timeout | ByteRead::Stopped | ByteRead::Error(_) => break,
             },
             // Unknown TLV token class — stop parsing cleanly
             _ => break,
@@ -1660,7 +2033,7 @@ fn read_metadata_tlv(port: &mut dyn SerialIo, id_code: [u8; 4], timeout: Duratio
     }
 
     if !saw_any_byte {
-        return SumpIdentity::generic_fallback(id_code);
+        return (SumpIdentity::generic_fallback(id_code), raw_len, raw_preview);
     }
 
     let channels = probes.unwrap_or(DEFAULT_CHANNELS).clamp(1, MAX_SUMP_CHANNELS);
@@ -1671,18 +2044,22 @@ fn read_metadata_tlv(port: &mut dyn SerialIo, id_code: [u8; 4], timeout: Duratio
     };
     let max_samples = ((raw_samples.clamp(4, MAX_SUMP_SAMPLES)) / 4) * 4;
 
-    SumpIdentity {
-        id_code,
-        name: name.unwrap_or_else(|| DEFAULT_DEVICE_NAME.to_string()),
-        fpga_version,
-        ancillary_version,
-        channels,
-        sample_memory_bytes,
-        dynamic_memory_bytes,
-        max_samples,
-        max_samplerate: max_samplerate.unwrap_or(DEFAULT_MAX_SAMPLERATE),
-        protocol_version,
-    }
+    (
+        SumpIdentity {
+            id_code,
+            name: name.unwrap_or_else(|| DEFAULT_DEVICE_NAME.to_string()),
+            fpga_version,
+            ancillary_version,
+            channels,
+            sample_memory_bytes,
+            dynamic_memory_bytes,
+            max_samples,
+            max_samplerate: max_samplerate.unwrap_or(DEFAULT_MAX_SAMPLERATE),
+            protocol_version,
+        },
+        raw_len,
+        raw_preview,
+    )
 }
 
 /// Reverse OLS/SUMP sample stream (newest-first -> oldest-first) and pack each
@@ -1707,7 +2084,8 @@ pub fn reverse_and_pack_samples(raw: &[u8], channels: usize) -> Vec<u8> {
 }
 
 /// Build the exact command byte sequence sent to configure & start a SUMP capture
-/// (divider `0x80`, flags `0x82`, read/delay count `0x81`, trigger clear `0xC0..C2`, run `0x01`).
+/// in `libsigrok`'s clean order: trigger clear (`0xC0..C2`), divider (`0x80`),
+/// read/delay count (`0x81`), flags (`0x82`), run (`0x01`).
 pub fn build_capture_commands(samplerate: u64, channels: usize, target_samples: usize) -> Vec<u8> {
     let divider = compute_divider(samplerate);
     let flags0 = channel_group_disable_flags(channels);
@@ -1715,6 +2093,10 @@ pub fn build_capture_commands(samplerate: u64, channels: usize, target_samples: 
     let [rc_lo, rc_hi] = rc.to_le_bytes();
 
     let mut cmds = Vec::with_capacity(31);
+    // 0xC0..0xC2 Clear stage-0 trigger and start immediately
+    cmds.extend_from_slice(&[CMD_SET_TRIGGER_MASK_0, 0x00, 0x00, 0x00, 0x00]);
+    cmds.extend_from_slice(&[CMD_SET_TRIGGER_VALUES_0, 0x00, 0x00, 0x00, 0x00]);
+    cmds.extend_from_slice(&[CMD_SET_TRIGGER_CONFIG_0, 0x00, 0x00, 0x00, TRIGGER_CONFIG_START_BIT]);
     // 0x80 Set Divider (24-bit LE + 0x00)
     cmds.extend_from_slice(&[
         CMD_SET_DIVIDER,
@@ -1723,14 +2105,10 @@ pub fn build_capture_commands(samplerate: u64, channels: usize, target_samples: 
         ((divider >> 16) & 0xFF) as u8,
         0x00,
     ]);
-    // 0x82 Set Flags
-    cmds.extend_from_slice(&[CMD_SET_FLAGS, flags0, 0x00, 0x00, 0x00]);
     // 0x81 Set Read & Delay Count (dc = rc for full post-trigger buffer)
     cmds.extend_from_slice(&[CMD_SET_READ_DELAY_COUNT, rc_lo, rc_hi, rc_lo, rc_hi]);
-    // 0xC0..0xC2 Clear stage-0 trigger and start immediately
-    cmds.extend_from_slice(&[CMD_SET_TRIGGER_MASK_0, 0x00, 0x00, 0x00, 0x00]);
-    cmds.extend_from_slice(&[CMD_SET_TRIGGER_VALUES_0, 0x00, 0x00, 0x00, 0x00]);
-    cmds.extend_from_slice(&[CMD_SET_TRIGGER_CONFIG_0, 0x00, 0x00, 0x00, TRIGGER_CONFIG_START_BIT]);
+    // 0x82 Set Flags
+    cmds.extend_from_slice(&[CMD_SET_FLAGS, flags0, 0x00, 0x00, 0x00]);
     // 0x01 Run
     cmds.push(CMD_RUN);
     cmds
@@ -1738,11 +2116,17 @@ pub fn build_capture_commands(samplerate: u64, channels: usize, target_samples: 
 
 // ---- Driver implementation ----
 
+enum ReadyOutcome {
+    Ready,
+    Stopped,
+}
+
 pub struct SumpDriver {
     port_name: String,
     baud_rate: u32,
     identity: SumpIdentity,
     sample_limit: u64,
+    trigger_armed: bool,
 }
 
 impl SumpDriver {
@@ -1752,7 +2136,199 @@ impl SumpDriver {
             baud_rate,
             identity,
             sample_limit: 0,
+            trigger_armed: false,
         }
+    }
+
+    /// Belt-and-suspenders readiness check: poll `5×0x00` + `0x02` (`CMD_ID`) in a
+    /// stoppable loop until `"1ALS"` or `"1SLO"` arrives, so capture commands are
+    /// never lost into a mid-boot board (e.g. if an external tool left it resetting).
+    fn wait_for_sump_ready(
+        &self,
+        port: &mut dyn SerialIo,
+        stop: &AtomicBool,
+        progress: &dyn Fn(&str),
+        timeouts: SumpTimeouts,
+    ) -> Result<ReadyOutcome, String> {
+        let start = Instant::now();
+        let deadline = start + timeouts.ready_timeout;
+        let mut attempt: usize = 0;
+        let mut announced_waiting = false;
+        let mut last_rx: (usize, String);
+
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(ReadyOutcome::Stopped);
+            }
+            attempt += 1;
+            let attempt_t0 = Instant::now();
+
+            if let Err(e) = send_reset_io(port, timeouts.reset_settle) {
+                trace::record(
+                    DRIVER_NAME,
+                    "ERR",
+                    format!(
+                        "port={} phase=ready_reset attempt={attempt} err_kind={:?} detail={e}",
+                        self.port_name,
+                        e.kind()
+                    ),
+                );
+                if is_disconnect_error(&e) {
+                    return Err(format!(
+                        "OLS/SUMP serial device on {} disconnected during capture.",
+                        self.port_name
+                    ));
+                }
+                return Err(format!(
+                    "Failed to send SUMP reset on {}: {e}",
+                    self.port_name
+                ));
+            }
+
+            if attempt == 1 || attempt % 5 == 0 {
+                trace::record(
+                    DRIVER_NAME,
+                    "TX",
+                    format!(
+                        "port={} phase=ready_id attempt={attempt} len=6 hex={}",
+                        self.port_name,
+                        trace::format_tx_hex(&[CMD_RESET, CMD_RESET, CMD_RESET, CMD_RESET, CMD_RESET, CMD_ID])
+                    ),
+                );
+            }
+
+            if let Err(e) = port.write_all(&[CMD_ID]).and_then(|_| port.flush()) {
+                trace::record(
+                    DRIVER_NAME,
+                    "ERR",
+                    format!(
+                        "port={} phase=ready_id attempt={attempt} err_kind={:?} detail={e}",
+                        self.port_name,
+                        e.kind()
+                    ),
+                );
+                if is_disconnect_error(&e) {
+                    return Err(format!(
+                        "OLS/SUMP serial device on {} disconnected during capture.",
+                        self.port_name
+                    ));
+                }
+                return Err(format!(
+                    "Failed to send OLS/SUMP readiness probe on {}: {e}",
+                    self.port_name
+                ));
+            }
+
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let attempt_window = if attempt == 1 {
+                timeouts.ready_attempt_timeout
+            } else {
+                timeouts.ready_attempt_timeout.min(remaining)
+            };
+
+            let mut id_buf = [0u8; 4];
+            let read_res = {
+                let mut reader = DeadlineReader::new_stoppable(port, attempt_window, Some(stop));
+                reader.read_exact_bytes(&mut id_buf)
+            };
+
+            if stop.load(Ordering::Relaxed) {
+                return Ok(ReadyOutcome::Stopped);
+            }
+
+            match read_res {
+                Ok(got) if got == 4 && is_valid_sump_id(&id_buf) => {
+                    let id_ascii = std::str::from_utf8(&id_buf).unwrap_or("????");
+                    trace::record(
+                        DRIVER_NAME,
+                        "RX",
+                        format!(
+                            "port={} phase=ready_id attempt={attempt} len=4/4 elapsed_ms={} id={id_ascii} hex={}",
+                            self.port_name,
+                            start.elapsed().as_millis(),
+                            trace::format_rx_hex(&id_buf)
+                        ),
+                    );
+                    return Ok(ReadyOutcome::Ready);
+                }
+                Ok(got) => {
+                    let rx_hex = trace::format_rx_hex(&id_buf[..got]);
+                    if attempt == 1 {
+                        trace::record(
+                            DRIVER_NAME,
+                            "TIMEOUT",
+                            format!(
+                                "port={} phase=ready_id attempt=1 rx={got}/4 elapsed_ms={} hex={rx_hex} detail=retrying",
+                                self.port_name,
+                                attempt_t0.elapsed().as_millis(),
+                            ),
+                        );
+                    }
+                    last_rx = (got, rx_hex);
+                }
+                Err(e) if is_disconnect_error(&e) => {
+                    trace::record(
+                        DRIVER_NAME,
+                        "ERR",
+                        format!(
+                            "port={} phase=ready_id attempt={attempt} elapsed_ms={} err_kind={:?} detail=disconnected",
+                            self.port_name,
+                            start.elapsed().as_millis(),
+                            e.kind()
+                        ),
+                    );
+                    return Err(format!(
+                        "OLS/SUMP serial device on {} disconnected during capture.",
+                        self.port_name
+                    ));
+                }
+                Err(e) => {
+                    trace::record(
+                        DRIVER_NAME,
+                        "ERR",
+                        format!(
+                            "port={} phase=ready_id attempt={attempt} elapsed_ms={} err_kind={:?} detail={e}",
+                            self.port_name,
+                            start.elapsed().as_millis(),
+                            e.kind()
+                        ),
+                    );
+                    return Err(format!("Serial read error on {}: {e}", self.port_name));
+                }
+            }
+
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+
+            if !announced_waiting {
+                progress(&format!("Waiting for {} (SUMP ready)…", self.identity.name));
+                announced_waiting = true;
+            }
+
+            let delay = timeouts
+                .ready_retry_delay
+                .min(deadline.saturating_duration_since(now));
+            if !sleep_stoppable(delay, stop) {
+                return Ok(ReadyOutcome::Stopped);
+            }
+        }
+
+        let total_ms = start.elapsed().as_millis() as u64;
+        let (last_rx_len, last_rx_hex) = last_rx;
+        trace::record(
+            DRIVER_NAME,
+            "TIMEOUT",
+            format!(
+                "port={} phase=ready_id attempts={attempt} rx={last_rx_len}/4 elapsed_ms={total_ms} hex={last_rx_hex} detail=no SUMP ID after open",
+                self.port_name
+            ),
+        );
+        Err(format!(
+            "OLS/SUMP device on {} did not respond to SUMP ID after opening port (it may have reset or exited SUMP mode).",
+            self.port_name
+        ))
     }
 
     pub(crate) fn acquire_with_io(
@@ -1766,122 +2342,268 @@ impl SumpDriver {
     ) -> Result<(), String> {
         let max_rate = self.identity.effective_max_samplerate();
         if samplerate == 0 || samplerate > max_rate {
-            return Err(format!(
+            let msg = format!(
                 "Unsupported sample rate {samplerate} Hz for {} (supported up to {max_rate} Hz)",
                 self.identity.name
-            ));
+            );
+            trace::record(
+                DRIVER_NAME,
+                "ERR",
+                format!("port={} phase=validate detail={msg}", self.port_name),
+            );
+            return Err(msg);
         }
 
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
 
+        let _ = port.set_timeout(timeouts.read_slice);
+        match self.wait_for_sump_ready(port, stop, progress, timeouts)? {
+            ReadyOutcome::Ready => {}
+            ReadyOutcome::Stopped => return Ok(()),
+        }
+
         let target_samples = compute_target_samples(self.sample_limit, self.identity.max_samples);
         let active_groups = self.identity.active_groups();
         let total_bytes = target_samples * active_groups;
-
-        let _ = port.set_timeout(timeouts.read_slice);
-        send_reset(port, timeouts.reset_settle)?;
-
         let cmds = build_capture_commands(samplerate, self.identity.channels, target_samples);
-        port.write_all(&cmds)
-            .and_then(|_| port.flush())
-            .map_err(|e| format!("Failed to configure OLS/SUMP capture on {}: {e}", self.port_name))?;
-
-        progress(&format!(
-            "Capturing {} samples from {}…",
-            format_thousands(target_samples as u64),
-            self.identity.name
-        ));
 
         let expected_capture_s = target_samples as f64 / samplerate.max(1) as f64;
         let first_byte_timeout = Duration::from_secs_f64(expected_capture_s) + timeouts.capture_grace;
+
         let mut raw = Vec::with_capacity(total_bytes);
         let mut chunk = [0u8; 4096];
-        let mut last_activity = Instant::now();
+        let mut shot: u64 = 0;
 
-        while raw.len() < total_bytes {
+        loop {
             if stop.load(Ordering::Relaxed) {
-                // Cancel via 5× 0x00 reset (NEVER send 0x18 Ctrl-X!).
-                let _ = port.write_all(&[CMD_RESET; 5]);
-                let _ = port.flush();
                 return Ok(());
             }
+            shot += 1;
+            let should_trace_shot = shot <= 3 || shot % 25 == 0;
 
-            let remaining = total_bytes - raw.len();
-            let to_read = remaining.min(chunk.len());
+            if should_trace_shot {
+                trace::record(
+                    DRIVER_NAME,
+                    "TX",
+                    format!(
+                        "port={} phase=capture_cmds shot={shot} len={} hex={}",
+                        self.port_name,
+                        cmds.len(),
+                        trace::format_tx_hex(&cmds)
+                    ),
+                );
+            }
 
-            match port.read(&mut chunk[..to_read]) {
-                Ok(0) => {
-                    let allowed = if raw.is_empty() {
-                        first_byte_timeout
-                    } else {
-                        timeouts.data_stall
-                    };
-                    if last_activity.elapsed() >= allowed {
-                        let _ = port.write_all(&[CMD_RESET; 5]);
-                        let _ = port.flush();
-                        return if raw.is_empty() {
-                            Err(format!(
-                                "OLS/SUMP device on {} sent no sample data before timeout. Verify the device is still in SUMP mode.",
-                                self.port_name
-                            ))
-                        } else {
-                            Err(format!(
-                                "OLS/SUMP device on {} stopped sending after {} of {} bytes.",
-                                self.port_name,
-                                raw.len(),
-                                total_bytes
-                            ))
-                        };
-                    }
-                }
-                Ok(n) => {
-                    raw.extend_from_slice(&chunk[..n]);
-                    last_activity = Instant::now();
-                }
-                Err(e) if is_timeout_error(&e) => {
-                    let allowed = if raw.is_empty() {
-                        first_byte_timeout
-                    } else {
-                        timeouts.data_stall
-                    };
-                    if last_activity.elapsed() >= allowed {
-                        let _ = port.write_all(&[CMD_RESET; 5]);
-                        let _ = port.flush();
-                        return if raw.is_empty() {
-                            Err(format!(
-                                "OLS/SUMP device on {} sent no sample data before timeout. Verify the device is still in SUMP mode.",
-                                self.port_name
-                            ))
-                        } else {
-                            Err(format!(
-                                "OLS/SUMP device on {} stopped sending after {} of {} bytes.",
-                                self.port_name,
-                                raw.len(),
-                                total_bytes
-                            ))
-                        };
-                    }
-                }
-                Err(e) if is_disconnect_error(&e) => {
+            if let Err(e) = port.write_all(&cmds).and_then(|_| port.flush()) {
+                trace::record(
+                    DRIVER_NAME,
+                    "ERR",
+                    format!(
+                        "port={} phase=capture_cmds shot={shot} err_kind={:?} detail={e}",
+                        self.port_name,
+                        e.kind()
+                    ),
+                );
+                if is_disconnect_error(&e) {
                     return Err(format!(
                         "OLS/SUMP serial device on {} disconnected during capture.",
                         self.port_name
                     ));
                 }
-                Err(e) => {
-                    return Err(format!(
-                        "Serial read error on {}: {e}",
-                        self.port_name
+                return Err(format!(
+                    "Failed to configure OLS/SUMP capture on {}: {e}",
+                    self.port_name
+                ));
+            }
+
+            if shot == 1 {
+                if self.trigger_armed {
+                    progress(&format!("Waiting for trigger on {}…", self.identity.name));
+                } else {
+                    progress(&format!(
+                        "Capturing {} samples from {}…",
+                        format_thousands(target_samples as u64),
+                        self.identity.name
                     ));
                 }
             }
-        }
 
-        let packed = reverse_and_pack_samples(&raw, self.identity.channels);
-        let _ = sink(&packed);
-        Ok(())
+            raw.clear();
+            let shot_t0 = Instant::now();
+            let mut last_activity = shot_t0;
+
+            while raw.len() < total_bytes {
+                if stop.load(Ordering::Relaxed) {
+                    // Cancel via 5× 0x00 reset (NEVER send 0x18 Ctrl-X!).
+                    let reset = [CMD_RESET; 5];
+                    let _ = port.write_all(&reset);
+                    let _ = port.flush();
+                    trace::record(
+                        DRIVER_NAME,
+                        "TX",
+                        format!(
+                            "port={} phase=cancel_reset shot={shot} len=5 hex={}",
+                            self.port_name,
+                            trace::format_tx_hex(&reset)
+                        ),
+                    );
+                    return Ok(());
+                }
+
+                let remaining = total_bytes - raw.len();
+                let to_read = remaining.min(chunk.len());
+
+                match port.read(&mut chunk[..to_read]) {
+                    Ok(0) => {
+                        let allowed = if raw.is_empty() {
+                            first_byte_timeout
+                        } else {
+                            timeouts.data_stall
+                        };
+                        if last_activity.elapsed() >= allowed {
+                            let _ = port.write_all(&[CMD_RESET; 5]);
+                            let _ = port.flush();
+                            let elapsed_ms = shot_t0.elapsed().as_millis() as u64;
+                            return if raw.is_empty() {
+                                trace::record(
+                                    DRIVER_NAME,
+                                    "TIMEOUT",
+                                    format!(
+                                        "port={} phase=capture shot={shot} rx=0/{total_bytes} elapsed_ms={elapsed_ms} detail=no sample data before timeout",
+                                        self.port_name
+                                    ),
+                                );
+                                Err(format!(
+                                    "OLS/SUMP device on {} accepted capture commands but sent no sample data before timeout.",
+                                    self.port_name
+                                ))
+                            } else {
+                                trace::record(
+                                    DRIVER_NAME,
+                                    "TIMEOUT",
+                                    format!(
+                                        "port={} phase=capture shot={shot} rx={}/{total_bytes} elapsed_ms={elapsed_ms} hex={} detail=data stall",
+                                        self.port_name,
+                                        raw.len(),
+                                        trace::format_rx_hex(&raw)
+                                    ),
+                                );
+                                Err(format!(
+                                    "OLS/SUMP device on {} stopped sending after {} of {} bytes.",
+                                    self.port_name,
+                                    raw.len(),
+                                    total_bytes
+                                ))
+                            };
+                        }
+                    }
+                    Ok(n) => {
+                        raw.extend_from_slice(&chunk[..n]);
+                        last_activity = Instant::now();
+                    }
+                    Err(e) if is_timeout_error(&e) => {
+                        let allowed = if raw.is_empty() {
+                            first_byte_timeout
+                        } else {
+                            timeouts.data_stall
+                        };
+                        if last_activity.elapsed() >= allowed {
+                            let _ = port.write_all(&[CMD_RESET; 5]);
+                            let _ = port.flush();
+                            let elapsed_ms = shot_t0.elapsed().as_millis() as u64;
+                            return if raw.is_empty() {
+                                trace::record(
+                                    DRIVER_NAME,
+                                    "TIMEOUT",
+                                    format!(
+                                        "port={} phase=capture shot={shot} rx=0/{total_bytes} elapsed_ms={elapsed_ms} detail=no sample data before timeout",
+                                        self.port_name
+                                    ),
+                                );
+                                Err(format!(
+                                    "OLS/SUMP device on {} accepted capture commands but sent no sample data before timeout.",
+                                    self.port_name
+                                ))
+                            } else {
+                                trace::record(
+                                    DRIVER_NAME,
+                                    "TIMEOUT",
+                                    format!(
+                                        "port={} phase=capture shot={shot} rx={}/{total_bytes} elapsed_ms={elapsed_ms} hex={} detail=data stall",
+                                        self.port_name,
+                                        raw.len(),
+                                        trace::format_rx_hex(&raw)
+                                    ),
+                                );
+                                Err(format!(
+                                    "OLS/SUMP device on {} stopped sending after {} of {} bytes.",
+                                    self.port_name,
+                                    raw.len(),
+                                    total_bytes
+                                ))
+                            };
+                        }
+                    }
+                    Err(e) if is_disconnect_error(&e) => {
+                        trace::record(
+                            DRIVER_NAME,
+                            "ERR",
+                            format!(
+                                "port={} phase=capture shot={shot} rx={}/{total_bytes} elapsed_ms={} err_kind={:?} detail=disconnected",
+                                self.port_name,
+                                raw.len(),
+                                shot_t0.elapsed().as_millis(),
+                                e.kind()
+                            ),
+                        );
+                        return Err(format!(
+                            "OLS/SUMP serial device on {} disconnected during capture.",
+                            self.port_name
+                        ));
+                    }
+                    Err(e) => {
+                        trace::record(
+                            DRIVER_NAME,
+                            "ERR",
+                            format!(
+                                "port={} phase=capture shot={shot} rx={}/{total_bytes} elapsed_ms={} err_kind={:?} detail={e}",
+                                self.port_name,
+                                raw.len(),
+                                shot_t0.elapsed().as_millis(),
+                                e.kind()
+                            ),
+                        );
+                        return Err(format!(
+                            "Serial read error on {}: {e}",
+                            self.port_name
+                        ));
+                    }
+                }
+            }
+
+            let shot_ms = shot_t0.elapsed().as_millis() as u64;
+            let packed = reverse_and_pack_samples(&raw, self.identity.channels);
+            let more = sink(&packed);
+
+            if should_trace_shot || !more || !self.trigger_armed {
+                trace::record(
+                    DRIVER_NAME,
+                    "RX",
+                    format!(
+                        "port={} phase=capture shot={shot} len={}/{total_bytes} elapsed_ms={shot_ms} hex={}",
+                        self.port_name,
+                        raw.len(),
+                        trace::format_rx_hex(&raw)
+                    ),
+                );
+            }
+
+            if !self.trigger_armed || !more {
+                return Ok(());
+            }
+        }
     }
 }
 
@@ -1892,6 +2614,10 @@ impl Driver for SumpDriver {
 
     fn set_sample_limit(&mut self, limit: u64) {
         self.sample_limit = limit;
+    }
+
+    fn set_trigger_armed(&mut self, armed: bool) {
+        self.trigger_armed = armed;
     }
 
     fn acquire(
@@ -1922,6 +2648,11 @@ mod tests {
             metadata_timeout: Duration::from_millis(80),
             capture_grace: Duration::from_millis(80),
             data_stall: Duration::from_millis(80),
+            ready_timeout: Duration::from_millis(120),
+            ready_attempt_timeout: Duration::from_millis(40),
+            ready_retry_delay: Duration::from_millis(5),
+            probe_attempts: 1,
+            probe_retry_delay: Duration::ZERO,
         }
     }
 
@@ -2429,7 +3160,10 @@ mod tests {
             wire_samples.push(0xA0 + idx);
         }
 
-        let mut mock = MockSerial::new(vec![MockAction::Data(wire_samples)]);
+        let mut mock = MockSerial::new(vec![
+            MockAction::Data(b"1ALS".to_vec()),
+            MockAction::Data(wire_samples),
+        ]);
         let mut driver = SumpDriver::new("/dev/cu.usbserial-JT01".into(), 115_200, ident);
         driver.set_sample_limit(8);
 
@@ -2451,14 +3185,17 @@ mod tests {
             )
             .expect("capture should succeed");
 
+        // Readiness handshake (5×0x00 + 0x02) followed by libsigrok command order:
+        // 0xC0..C2 -> 0x80 -> 0x81 -> 0x82 -> 0x01.
         let expected_tx: Vec<u8> = vec![
             0x00, 0x00, 0x00, 0x00, 0x00,
-            0x80, 99, 0x00, 0x00, 0x00,
-            0x82, 0x20, 0x00, 0x00, 0x00,
-            0x81, 0x01, 0x00, 0x01, 0x00,
+            0x02,
             0xC0, 0x00, 0x00, 0x00, 0x00,
             0xC1, 0x00, 0x00, 0x00, 0x00,
             0xC2, 0x00, 0x00, 0x00, 0x08,
+            0x80, 99, 0x00, 0x00, 0x00,
+            0x81, 0x01, 0x00, 0x01, 0x00,
+            0x82, 0x20, 0x00, 0x00, 0x00,
             0x01,
         ];
         assert_eq!(mock.written(), expected_tx.as_slice());
@@ -2477,7 +3214,11 @@ mod tests {
     #[test]
     fn capture_cancel_sends_five_zero_resets_and_never_ctrl_x() {
         let ident = SumpIdentity::generic_fallback(*b"1ALS");
-        let mut mock = MockSerial::new(vec![MockAction::Timeout, MockAction::Timeout]);
+        let mut mock = MockSerial::new(vec![
+            MockAction::Data(b"1ALS".to_vec()),
+            MockAction::Timeout,
+            MockAction::Timeout,
+        ]);
         let mut driver = SumpDriver::new("/dev/ttyUSB0".into(), 115_200, ident);
         driver.set_sample_limit(16);
 
@@ -2500,31 +3241,68 @@ mod tests {
     }
 
     #[test]
-    fn capture_reports_disconnect_and_timeout_errors_cleanly() {
+    fn capture_reports_disconnect_and_distinct_readiness_vs_capture_timeout_errors() {
         let ident = SumpIdentity::generic_fallback(*b"1ALS");
 
-        let mut disc_mock = MockSerial::new(vec![MockAction::Error(
-            io::ErrorKind::BrokenPipe,
-            "device unplugged",
-        )]);
+        // Disconnect during capture data read
+        let mut disc_mock = MockSerial::new(vec![
+            MockAction::Data(b"1ALS".to_vec()),
+            MockAction::Error(io::ErrorKind::BrokenPipe, "device unplugged"),
+        ]);
         let mut driver = SumpDriver::new("/dev/ttyUSB0".into(), 115_200, ident.clone());
         driver.set_sample_limit(8);
         let stop = AtomicBool::new(false);
         let err = driver
             .acquire_with_io(&mut disc_mock, 1_000_000, &mut |_| true, &stop, &|_| {}, fast_timeouts())
             .unwrap_err();
-        assert!(err.contains("disconnected"));
+        assert!(err.contains("disconnected"), "got: {err}");
 
-        let mut timeout_mock = MockSerial::new(vec![
+        // Readiness timeout (never replies to CMD_ID after opening port)
+        let mut ready_timeout_mock = MockSerial::new(vec![
+            MockAction::Timeout,
+            MockAction::Timeout,
             MockAction::Timeout,
             MockAction::Timeout,
             MockAction::Timeout,
             MockAction::Timeout,
         ]);
-        let err2 = driver
-            .acquire_with_io(&mut timeout_mock, 1_000_000, &mut |_| true, &stop, &|_| {}, fast_timeouts())
+        let ready_err = driver
+            .acquire_with_io(
+                &mut ready_timeout_mock,
+                1_000_000,
+                &mut |_| true,
+                &stop,
+                &|_| {},
+                fast_timeouts(),
+            )
             .unwrap_err();
-        assert!(err2.contains("timeout"));
+        assert_eq!(
+            ready_err,
+            "OLS/SUMP device on /dev/ttyUSB0 did not respond to SUMP ID after opening port (it may have reset or exited SUMP mode)."
+        );
+
+        // Zero bytes after CMD_RUN (replied to CMD_ID, accepted commands, then sent no samples)
+        let mut data_timeout_mock = MockSerial::new(vec![
+            MockAction::Data(b"1ALS".to_vec()),
+            MockAction::Timeout,
+            MockAction::Timeout,
+            MockAction::Timeout,
+            MockAction::Timeout,
+        ]);
+        let data_err = driver
+            .acquire_with_io(
+                &mut data_timeout_mock,
+                1_000_000,
+                &mut |_| true,
+                &stop,
+                &|_| {},
+                fast_timeouts(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            data_err,
+            "OLS/SUMP device on /dev/ttyUSB0 accepted capture commands but sent no sample data before timeout."
+        );
     }
 
     #[test]
@@ -2708,7 +3486,10 @@ mod tests {
             .is_err());
         assert!(mock_err.written().is_empty(), "invalid samplerate must not transmit commands");
 
-        let mut mock_ok = MockSerial::new(vec![MockAction::Data(vec![7, 6, 5, 4, 3, 2, 1, 0])]);
+        let mut mock_ok = MockSerial::new(vec![
+            MockAction::Data(b"1ALS".to_vec()),
+            MockAction::Data(vec![7, 6, 5, 4, 3, 2, 1, 0]),
+        ]);
         let mut captured = Vec::new();
         driver
             .acquire_with_io(
@@ -2724,6 +3505,274 @@ mod tests {
             )
             .expect("full max_samples capture should succeed");
         assert_eq!(captured, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn readiness_retry_recovers_after_initial_silence_and_reports_waiting_progress() {
+        let ident = jtagulator_identity();
+        // Simulate JTAGulator mid-boot: 2 timeouts on attempt 1, then responds "1ALS" on attempt 2,
+        // followed by 4 samples (12 wire bytes for 24ch).
+        let wire_samples: Vec<u8> = (0u8..4)
+            .rev()
+            .flat_map(|i| [i, 0x20 + i, 0x30 + i])
+            .collect();
+        let mut mock = MockSerial::new(vec![
+            MockAction::Timeout,
+            MockAction::Timeout,
+            MockAction::Data(b"1ALS".to_vec()),
+            MockAction::Data(wire_samples),
+        ]);
+        let mut driver = SumpDriver::new("/dev/cu.usbserial-JT01".into(), 115_200, ident);
+        driver.set_sample_limit(4);
+
+        let mut timeouts = fast_timeouts();
+        timeouts.ready_timeout = Duration::from_millis(400);
+        timeouts.ready_attempt_timeout = Duration::from_millis(35);
+        timeouts.ready_retry_delay = Duration::from_millis(5);
+
+        let messages = Mutex::new(Vec::new());
+        let mut captured = Vec::new();
+        let stop = AtomicBool::new(false);
+        driver
+            .acquire_with_io(
+                &mut mock,
+                1_000_000,
+                &mut |b| {
+                    captured.extend_from_slice(b);
+                    true
+                },
+                &stop,
+                &|m| messages.lock().push(m.to_string()),
+                timeouts,
+            )
+            .expect("capture should succeed once SUMP replies on retry");
+
+        assert_eq!(captured.len(), 4 * 4);
+        assert_eq!(read_sample(&captured, 4, 0), 0x0030_2000);
+        assert_eq!(read_sample(&captured, 4, 3), 0x0033_2303);
+        let msgs = messages.lock();
+        assert!(
+            msgs.iter().any(|m| m == "Waiting for JTAGulator (SUMP ready)…"),
+            "expected readiness wait progress, got: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn readiness_polling_is_stoppable() {
+        let ident = jtagulator_identity();
+        let mut mock = MockSerial::new(vec![
+            MockAction::Timeout,
+            MockAction::Timeout,
+            MockAction::Timeout,
+            MockAction::Timeout,
+            MockAction::Timeout,
+            MockAction::Timeout,
+        ]);
+        let mut driver = SumpDriver::new("/dev/cu.usbserial-JT01".into(), 115_200, ident);
+        driver.set_sample_limit(4);
+
+        let mut timeouts = fast_timeouts();
+        timeouts.ready_timeout = Duration::from_secs(5);
+        timeouts.ready_attempt_timeout = Duration::from_millis(30);
+        timeouts.ready_retry_delay = Duration::from_millis(5);
+
+        let stop = AtomicBool::new(false);
+        let t0 = Instant::now();
+        let res = driver.acquire_with_io(
+            &mut mock,
+            1_000_000,
+            &mut |_| true,
+            &stop,
+            &|m| {
+                if m.contains("SUMP ready") {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            },
+            timeouts,
+        );
+        assert!(res.is_ok(), "stopped readiness wait should return Ok(())");
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "readiness polling should abort promptly on stop"
+        );
+    }
+
+    #[test]
+    fn probe_retries_through_initial_boot_silence_or_banner() {
+        let mut mock = MockSerial::new(vec![
+            MockAction::Timeout,
+            MockAction::Timeout,
+            MockAction::Data(b"1ALS".to_vec()),
+            MockAction::Data(jtagulator_metadata_bytes()),
+        ]);
+        let mut timeouts = fast_timeouts();
+        timeouts.id_timeout = Duration::from_millis(35);
+        timeouts.probe_attempts = 3;
+        timeouts.probe_retry_delay = Duration::from_millis(5);
+
+        let ident = probe_serial_with_timeouts(
+            &mut mock,
+            "/dev/cu.usbserial-JT01",
+            115_200,
+            timeouts,
+        )
+        .expect("probe should recover on retry");
+        assert_eq!(ident.name, "JTAGulator");
+        assert_eq!(ident.channels, 24);
+    }
+
+    #[test]
+    fn triggered_sump_rearms_on_same_port_until_second_shot_triggers() {
+        use crate::capture::Capture;
+        use crate::trigger::{Condition, Feeder, TriggerTerm};
+        use std::sync::Arc;
+
+        let ident = SumpIdentity {
+            id_code: *b"1ALS",
+            name: "JTAGulator".into(),
+            fpga_version: None,
+            ancillary_version: None,
+            channels: 8,
+            sample_memory_bytes: Some(8),
+            dynamic_memory_bytes: None,
+            max_samples: 8,
+            max_samplerate: 1_200_000,
+            protocol_version: Some(2),
+        };
+
+        // Shot 1: 8 idle low samples (no rising edge).
+        let shot1_wire = vec![0u8; 8];
+        // Shot 2 (newest-first on wire): oldest samples [0, 0, 1, 1, 1, 1, 1, 1] -> rising edge at index 2.
+        // With sample_limit = 8 and pretrigger = 0.25 (2 pre-trigger samples),
+        // shot 2 provides 2 pre + 6 post = 8 samples, completing the capture on shot 2!
+        let shot2_wire = vec![1u8, 1, 1, 1, 1, 1, 0, 0];
+
+        let mut mock = MockSerial::new(vec![
+            MockAction::Data(b"1ALS".to_vec()),
+            MockAction::Data(shot1_wire),
+            MockAction::Data(shot2_wire),
+        ]);
+
+        let cap = Arc::new(Capture::new(1_000_000, 8));
+        let terms = [TriggerTerm {
+            channel: 0,
+            condition: Condition::Rising,
+        }];
+        let mut feeder = Feeder::new(cap.clone(), 1, 8, &terms, 0.25, 0);
+
+        let mut driver = SumpDriver::new("/dev/cu.usbserial-JT01".into(), 115_200, ident);
+        driver.set_sample_limit(8);
+        driver.set_trigger_armed(true);
+
+        let messages = Mutex::new(Vec::new());
+        let stop = AtomicBool::new(false);
+        driver
+            .acquire_with_io(
+                &mut mock,
+                1_000_000,
+                &mut |chunk| feeder.push(chunk),
+                &stop,
+                &|m| messages.lock().push(m.to_string()),
+                fast_timeouts(),
+            )
+            .expect("triggered capture should succeed on shot 2");
+
+        // Verify readiness happened once (6 bytes) + two 31-byte capture shots on the SAME port.
+        assert_eq!(mock.written().len(), 6 + 31 * 2);
+        let snap = cap.snapshot();
+        assert_eq!(snap.len, 8, "triggered capture should write all 8 samples");
+        assert_eq!(snap.meta.trigger, Some(2));
+        assert_eq!(snap.get(1) & 1, 0);
+        assert_eq!(snap.get(2) & 1, 1);
+        assert!(
+            messages
+                .lock()
+                .iter()
+                .any(|m| m == "Waiting for trigger on JTAGulator…"),
+            "expected trigger waiting progress message"
+        );
+
+        // Verify triggered loop also stops cleanly on `stop` without firing.
+        let mut mock_stop = MockSerial::new(vec![
+            MockAction::Data(b"1ALS".to_vec()),
+            MockAction::Data(vec![0u8; 8]),
+            MockAction::Data(vec![0u8; 8]),
+        ]);
+        let stop2 = AtomicBool::new(false);
+        let mut shots_seen = 0usize;
+        let res = driver.acquire_with_io(
+            &mut mock_stop,
+            1_000_000,
+            &mut |_chunk| {
+                shots_seen += 1;
+                stop2.store(true, Ordering::Relaxed);
+                true
+            },
+            &stop2,
+            &|_| {},
+            fast_timeouts(),
+        );
+        assert!(res.is_ok());
+        assert_eq!(shots_seen, 1, "triggered loop should exit cleanly once stop is set");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_hupcl_on_fd_clears_hupcl_bit_on_real_pty() {
+        use std::ffi::CStr;
+
+        // Allocate a real POSIX pseudo-terminal pair so tcgetattr/tcsetattr execute in the OS kernel.
+        let master = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+        assert!(master >= 0, "posix_openpt failed: {}", io::Error::last_os_error());
+
+        struct FdGuard(libc::c_int);
+        impl Drop for FdGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::close(self.0);
+                }
+            }
+        }
+        let _master_guard = FdGuard(master);
+
+        assert_eq!(unsafe { libc::grantpt(master) }, 0, "grantpt failed");
+        assert_eq!(unsafe { libc::unlockpt(master) }, 0, "unlockpt failed");
+
+        let slave_name_ptr = unsafe { libc::ptsname(master) };
+        assert!(!slave_name_ptr.is_null(), "ptsname returned null");
+        let slave_path = unsafe { CStr::from_ptr(slave_name_ptr) };
+
+        let slave = unsafe { libc::open(slave_path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
+        assert!(slave >= 0, "open slave pty failed: {}", io::Error::last_os_error());
+        let _slave_guard = FdGuard(slave);
+
+        // Explicitly set HUPCL before testing so the precondition holds on both macOS and Linux.
+        let mut t = std::mem::MaybeUninit::<libc::termios>::zeroed();
+        assert_eq!(unsafe { libc::tcgetattr(slave, t.as_mut_ptr()) }, 0);
+        let mut t = unsafe { t.assume_init() };
+        t.c_cflag |= libc::HUPCL;
+        assert_eq!(unsafe { libc::tcsetattr(slave, libc::TCSANOW, &t) }, 0);
+
+        let res = clear_hupcl_on_fd(slave).expect("clear_hupcl_on_fd should succeed");
+        assert_ne!(
+            res.c_cflag_before & (libc::HUPCL as u64),
+            0,
+            "HUPCL should be set before clearing (c_cflag_before=0x{:x})",
+            res.c_cflag_before
+        );
+        assert_eq!(
+            res.c_cflag_after & (libc::HUPCL as u64),
+            0,
+            "HUPCL must be cleared after tcsetattr (c_cflag_after=0x{:x})",
+            res.c_cflag_after
+        );
+        assert!(res.hupcl_cleared);
+
+        // Re-verify directly via kernel tcgetattr.
+        let mut check = std::mem::MaybeUninit::<libc::termios>::zeroed();
+        assert_eq!(unsafe { libc::tcgetattr(slave, check.as_mut_ptr()) }, 0);
+        let check = unsafe { check.assume_init() };
+        assert_eq!(check.c_cflag & libc::HUPCL, 0);
     }
 
     #[test]

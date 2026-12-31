@@ -13,6 +13,7 @@ pub mod sigrok;
 pub mod slogic;
 #[cfg(feature = "hardware")]
 pub mod sump;
+pub mod trace;
 
 use serde::Serialize;
 #[cfg(feature = "hardware")]
@@ -80,6 +81,10 @@ pub trait Driver: Send {
     fn set_voltage_threshold(&mut self, _volts: f64) {}
     /// Optional sample count limit hint for single-shot buffered analyzers (0 = device max / until stopped).
     fn set_sample_limit(&mut self, _limit: u64) {}
+    /// Notify the driver whether a software trigger is armed for this capture
+    /// (allows single-shot buffered analyzers like SUMP to re-arm across shots
+    /// until the trigger fires or the user stops).
+    fn set_trigger_armed(&mut self, _armed: bool) {}
     /// Stream samples into `sink` until it returns false or `stop` is set.
     fn acquire(
         &mut self,

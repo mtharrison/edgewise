@@ -333,6 +333,12 @@ impl Engine {
         to_json(self.inner.list_paired_serial_issues())
     }
 
+    /// Snapshot the bounded in-memory hardware/serial debug trace ring buffer.
+    #[napi]
+    pub fn hardware_trace(&self) -> Result<Value> {
+        to_json(self.inner.hardware_trace())
+    }
+
     #[napi]
     pub fn start(&self, opts: Value) -> Result<()> {
         self.inner.start(from_json(opts)?).map_err(err)
