@@ -14,6 +14,7 @@ import {
   loadWebDemo,
   openDroppedFiles,
   openFile,
+  openIssueReportModal,
   pageBy,
   panBy,
   pollStatus,
@@ -28,6 +29,7 @@ import {
   zoomAt
 } from './actions'
 import { CommandPalette } from './components/CommandPalette'
+import { IssueReportModal } from './components/IssueReportModal'
 import { ScriptsModal } from './components/ScriptsModal'
 import { Overview } from './components/Overview'
 import { RightPanel } from './components/RightPanel'
@@ -50,7 +52,7 @@ async function jumpEdge(forward: boolean) {
   set({ hover: { sample: edge, channel: ch, x: (edge - v.start) / v.spp, y: hover?.y ?? 0 } })
 }
 
-function onKey(e: KeyboardEvent) {
+export function onKey(e: KeyboardEvent) {
   const mod = bridge.platform === 'darwin' ? e.metaKey : e.ctrlKey
   if (mod && e.key.toLowerCase() === 'k') {
     e.preventDefault()
@@ -74,12 +76,13 @@ function onKey(e: KeyboardEvent) {
   }
   const t = e.target as HTMLElement | null
   if (t?.closest('input, select, textarea') || t?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return
-  if (get().paletteOpen || get().serialConnectOpen || get().simPicker || get().scriptsOpen) return
+  if (get().paletteOpen || get().serialConnectOpen || get().simPicker || get().scriptsOpen || get().issueReportOpen) return
   const { plotWidth, hover, view, status } = get()
   const mid = hover?.x ?? plotWidth / 2
   switch (e.key) {
     case ' ':
       e.preventDefault()
+      if (e.repeat) return
       if (!bridge.readOnly) toggleCapture()
       break
     case 'f':
@@ -263,6 +266,7 @@ export function App() {
       else if (cmd === 'exportCsv') exportDecoded('csv', null)
       else if (cmd === 'exportJson') exportDecoded('json', null)
       else if (cmd === 'copyReport') copyDiagnosticReport()
+      else if (cmd === 'reportIssue') openIssueReportModal()
       else if (cmd === 'autoDetect') runAutoDetect()
       else if (cmd === 'palette') set({ paletteOpen: !get().paletteOpen })
       else if (cmd === 'connectSerial') {
@@ -308,6 +312,7 @@ export function App() {
       <CommandPalette />
       <SignalPickerModal />
       <ScriptsModal />
+      <IssueReportModal />
       {draggingFile && (
         <div className="file-drop-overlay" data-testid="file-drop-overlay" aria-hidden="true">
           <div className="file-drop-card">

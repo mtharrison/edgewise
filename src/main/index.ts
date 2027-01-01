@@ -1,9 +1,10 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'electron'
 import { createRequire } from 'module'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
-import { homedir } from 'os'
+import { homedir, release } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
+import { validateAllowedExternalUrl } from './external-url'
 import { resolveWinusbHelperPath, runElevatedWinusbInstall, type WinUsbInstallResult } from './winusb'
 import { installLinuxUdevRules, resolveUdevRulesPath, type LinuxUdevInstallResult } from './linux-udev'
 import { SigrokHost, type SigrokDecoderConfig, type SigrokDecoderInfo } from './sigrok-host'
@@ -26,7 +27,7 @@ const engine = new Engine()
 
 // Methods the renderer may call. Everything else stays in the main process.
 const ENGINE_METHODS = new Set([
-  'listDevices', 'rescanDevices', 'listSerialPorts', 'connectSerialDevice', 'disconnectSerialDevice', 'setPairedSerialDevices', 'listPairedSerialIssues', 'sigrokStatus', 'start', 'stop', 'clear', 'setGlitchFilter', 'setSamplerate', 'status',
+  'listDevices', 'rescanDevices', 'listSerialPorts', 'connectSerialDevice', 'disconnectSerialDevice', 'setPairedSerialDevices', 'listPairedSerialIssues', 'hardwareTrace', 'sigrokStatus', 'start', 'stop', 'clear', 'setGlitchFilter', 'setSamplerate', 'status',
   'render', 'samples', 'analogRender', 'analogSamples', 'analogValueAt', 'analogRange', 'measure', 'findEdge', 'burstAt',
   'channelStats', 'autoDetect', 'autoDetectWithNames', 'detectUartBaud', 'findAnomalies', 'diagnosticReport',
   'addDecoder', 'updateDecoder', 'removeDecoder', 'decode', 'decoderRows', 'decoderBusy', 'decoderFrames',
@@ -253,7 +254,12 @@ function buildMenu() {
       ]
     },
     { role: 'viewMenu' },
-    { role: 'windowMenu' }
+    { role: 'windowMenu' },
+    {
+      label: 'Help',
+      role: 'help',
+      submenu: [{ label: 'Report Issue with Debug Log…', click: () => send('reportIssue') }]
+    }
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
@@ -296,9 +302,39 @@ app.whenReady().then(() => {
   // Until #58 adds a setting for it; unset means search PATH and the usual folders.
   engine.setSigrokPath(process.env.EDGEWISE_SIGROK_CLI || null)
 
+  ipcMain.on('app:env', (event) => {
+    event.returnValue = {
+      appVersion: app.getVersion(),
+      osInfo: `${process.platform} ${release()} (${process.arch})`,
+      electronVersion: process.versions.electron ?? ''
+    }
+  })
   ipcMain.handle('engine', (_e, method: string, args: unknown[]) => {
     if (!ENGINE_METHODS.has(method)) throw new Error(`Unknown engine method ${method}`)
     return engine[method](...args)
+  })
+  ipcMain.handle('diagnostics:saveDebugLog', async (_e, defaultFilename: string, content: string) => {
+    if (!win) return null
+    if (typeof content !== 'string') throw new Error('Invalid debug log content')
+    const safeName =
+      typeof defaultFilename === 'string' && defaultFilename.trim()
+        ? defaultFilename.replace(/[\\/:*?"<>|]/g, '-').trim()
+        : 'edgewise-debug-log.txt'
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Save Edgewise Debug Log',
+      defaultPath: safeName,
+      filters: [
+        { name: 'Debug Log', extensions: ['txt', 'log'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    })
+    if (r.canceled || !r.filePath) return null
+    writeFileSync(r.filePath, content, 'utf8')
+    return r.filePath
+  })
+  ipcMain.handle('external:openUrl', async (_e, url: string) => {
+    const safeUrl = validateAllowedExternalUrl(url)
+    await shell.openExternal(safeUrl)
   })
   ipcMain.handle('dialog:open', async () => {
     const r = await dialog.showOpenDialog(win!, {

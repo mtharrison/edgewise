@@ -510,6 +510,7 @@ name = "logic-core"
 version = "0.1.0"
 dependencies = [
  "fst-writer",
+ "libc",
  "nusb",
  "parking_lot",
  "serde",

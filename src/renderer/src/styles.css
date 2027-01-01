@@ -618,6 +618,32 @@ input[type='checkbox'] {
   margin-top: 1px;
 }
 
+.serial-error-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.serial-report-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.serial-report-link:hover {
+  color: var(--text);
+}
+
 .serial-actions {
   display: flex;
   align-items: center;
@@ -735,6 +761,10 @@ input[type='checkbox'] {
 }
 
 .serial-remembered-issue {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   font-size: 11px;
   color: var(--warn-text);
   line-height: 1.35;
@@ -1642,10 +1672,12 @@ input[type='checkbox'] {
   width: 1px;
   height: 12px;
   background: var(--border-2);
+  flex-shrink: 0;
 }
 
 .statusbar .keys {
   font-size: 11px;
+  flex-shrink: 0;
 }
 
 .statusbar kbd {
@@ -1658,6 +1690,11 @@ input[type='checkbox'] {
   height: 7px;
   border-radius: 50%;
   background: var(--muted);
+  flex-shrink: 0;
+}
+
+.state-label {
+  flex-shrink: 0;
 }
 
 .state-dot.running,
@@ -1685,8 +1722,66 @@ input[type='checkbox'] {
   color: var(--muted);
 }
 
+.state-label.error {
+  color: var(--danger-text);
+  font-weight: 550;
+}
+
 .state-dot.error {
   background: var(--danger);
+}
+
+.status-msg {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 48vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-msg.error {
+  color: var(--danger-text);
+}
+
+.status-msg.info {
+  color: var(--warn-text);
+}
+
+.status-report-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.status-report-btn.error {
+  border: 1px solid rgba(239, 71, 111, 0.48);
+  background: rgba(239, 71, 111, 0.14);
+  color: var(--danger-text);
+}
+
+.status-report-btn.error:hover {
+  border-color: var(--danger);
+  background: rgba(239, 71, 111, 0.24);
+}
+
+.status-report-btn.info {
+  border: 1px solid rgba(230, 162, 60, 0.48);
+  background: rgba(230, 162, 60, 0.14);
+  color: var(--warn-text);
+}
+
+.status-report-btn.info:hover {
+  border-color: var(--warn);
+  background: rgba(230, 162, 60, 0.24);
 }
 
 .toast {
@@ -4877,4 +4972,207 @@ input[type='checkbox'] {
 .file-drop-sub {
   font-size: 12.5px;
   color: var(--muted);
+}
+
+/* ---------- GitHub issue report modal ---------- */
+
+.issue-report-modal {
+  width: min(780px, calc(100vw - 48px));
+  max-height: min(700px, calc(100vh - 64px));
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border-2);
+  border-radius: 12px;
+  box-shadow: var(--shadow-palette);
+  overflow: hidden;
+}
+
+.issue-report-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.issue-report-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.issue-report-title-row .accent-icon {
+  color: var(--accent);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.issue-report-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.issue-report-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.issue-report-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.issue-privacy-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 16px;
+  background: rgba(47, 191, 113, 0.09);
+  border-bottom: 1px solid rgba(47, 191, 113, 0.28);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.issue-privacy-icon {
+  color: var(--ok);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.issue-privacy-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.issue-privacy-line code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--panel-3);
+  border: 1px solid var(--border);
+}
+
+.issue-preview-section {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px 16px;
+  gap: 6px;
+}
+
+.issue-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.issue-preview-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-2);
+}
+
+.issue-preview-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.issue-log-preview {
+  flex: 1 1 auto;
+  min-height: 220px;
+  max-height: 360px;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border-2);
+  background: var(--term-bg);
+  color: var(--term-text);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.issue-log-preview:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.issue-report-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.issue-report-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.issue-report-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.issue-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border-2);
+  background: var(--panel-3);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.issue-btn:hover:not(:disabled) {
+  border-color: var(--border-hover);
+  background: var(--surface-hover);
+}
+
+.issue-btn.primary {
+  background: var(--cta-bg);
+  border-color: var(--cta-border);
+  color: var(--cta-text);
+  font-weight: 600;
+}
+
+.issue-btn.primary:hover:not(:disabled) {
+  background: var(--cta-hover);
+}
+
+.issue-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }

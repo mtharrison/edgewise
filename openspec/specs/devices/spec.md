@@ -254,7 +254,7 @@ The system SHALL natively detect and capture from Raspberry Pi Pico and Pico 2 l
 - **THEN** it does not appear in the device list
 
 ### Requirement: Native OLS / SUMP serial logic analyzers
-The system SHALL provide a native serial driver (`sump`) for OLS/SUMP logic analyzers without requiring `sigrok-cli`. Automatic scanning SHALL probe only dedicated OpenBench Logic Sniffer (`04d8:fc92`) ports and user-paired USB `(vid, pid, serialNumber)` ports (cached and guarding active captures), and SHALL NEVER blind-probe unpaired generic serial adapters or pulse DTR/RTS. Manual connect SHALL support auto baud (`0` → `115200`, then `921600`) and filtered USB-first serial port listing.
+The system SHALL provide a native serial driver (`sump`) for OLS/SUMP logic analyzers without requiring `sigrok-cli`. Automatic scanning SHALL probe only dedicated OpenBench Logic Sniffer (`04d8:fc92`) ports and user-paired USB `(vid, pid, serialNumber)` ports (cached and guarding active captures), and SHALL NEVER blind-probe unpaired generic serial adapters or pulse DTR/RTS on open or close (on Unix, `HUPCL` SHALL be cleared via `tcgetattr`/`tcsetattr` so closing the port does not drop DTR and reset FTDI/Propeller boards such as JTAGulator). Manual connect and uncached `sump:<port>` opens SHALL support auto baud (`0` → `115200`, then `921600`) and filtered USB-first serial port listing. Before transmitting capture commands (`0xC0..C2` → `0x80` → `0x81` → `0x82` → `0x01`), capture startup SHALL verify SUMP readiness via a stoppable `5×0x00` + `0x02` (`CMD_ID`) retry loop and distinguish readiness failure from zero-byte post-`CMD_RUN` timeouts. When a software trigger is armed, SUMP captures SHALL re-arm across shots reusing the same open serial handle until the trigger fires and fills or the capture is stopped; unarmed captures SHALL remain single-shot. If any single-shot driver finishes cleanly with an armed software trigger and zero samples (not manually stopped), the engine SHALL finish in state `done` with `"Trigger did not fire before capture ended"`.
 
 #### Scenario: Arbitrary USB-UART adapters are never blind-probed
 - **WHEN** an unpaired FTDI (`0403:6001`), CP210x, or CH340 serial adapter is plugged in and devices are listed or refreshed automatically
@@ -280,6 +280,10 @@ The system SHALL provide a native serial driver (`sump`) for OLS/SUMP logic anal
 - **WHEN** `listSerialPorts` enumerates host serial ports
 - **THEN** Bluetooth ports, macOS `/dev/tty.*`, `/dev/cu.Bluetooth-*`, `/dev/cu.debug-console`, `/dev/cu.wlan-debug`, and bare unknown Linux `/dev/ttyS*` ports are filtered out, and USB serial ports appear first with `isUsb: true`
 
+#### Scenario: Unix SUMP open clears HUPCL to prevent DTR reset on close
+- **WHEN** Edgewise opens a SUMP serial port on macOS or Linux
+- **THEN** it opens with `preserve_dtr_on_open()`, clears `HUPCL` in `termios.c_cflag` via `tcgetattr`/`tcsetattr(TCSANOW)` without toggling DTR/RTS, and records the `OPEN` and `CLOSE` events with `hupcl_cleared` in the hardware trace
+
 #### Scenario: JTAGulator PropSUMP handshake and metadata parsing
 - **WHEN** the user connects a serial port at 115200 baud that answers `0x02` with `"1ALS"` and `0x04` with JTAGulator metadata (`name="JTAGulator"`, `sample_memory=3072`, `max_samplerate=1_200_000`, `probes=24`, `protocol_version=2`)
 - **THEN** the device is registered with id `sump:<port>`, driver `sump`, 24 channels, `maxSamples` of 1024, sample rates up to and including 1.2 MHz, and a note naming the port, baud rate, and sample buffer depth
@@ -292,9 +296,21 @@ The system SHALL provide a native serial driver (`sump`) for OLS/SUMP logic anal
 - **WHEN** the user connects a serial port that times out or returns bytes other than `"1ALS"` or `"1SLO"`
 - **THEN** connection fails with a clear error message advising the user to verify the device is in Logic Analyzer / SUMP mode and check the baud rate, and no device is registered
 
+#### Scenario: Capture readiness retry recovers after board boot and distinguishes timeout causes
+- **WHEN** a SUMP board is initially silent after port open and replies `"1ALS"` on a subsequent readiness poll
+- **THEN** Edgewise reports `"Waiting for <name> (SUMP ready)…"` while polling, proceeds to capture once ready, and if `CMD_ID` never arrives reports `"OLS/SUMP device on <port> did not respond to SUMP ID after opening port (it may have reset or exited SUMP mode)."` distinct from zero-byte post-`CMD_RUN` timeouts (`"OLS/SUMP device on <port> accepted capture commands but sent no sample data before timeout."`)
+
 #### Scenario: Single-shot 24-channel capture reverses samples and packs 3-to-4 bytes
-- **WHEN** a capture runs on a 24-channel SUMP device
-- **THEN** Edgewise configures `flags0 = 0x20` (disabling group 3), reverses the newest-first 3-byte chunks into oldest-first 4-byte little-endian samples with the upper byte zeroed, delivers the full buffered shot, and finishes in state `done`
+- **WHEN** an unarmed capture runs on a 24-channel SUMP device
+- **THEN** Edgewise verifies SUMP readiness, sends `0xC0..C2`, `0x80`, `0x81`, `0x82` (`flags0 = 0x20`), and `0x01`, reverses the newest-first 3-byte chunks into oldest-first 4-byte little-endian samples with the upper byte zeroed, delivers the single buffered shot, and finishes in state `done`
+
+#### Scenario: Triggered SUMP capture re-arms on the same open port until triggered
+- **WHEN** a capture with an armed channel or pulse trigger runs on a SUMP device and the first shot does not match the trigger
+- **THEN** Edgewise reports `"Waiting for trigger on <name>…"` and re-arms subsequent SUMP shots reusing the same open port handle without closing/reopening until the trigger fires and fills the requested samples or the user stops the capture
+
+#### Scenario: Unmet trigger on a finished capture surfaces an explicit message
+- **WHEN** a driver finishes `Ok(())` with zero captured samples while a software trigger is still armed and the user did not stop the capture
+- **THEN** the engine transitions to state `done` with message `"Trigger did not fire before capture ended"`
 
 #### Scenario: Capture cancellation uses reset and never sends Ctrl-X
 - **WHEN** an in-progress SUMP capture is cancelled before all bytes arrive
@@ -307,6 +323,17 @@ The system SHALL provide a native serial driver (`sump`) for OLS/SUMP logic anal
 #### Scenario: CLI capture targets a SUMP serial port directly
 - **WHEN** `edgewise capture --device sump:<port>[@<baud>]` is invoked
 - **THEN** the CLI parses the port and optional baud rate (defaulting to 115200), probes and connects the SUMP device directly without scanning `sigrok-cli`, and caps the capture sample count to the device's hardware buffer depth
+
+### Requirement: Hardware debug trace ring buffer
+The system SHALL maintain an always-on, zero-disk-I/O, fixed-capacity (`96` entries) in-memory hardware/serial debug trace ring buffer with monotonic millisecond timestamps (`tsMs`, no wall-clock or timezone) and structured `subsystem`, `event` (`OPEN`, `CLOSE`, `TX`, `RX`, `TIMEOUT`, `ERR`, `ACQ_START`, `ACQ_END`), and `detail` fields exposed via `Engine::hardware_trace` (`hardwareTrace()` in N-API and returning an empty list on WASM). Hex previews in `detail` SHALL be strictly bounded (`<= 32` bytes for `TX`, `<= 16` bytes for `RX`) so bulk captured sample payloads are never logged. When `EDGEWISE_SERIAL_LOG=1` (or `true`) is set, trace events SHALL also be mirrored live to stderr.
+
+#### Scenario: Ring buffer bounds capacity and hex previews
+- **WHEN** more than 96 hardware trace events are recorded or a 3,072-byte SUMP sample buffer is received
+- **THEN** `hardwareTrace()` retains only the newest 96 events in monotonic `tsMs` order and truncates `RX` hex previews to at most 16 bytes (`TX` to at most 32 bytes)
+
+#### Scenario: WASM build exposes empty hardware trace cleanly
+- **WHEN** `logic-wasm` is compiled for `wasm32-unknown-unknown` and `hardwareTrace()` is called
+- **THEN** the crate compiles without Unix `libc` or hardware serial dependencies and returns an empty JSON array `[]`
 
 ### Requirement: Linux USB device permissions
 On Linux, the `.deb` package SHALL install Edgewise's udev rule and reload/trigger udev rules in its post-install hook so connected analyzers work immediately. AppImage builds SHALL bundle the same rule; on a USB/serial permission error, Edgewise SHALL offer a **Grant USB access** action that pipes the bundled rule to `pkexec` over stdin and rescans, falling back to copying the manual command if `pkexec` is unavailable.

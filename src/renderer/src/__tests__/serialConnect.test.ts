@@ -551,6 +551,18 @@ describe('Device dropdown trigger, SerialConnectDialog & PairedSerialIssueBanner
     expect(html).toContain(`data-testid="serial-forget-${pairedSerialKey(offlinePaired)}"`)
     expect(html).toContain('Port busy')
     expect(html).toContain('Bus Pirate on /dev/cu.usbserial-BP9 is busy')
+    expect(html).toContain(`data-testid="serial-issue-report-${pairedSerialKey(offlinePaired)}"`)
+    expect(html).toContain('Report issue…')
+
+    const errHtml = renderToStaticMarkup(
+      createElement(SerialConnectDialog, {
+        ...baseDialogProps(),
+        error: 'Port /dev/cu.usbserial-JT01 timed out waiting for SUMP ID.'
+      })
+    )
+    expect(errHtml).toContain('data-testid="serial-connect-error"')
+    expect(errHtml).toContain('data-testid="serial-error-report-issue-btn"')
+    expect(errHtml).toContain('Report issue…')
   })
 
   it('renders PairedSerialIssueBanner with Rescan, Manage, and Dismiss actions', () => {

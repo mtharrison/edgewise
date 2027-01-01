@@ -235,6 +235,8 @@ export interface State {
   paletteOpen: boolean
   serialConnectOpen: boolean
   scriptsOpen: boolean
+  issueReportOpen: boolean
+  issueReportContextError: string | null
   customDecoderDraft: CustomDecoderDraft | null
   table: TableState
   toast: string | null
@@ -314,6 +316,8 @@ export const useStore = create<State>(() => ({
   paletteOpen: false,
   serialConnectOpen: false,
   scriptsOpen: false,
+  issueReportOpen: false,
+  issueReportContextError: null,
   customDecoderDraft: null,
   table: {
     decoder: null,
